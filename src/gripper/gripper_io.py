@@ -17,6 +17,7 @@
 GRIPPER_DOS가 서로 다른 DO 번호 네 개가 아니거나, 위치 번호가 범위 밖이거나, GRIP_WAIT_S가 JEGK_MOVE_S보다 짧거나, robot.json의 tool_offset_mm이 0이면 실제 장비에서 실행하지 않는다.
 """
 
+import time
 from typing import Protocol
 
 GRIPPER_DOS: tuple[int, int, int, int] | None = (0, 1, 2, 3)  # 그리퍼 입력 1~4에 물린 컨트롤러 일반 DO 번호(0~7) 네 개. 기본 배선은 (0, 1, 2, 3)이다 (시작 전에 넣는다)
@@ -34,7 +35,7 @@ GRIP_WAIT_S = 3.0  # DO를 바꾼 뒤 다음 이동까지 기다리는 시간(s)
 FAKE_CLOSE_S = 0.4  # 연습 그리퍼가 DO를 바꾼 뒤 다 닫히거나 열리는 데 걸린다고 가정한 시간(s). 강의용 가정이고 실제 그리퍼의 값이 아니다. GRIP_WAIT_S가 이보다 짧으면 연습 그리퍼가 경고한다
 JEGK_MOVE_S = 1.3  # JEGK가 끝에서 끝까지 여닫는 시간(s). 76 mm ÷ (75.8 mm/s × 출하 속도 80%) = 1.25 s를 올림 [계산: 사양값, 실측 전]
 GRIP_DEPTH_BY_CLASS: dict[str, float] = {"테이프": 18.0, "타이레놀": 28.0}  # 물체 이름마다 다른 집는 깊이(mm). 예: {"상자": 15.0, "원통": 23.0}. 여기 없는 이름은 GRIP_DEPTH_MM(앱은 pick_settings.json의 값)을 쓴다
-JAW_OPEN_DIAMETER_MM: float | None = 89.3  # 다 벌렸을 때 세 턱 안쪽 면에 닿는 원의 지름(mm). JRT 2D 도면 JEGK-4276-241001ASSY의 반지름 55.94. 턱에 부품을 덧붙였으면 단 상태에서 재서 바꾼다
+JAW_OPEN_DIAMETER_MM: float | None = 111.0  # 다 벌렸을 때 세 턱 안쪽 면에 닿는 원의 지름(mm). JRT 2D 도면 JEGK-4276-241001ASSY의 반지름 55.94. 턱에 부품을 덧붙였으면 단 상태에서 재서 바꾼다
 JAW_THICK_MM: float | None = 8.0  # 턱 두께(mm). 물체 가운데에서 바깥 방향. 같은 도면
 JAW_WIDTH_MM: float | None = 14.0  # 턱 폭(mm). 턱이 움직이는 방향에 직각. 같은 도면
 JAW_CLOSED_DIAMETER_MM: float | None = 35.0  # 다 닫았을 때 세 턱 안쪽 면에 닿는 원의 지름(mm). 같은 도면의 반지름 17.5. 턱에 부품을 덧붙였으면 단 상태에서 재서 바꾼다
@@ -71,6 +72,10 @@ class FakeGripper:
         return wait_s >= FAKE_CLOSE_S
 
 
+DO_GAP_S = 0.3  # DO를 끈 뒤 새 조합을 켜기까지 기다리는 시간(s)
+DO_HOLD_S = 0.5  # 열기 신호를 다시 보내기 전 기다리는 시간(s)
+
+
 class RealGripper:
     """실제 JEGK. 로봇 연결(robot)의 set_do로 HCR-3A 컨트롤러 일반 DO 네 개(그리퍼 입력 1~4)를 위치 번호의 신호 조합으로 맞춘다.
 
@@ -88,15 +93,25 @@ class RealGripper:
         """켜져 있거나 상태를 모르는 DO를 모두 끈 다음 signals에서 1인 DO를 켠다. 이미 signals와 같으면 보내지 않는다."""
         if self._now == list(signals):
             return
-        steps = [(i, 0) for i, now in enumerate(self._now) if now != 0] + [(i, 1) for i, on in enumerate(signals) if on]
-        for i, value in steps:
-            self._robot.set_do(self._dos[i], value)  # 브리지가 바꿨다고 답한 뒤에 돌아온다
+        # 끄고 켜는 사이에 간격을 둔다. 바로 이어 보내면 그리퍼가 새 조합의 상승 엣지를 놓칠 때가 있다
+        offs = [(i, 0) for i, now in enumerate(self._now) if now != 0]
+        for i, value in offs:
+            self._robot.set_do(self._dos[i], value)
             self._now[i] = value
+        if offs:
+            time.sleep(DO_GAP_S)
+        for i, on in enumerate(signals):
+            if on:
+                self._robot.set_do(self._dos[i], 1)  # 브리지가 바꿨다고 답한 뒤에 돌아온다
+                self._now[i] = 1
 
     def grip(self) -> None:
         self._send(self._grip)
 
     def release(self) -> None:
+        self._send(self._wait)
+        time.sleep(DO_HOLD_S)  # 한 번 더 보낸다(놓칠 때 대비). 이미 열렸으면 그대로다
+        self._now = [None] * len(self._dos)
         self._send(self._wait)
 
     def disconnect(self) -> None:
