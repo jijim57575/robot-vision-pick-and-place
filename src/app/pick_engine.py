@@ -372,6 +372,19 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         spot = {**place, **{k: slot[k] for k in ("x_mm", "y_mm", "z_mm")}}
         _check_spots(move_path, target, spot)
         path = move_path.grip_path(target, spot, limits)  # gripper과 같은 손목 자세. 덮어쓴 JAW·손목 범위·턱 대칭이 여기 반영된다
+        check_raw = raw
+        shift = getattr(_load_gripper_io(root), "GRIP_SHIFT_BY_CLASS", {}).get(name) if settings.get("GRIP_DEPTH_MM") is not None else None
+        if shift and target.get("yaw_base_deg") is not None:
+            # 긴 물체는 턱 하나가 한쪽 긴 면, 턱 둘이 반대쪽 긴 면을 물게 한다. 그리퍼 가운데를 턱 둘 쪽으로 shift mm 옮겨
+            # 세 턱이 같은 반지름에서 닿게 한다(가운데로 물면 턱 둘이 비스듬히 닿아 물체를 한쪽으로 민다). 짧은 변 폭 W면 W/6
+            jaw0 = path[GRIP_AT - 1][1].rotation_deg[2] + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
+            single = min((jaw0 + n * 120.0 for n in range(3)), key=lambda d: abs(math.cos(math.radians(d - target["yaw_base_deg"]))))
+            ux, uy = -math.cos(math.radians(single)), -math.sin(math.radians(single))
+            target = {**target, "x_mm": target["x_mm"] + shift * ux, "y_mm": target["y_mm"] + shift * uy}
+            check_raw = {**raw, "x_mm": raw["x_mm"] + shift * ux, "y_mm": raw["y_mm"] + shift * uy}
+            path = move_path.grip_path(target, spot, limits)
+            used["GRIP_SHIFT_MM"] = shift
+            print(f"집는 가운데 옮김({name}): 턱 하나 방향 {single:.0f}°의 반대로 {shift:g} mm")
         path, depth = _lower_for_grip(root, real, settings, name, target, spot, path)
         if depth is not None:
             used["GRIP_DEPTH_MM"] = depth
@@ -381,7 +394,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             raise SystemExit(f"안전 검사: {e} 아무 경유점으로도 움직이지 않았습니다.") from None
         _check_reach(root, real, move_path, limits, path)
         if real:
-            _grasp_check(root, move_path, raw, path)
+            _grasp_check(root, move_path, check_raw, path)
         rows = _rows(move_path, path)
         grip = {"grip_rz_deg": round(path[0][1].rotation_deg[2], 1)}
     token = secrets.token_hex(4)

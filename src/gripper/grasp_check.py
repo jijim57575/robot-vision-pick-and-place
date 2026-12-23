@@ -127,6 +127,10 @@ def blocked_jaws(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: f
     found = []
     for name, along, across in _jaw_views(points, x_mm, y_mm, jaw0_deg):
         spot = (along >= open_d / 2) & (along <= open_d / 2 + thick) & (np.abs(across) <= width / 2)
+        near = (along >= open_d / 2 - 10.0) & (along <= open_d / 2 + thick + 10.0) & (np.abs(across) <= width / 2 + 10.0) & in_target
+        if not spot.any() and near.any():  # 목표 물체 바로 옆의 빈 곳은 물체 그림자일 수 있어 통과시키지 않는다
+            found.append(f"{name} 자리가 목표 물체 바로 옆인데 잰 depth가 없어 확인하지 못했습니다(물체 그림자). 그리퍼를 더 벌리세요")
+            continue
         if not spot.any():
             # 사진 밖·그림자처럼 잰 점이 하나도 없으면 빈 작업대로 보고 통과한다. 표시만 한다
             print(f"참고: {name} 자리에 잰 depth가 없어 빈 작업대로 보고 통과합니다(사진 밖이거나 그림자). 작업대 위에 다른 물건이 없는지 눈으로 보세요.")
