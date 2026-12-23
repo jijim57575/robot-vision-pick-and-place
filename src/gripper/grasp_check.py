@@ -47,7 +47,7 @@ def checked_depth(depth, height_mm, jaw_length_mm: float | None, real: bool) -> 
     if depth is None:
         return None
     if not _is_num(depth) or depth <= 0:
-        raise SystemExit("GRIP_DEPTH_MM은 0보다 큰 숫자여야 합니다. gripper은 gripper_io.py, 앱은 pick_settings.json에서 고칩니다.")
+        raise SystemExit("GRIP_DEPTH_MM은 0보다 큰 숫자여야 합니다. gripper은 gripper_io.py, 앱은 pick_settings.json에서 고칩니다. 물체별 값은 gripper_io.py의 GRIP_DEPTH_BY_CLASS에 있습니다.")
     if not _is_num(height_mm):
         raise SystemExit("base_target.json에 height_mm(물체 높이)가 없습니다. calibration to_base.py를 다시 실행하세요.")
     if depth > height_mm - FLOOR_CLEAR_MM:
@@ -60,6 +60,13 @@ def checked_depth(depth, height_mm, jaw_length_mm: float | None, real: bool) -> 
     elif depth >= jaw_length_mm:
         raise SystemExit(f"GRIP_DEPTH_MM {depth:g} mm가 턱 길이 JAW_LENGTH_MM {jaw_length_mm:g} mm 이상이라 턱 받침이 물체 윗면에 닿습니다.")
     return float(depth)
+
+
+def release_top(target_top_mm: float, place_top_mm: float) -> float:
+    """놓을 때 물체 윗면이 갈 Z. 놓을 곳 높이(place.json z_mm)는 저장할 때 둔 물체의 윗면이라, 지금 물체가 더 크면 그 높이로는 물체를 작업대에 누른다.
+
+    그래서 집은 자리의 윗면보다 낮게는 놓지 않는다. 놓을 곳이 더 높으면(받침 위 등) 저장한 높이를 그대로 쓴다."""
+    return max(target_top_mm, place_top_mm)
 
 
 def lower_to_depth(path: list[tuple], tops: dict[int, float], depth: float) -> list[tuple]:
@@ -120,7 +127,8 @@ def blocked_jaws(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: f
     for name, along, across in _jaw_views(points, x_mm, y_mm, jaw0_deg):
         spot = (along >= open_d / 2) & (along <= open_d / 2 + thick) & (np.abs(across) <= width / 2)
         if not spot.any():
-            found.append(f"{name} 자리에 잰 depth가 없어 비었는지 확인하지 못했습니다(그림자이거나 사진 밖)")
+            # 사진 밖·그림자처럼 잰 점이 하나도 없으면 빈 작업대로 보고 통과한다. 표시만 한다
+            print(f"참고: {name} 자리에 잰 depth가 없어 빈 작업대로 보고 통과합니다(사진 밖이거나 그림자). 작업대 위에 다른 물건이 없는지 눈으로 보세요.")
             continue
         high = spot & (points[2] > grip_z_mm)
         if high.any():

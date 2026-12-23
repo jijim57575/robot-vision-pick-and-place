@@ -31,7 +31,7 @@ ROBOT_SIM_DIR = Path("../robot_sim")
 sys.path.insert(0, str(ROBOT_SIM_DIR))  # robot_sim 폴더의 파일을 가져온다
 long_side_angle = importlib.import_module("find_objects").long_side_angle  # 각도 기준
 
-TARGET = 3  # 목표 물체의 클래스 번호. 실행하면 model.pt의 클래스 번호와 이름이 화면에 나온다
+TARGET = 2  # 목표 물체의 클래스 번호. 실행하면 model.pt의 클래스 번호와 이름이 화면에 나온다
 ROI_PX: tuple[int, int, int, int] | None = (10, 10, 1270, 1014)  # 작업대 사각형 (u0, v0, u1, v1) px. None이면 사진 전체에서 고른다. 1d_roi.py도 이 값을 쓴다
 PRACTICE = len(sys.argv) > 1 and sys.argv[1] == "sample"  # 카메라 없이 연습: 실제 captures 파일과 target.json, objects.csv, runs.csv는 건드리지 않는다
 CAP = Path("captures/sample") if PRACTICE else Path("captures")

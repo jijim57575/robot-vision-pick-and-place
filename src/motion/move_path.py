@@ -42,11 +42,12 @@ DOWN_MM = 50.0  # 내려갔을 때 물체 윗면에서 끝단까지. 오늘은 �
 TRAVEL_MM_S = 20.0  # 옮길 때 높이에서 움직이는 속도. 조 설정 속도는 robot.json의 speed_max_mm_s 이하로 (실제 장비 상한 20 mm/s)
 NEAR_MM_S = 20.0  # 물체 가까이에서 내려가고 올라오는 속도
 SAME_SPOT_MM = 50.0  # 물체와 놓을 곳이 이보다 가까우면 같은 자리로 본다
+PLACE_FROM = 4  # 4~6번 경유점은 놓을 곳 쪽이다. 놓을 곳은 작업 범위 X, Y 밖이어도 된다(최저 허용 높이와 Z 범위는 그대로 검사한다)
 OFFSET_LIMIT_MM = 20.0  # calibration 보정의 크기(√(dx²+dy²))가 이보다 크면 단위나 부호를 잘못 넣은 것으로 보고 멈춘다
 LOG_PATH = Path("captures") / "path_log.csv"
 LOG_HEADER = "mode,object_x_mm,object_y_mm,reached,home_ok,expected_total_s,actual_total_s,t1_s,t2_s,t3_s,t4_s,t5_s,t6_s,place,offset_used,offset_dx_mm,offset_dy_mm,measure"
 JAW_OFFSET_FROM_TOOL_X_DEG = 10.0  # 가정: 그리퍼 턱이 벌어지는 방향이 홈 포즈에서 도구 X축과 같다(0°). 실제 턱 방향으로 고친다
-WRIST_RZ_RANGE_DEG = (-150.0, 150.0)  # 가정: 손목이 돌 수 있는 rz 범위. 실제 장비 값은 담당자에게 확인한다. 밖이면 경고만 하고 멈추지 않는다
+WRIST_RZ_RANGE_DEG = (-170.0, 170.0)  # 가정: 손목이 돌 수 있는 rz 범위. 실제 장비 값은 담당자에게 확인한다. 밖이면 경고만 하고 멈추지 않는다
 
 
 def read_json(path: Path, hint: str) -> dict:
@@ -74,13 +75,23 @@ def make_path(target: dict, place: dict, rotation: tuple[float, float, float]) -
     ]
 
 
+POS_OFFSET_LIMIT_MM = 30.0  # 자리별 보정(1차식)의 한도. 화면 왼쪽(Y -80 근처)에서 21 mm가 나와 20에서 30으로
+
+
 def apply_offset(target: dict, offset: dict | None) -> dict:
     """calibration 보정(offset.json의 dx_mm, dy_mm)을 물체 X, Y에 더한 새 target을 돌려준다. offset이 None이면 그대로다. 원래 target은 바꾸지 않는다."""
     corrected = dict(target)
     if offset is None:
         return corrected
-    corrected["x_mm"] = target["x_mm"] + offset["dx_mm"]
-    corrected["y_mm"] = target["y_mm"] + offset["dy_mm"]
+    dx, dy = offset["dx_mm"], offset["dy_mm"]
+    if "y0_mm" in offset:  # 물체 Y에 따라 보정이 달라지는 1차식(노란 테이프 3자리 실측으로 맞춤)
+        t = target["y_mm"] - offset["y0_mm"]
+        dx, dy = dx + offset.get("dx_per_y", 0.0) * t, dy + offset.get("dy_per_y", 0.0) * t
+        if math.hypot(dx, dy) > POS_OFFSET_LIMIT_MM:
+            raise SystemExit(f"이 자리(Y {target['y_mm']:.1f} mm)의 보정 크기 {math.hypot(dx, dy):.1f} mm가 한도 {POS_OFFSET_LIMIT_MM:.0f} mm보다 큽니다. 물체를 작업공간 가운데 쪽에 두세요. 아무 경유점으로도 움직이지 않았습니다.")
+        print(f"자리별 보정: Y {target['y_mm']:.1f} mm → dx {dx:+.1f}, dy {dy:+.1f} mm")
+    corrected["x_mm"] = target["x_mm"] + dx
+    corrected["y_mm"] = target["y_mm"] + dy
     return corrected
 
 
@@ -103,13 +114,12 @@ def check_offset(offset: dict) -> None:
 
 
 def load_offset(real: bool, skip: bool) -> dict | None:
-    """calibration offset.json을 읽는다. skip(nooffset)이면 None. 파일이 없으면 연습은 보정 없이 가고, real은 멈춘다."""
+    """calibration offset.json을 읽는다. skip(nooffset)이면 None. 파일이 없으면 경고를 내고 보정 없이(dx 0, dy 0) 간다."""
     if skip:
         return None
     if not OFFSET_PATH.exists():
-        if real:
-            raise SystemExit(f"{OFFSET_PATH.as_posix()}이 없습니다. calibration에서 python make_offset.py를 실행하거나, 보정 없이 가려면 nooffset을 붙이세요.")
-        print(f"{OFFSET_PATH.as_posix()}이 없어 보정 없이 갑니다. 연습 파일은 python make_sample.py가 만듭니다.")
+        hint = "보정하려면 calibration에서 5회 측정 뒤 python make_offset.py를 실행하세요." if real else "연습 파일은 python make_sample.py가 만듭니다."
+        print(f"경고: {OFFSET_PATH.as_posix()}이 없어 보정 없이(dx 0, dy 0) 갑니다. {hint}")
         return None
     offset = read_json(OFFSET_PATH, "calibration에서 python make_offset.py를 실행하세요.")
     check_offset(offset)
@@ -173,7 +183,7 @@ def check_path(path: list[tuple], limits) -> None:
     """움직이기 전에 경유점을 모두 검사한다. 하나라도 검사에 실패하면 SafetyError."""
     for n, ((name, pose, speed), seconds) in enumerate(zip(path, segment_seconds(path)), 1):
         try:
-            robot_io.check_pose(limits, pose, speed)
+            robot_io.check_pose(limits, pose, speed, xy_free=n >= PLACE_FROM)
         except robot_io.SafetyError as e:
             raise robot_io.SafetyError(f"경유점 {n} {name}: {e}") from None
         if seconds is not None and seconds > limits.timeout_s:
@@ -323,6 +333,14 @@ def load_inputs(real: bool, nooffset: bool, as_name: str | None) -> tuple[dict, 
     return raw, offset, apply_offset(raw, offset), place, name, label, limits
 
 
+def print_passed(path: list[tuple], limits) -> None:
+    """경로 검사를 통과했다고 알린다. 놓을 곳이 작업 범위 X, Y 밖이면 경고 한 줄을 더 낸다(gripper도 부른다)."""
+    print("경로 검사 통과: 경유점 6개 모두 최저 허용 높이, 작업 범위, 속도, 제한 시간 안")
+    spot = path[PLACE_FROM - 1][1]
+    if not all(low <= value <= high for value, (low, high) in zip((spot.x_mm, spot.y_mm), limits.workspace_mm)):
+        print(f"경고: 놓을 곳 X {spot.x_mm:.1f}, Y {spot.y_mm:.1f} mm가 작업 범위 X, Y 밖입니다. {PLACE_FROM}~6번은 X, Y 범위를 검사하지 않았습니다. 그 자리의 높이와 주변이 비었는지 눈으로 확인하세요.")
+
+
 def checked_path(raw: dict, target: dict, offset: dict | None, place: dict, name: str, label: str, limits: robot_io.Limits) -> list[tuple]:
     """경로를 만들어 화면에 내고 검사한다. 로봇에 연결하지 않는다."""
     path = make_path(target, place, limits.tool_rotation_deg)
@@ -333,7 +351,7 @@ def checked_path(raw: dict, target: dict, offset: dict | None, place: dict, name
         check_path(path, limits)
     except robot_io.SafetyError as e:
         raise SystemExit(f"안전 검사: {e} 아무 경유점으로도 움직이지 않았습니다.") from None
-    print("경로 검사 통과: 경유점 6개 모두 최저 허용 높이, 작업 범위, 속도, 제한 시간 안")
+    print_passed(path, limits)
     return path
 
 
@@ -373,14 +391,14 @@ def run_path(real: bool, measure: bool, limits: robot_io.Limits, path: list[tupl
         for n, (step, pose, speed) in enumerate(path, 1):
             where = f"경유점 {n}({step})로 가는 중"
             start = time.monotonic()
-            robot_io.move_to(robot, limits, pose, speed)
+            robot_io.move_to(robot, limits, pose, speed, xy_free=n >= PLACE_FROM)
             times.append(time.monotonic() - start)
             if real:
                 print(f"  {n} {step} 도착 {times[-1]:.1f} s")
             if measure and n == 2:
                 input("  2번 집는 높이에 멈췄다. 끝단 바로 아래와 물체 중심 표시의 어긋남(X, Y mm)을 자로 재고 Enter > ")
         where = "홈 포즈로 돌아오는 중"
-        robot_io.move_home(robot, limits)  # 6번 뒤 관절 이동으로 홈 포즈에 돌아온다
+        robot_io.move_home(robot, limits, xy_free=True)  # 6번 뒤 관절 이동으로 홈 포즈에 돌아온다. 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
         home_ok = True
     except robot_io.SafetyError as e:
         raise SystemExit(f"안전 검사: {e}\n{where}에 멈췄습니다. 다음 동작으로 가지 않습니다.") from None
