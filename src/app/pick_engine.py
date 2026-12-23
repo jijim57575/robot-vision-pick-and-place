@@ -257,6 +257,26 @@ def place_name(key: str) -> str:
     return "공통" if key == "default" else key
 
 
+SECOND_SPOT = {"테이프": "타이레놀"}  # 보라 테이프는 타이레놀 자리(X, Y)에 테이프 높이로 놓는다. 주황(그 밖)은 테이프 자리
+PURPLE_HUE = (100, 170)  # OpenCV 색상(0~180)에서 보라로 볼 범위. 주황·노랑은 5~35
+
+
+def _tape_color(root: Path | None, real: bool) -> str | None:
+    """vision 목표 마스크 안 색상의 중앙값으로 「보라」/「주황」. 파일이 없으면 None."""
+    import cv2
+    cap = (root or Path(__file__).resolve().parent.parent) / "vision" / "captures" / ("" if real else "sample")
+    color, mask = cv2.imread(str(cap / "scene_color.png")), cv2.imread(str(cap / "target_mask.png"), cv2.IMREAD_GRAYSCALE)
+    if color is None or mask is None or color.shape[:2] != mask.shape[:2]:
+        return None
+    hsv = cv2.cvtColor(color, cv2.COLOR_BGR2HSV)
+    sel = (mask > 0) & (hsv[..., 1] > 60)  # 색이 옅은(가운데 구멍·바닥) 픽셀은 뺀다
+    if sel.sum() < 50:
+        return None
+    hue = float(np.median(hsv[..., 0][sel]))
+    print(f"테이프 마스크 색상 중앙값 {hue:.0f}")
+    return "보라" if PURPLE_HUE[0] <= hue <= PURPLE_HUE[1] else "주황"
+
+
 def free_place(root: Path | None, key: str, point: dict) -> dict:
     """클래스 key의 놓을 곳 {key, name, x_mm, y_mm, z_mm}. point는 place.json의 자리다. 이미 물체를 놓았으면 SystemExit."""
     if key in read_used(root):
@@ -372,7 +392,15 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             used["OFFSET_ADD_MM"] = list(add)
         by_class = place.get("by_class") or {}
         key = name if name in by_class else "default"  # 클래스별 놓을 곳이 없으면 앱 놓을 곳 화면·M11과 같은 이름
-        slot = free_place(root, key, move_path.choose_place(place, name))
+        point = move_path.choose_place(place, name)
+        color = _tape_color(root, real) if key in SECOND_SPOT else None
+        if color == "보라" and SECOND_SPOT[key] in by_class:  # 모델은 테이프 색을 구분하지 않으므로 마스크 안 색으로 나눈다. 보라는 두 번째 자리
+            other = SECOND_SPOT[key]
+            key, point = other, {**place, **by_class[other], "z_mm": point["z_mm"]}  # 높이는 테이프 값
+        if color:
+            used["TAPE_COLOR"] = color
+            print(f"테이프 색: {color} → 놓을 곳 「{key}」 자리")
+        slot = free_place(root, key, point)
         spot = {**place, **{k: slot[k] for k in ("x_mm", "y_mm", "z_mm")}}
         _check_spots(move_path, target, spot)
         path = move_path.grip_path(target, spot, limits)  # gripper과 같은 손목 자세. 덮어쓴 JAW·손목 범위·턱 대칭이 여기 반영된다

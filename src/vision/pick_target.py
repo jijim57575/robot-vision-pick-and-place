@@ -16,6 +16,8 @@ target.png: 물체마다 마스크 외곽선(검정)과 사각형·중심(회색
 ROI_PX를 정하면 외곽선이 ROI 사각형 안에 다 들어온 물체(1d_roi.py의 「안」)만 목표 후보로 남긴다. target.png에 흰 사각형으로 그린다.
 """
 
+import time  # 노드별 시간
+_START = time.monotonic()
 import csv
 import importlib
 import json
@@ -84,6 +86,21 @@ def choose(objects: list[dict]) -> dict | None:
         print(f"ROI 밖이라 목표 후보에서 뺀 물체: {len(candidates) - len(kept)}개 (ROI_PX {ROI_PX})")
     if not kept:
         return None
+    # 앱에서 고른 방법(pick_choice.json). score=점수 높은 것, left/right=사진 왼쪽/오른쪽, top/bottom=사진 위/아래
+    try:
+        how = json.loads(Path("pick_choice.json").read_text(encoding="utf-8")).get("pick", "score")
+    except (OSError, ValueError):
+        how = "score"
+    if len(kept) > 1:
+        print(f"목표 클래스 후보 {len(kept)}개, 고르는 방법: {how}")
+    if how == "left":
+        return min(kept, key=lambda o: o["u"])
+    if how == "right":
+        return max(kept, key=lambda o: o["u"])
+    if how == "top":
+        return min(kept, key=lambda o: o["v"])
+    if how == "bottom":
+        return max(kept, key=lambda o: o["v"])
     return max(kept, key=lambda o: o["score"])
 
 
@@ -159,11 +176,18 @@ def main() -> None:
     if color.shape[:2] != depth.shape:
         raise SystemExit("컬러와 depth map 크기가 다릅니다. 담당자에게 알려 주세요.")
 
+    def lap(label, _t=[_START]):
+        now = time.monotonic()
+        print(f"[시간] {label}: {now - _t[0]:.2f} s", flush=True)
+        _t[0] = now
+    lap("import(torch 등)·사진 읽기")
     dev = device()
     model, classes = load_model(dev)
+    lap("모델 불러오기")
     if TARGET not in classes:
         raise SystemExit(f"TARGET = {TARGET}이 model.pt의 클래스에 없습니다. 클래스: {classes}")
     masks, labels, scores = detect(model, color, dev)
+    lap("검출(추론)")
 
     objects = []
     for mask, label, score in zip(masks, labels, scores):
@@ -179,11 +203,13 @@ def main() -> None:
     for i, o in enumerate(objects):
         print(f"{i:2d} {o['label']:6d} {o['score']:5.2f} {o['u']:7.1f} {o['v']:7.1f} {o['z']:7.1f} {o['z_top']:8.1f} {o['angle']:8.1f} {o['area']:9.0f} {o['nan_pct']:8.1f}")
 
+    lap("물체별 3D 측정")
     save_objects(objects)
     target = choose(objects)
     log_run(objects, target)
     cv2.imwrite(str(RESULT_PATH), draw(color, objects, target))
     print("저장:", RESULT_PATH.as_posix())
+    lap("저장·그림")
     if target is None:
         raise SystemExit(f"목표 물체(클래스 {TARGET} {classes[TARGET]})가 없습니다. target.json을 만들지 않았습니다.")
 

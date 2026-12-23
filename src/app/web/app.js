@@ -115,6 +115,7 @@ async function loadTarget() {
   const sel = $("#target-class");
   sel.innerHTML = Object.entries(data.names).map(([n, name]) => `<option value="${n}">${name} (${n})</option>`).join("");
   if (data.target !== null) sel.value = String(data.target);
+  if (data.pick) $("#pick-how").value = data.pick;
 }
 
 // ---------- 상태·점검 ----------
@@ -427,6 +428,10 @@ function wire() {
   $("#recheck").addEventListener("click", loadReadiness);
   $("#prepare").addEventListener("click", prepare);
   loadTarget();  // 목표 클래스 선택
+  $("#pick-how").addEventListener("change", async (e) => {
+    const data = await api("/api/pick/set", { pick: e.target.value });
+    if (!data.ok) { window.alert(data.reason); loadTarget(); }
+  });
   $("#app-stop").addEventListener("click", async () => {  // 다음 경유점부터 멈춘다
     const data = await api("/api/stop", {});
     window.alert(data.reason || "정지 요청을 보내지 못했습니다. 펜던트 비상정지를 누르세요.");

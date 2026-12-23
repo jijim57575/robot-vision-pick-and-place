@@ -40,7 +40,7 @@ STATUS_STALE_S = 1.0  # 이 시간 동안 새 상태가 없으면 연결이 끊�
 STATUS_WAIT_S = 1.0  # 새 상태가 늦으면 이만큼 더 기다린 뒤 멈춘다 (실제 장비에서 1 s 넘게 비는 일이 가끔 있었다)
 HOME_SPEED_DEG_S = 5.0  # 홈 포즈로 가는 관절 속도(°/s). 관절이 60° 돌면 약 13 s
 HOME_ACCEL_DEG_S2 = 10.0  # 홈 포즈로 가는 관절 가속도(°/s²)
-HOME_TOL_DEG = 1.0  # 관절 6개가 모두 저장한 홈 관절값과 이 안이면 홈 포즈로 본다
+HOME_TOL_DEG = 3.0  # 관절 6개가 모두 저장한 홈 관절값과 이 안이면 홈 포즈로 본다
 JOINT_NAMES = ("base", "shoulder", "elbow", "wrist1", "wrist2", "wrist3")
 # 아래 값일 때만 움직여도 된다고 본다. 서보 OFF·대기 상태에서 본 값이다. 그 밖의 값은 모두 멈춤으로 본다
 SAFE_OPERATION = {

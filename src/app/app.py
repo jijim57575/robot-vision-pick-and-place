@@ -310,7 +310,19 @@ class App:
     def get_target(self, _body: dict) -> dict:
         import re
         m = re.search(r"(?m)^TARGET = (\d+)", self._target_file().read_text(encoding="utf-8"))
-        return {"ok": True, "target": int(m.group(1)) if m else None, "names": self.TARGET_NAMES}
+        try:
+            pick = json.loads((self.root / "vision" / "pick_choice.json").read_text(encoding="utf-8")).get("pick", "score")
+        except (OSError, ValueError):
+            pick = "score"
+        return {"ok": True, "target": int(m.group(1)) if m else None, "names": self.TARGET_NAMES, "pick": pick}
+
+    def set_pick(self, body: dict) -> dict:  # 같은 클래스가 여럿일 때 고르는 방법
+        pick = body.get("pick")
+        if pick not in ("score", "left", "right", "top", "bottom"):
+            raise Reply(f"모르는 방법입니다: {pick}")
+        (self.root / "vision" / "pick_choice.json").write_text(json.dumps({"pick": pick}), encoding="utf-8")
+        pick_engine.discard()
+        return {"ok": True, "pick": pick}
 
     def set_target(self, body: dict) -> dict:
         import re
@@ -474,7 +486,7 @@ GET_ROUTES = {
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
-    "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target,
+    "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick,
 }
 
 
