@@ -105,6 +105,18 @@ function confirmDialog(title, text, items, okLabel) {
   });
 }
 
+// ---------- 목표 클래스  ----------
+
+function alertBox(text) { const m = $("#moved"); if (m) m.title = text; console.log(text); }
+
+async function loadTarget() {
+  const data = await api("/api/target");
+  if (!data.ok) return;
+  const sel = $("#target-class");
+  sel.innerHTML = Object.entries(data.names).map(([n, name]) => `<option value="${n}">${name} (${n})</option>`).join("");
+  if (data.target !== null) sel.value = String(data.target);
+}
+
 // ---------- 상태·점검 ----------
 
 async function loadState() {
@@ -414,6 +426,11 @@ async function runTest(name) {
 function wire() {
   $("#recheck").addEventListener("click", loadReadiness);
   $("#prepare").addEventListener("click", prepare);
+  loadTarget();  // 목표 클래스 선택
+  $("#target-class").addEventListener("change", async (e) => {
+    const data = await api("/api/target/set", { target: Number(e.target.value) });
+    if (!data.ok) { alertBox(data.reason); loadTarget(); return; }
+  });
   $("#estop").addEventListener("change", refreshButtons);
   $("#go").addEventListener("click", go);
   $("#go-home").addEventListener("click", goHome);

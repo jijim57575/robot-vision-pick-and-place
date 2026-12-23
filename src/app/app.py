@@ -292,6 +292,30 @@ class App:
             robot.close()
         return {"ok": True, "reason": "촬영 대기 자세에 도착했습니다."}
 
+    # 화면에서 목표 클래스(vision pick_target.py의 TARGET)를 바꾼다. 다음 「촬영」부터 쓴다
+    TARGET_NAMES: ClassVar[dict[int, str]] = {1: "캐릭터", 2: "테이프", 3: "타이레놀"}
+
+    def _target_file(self) -> Path:
+        return self.root / "vision" / "pick_target.py"
+
+    def get_target(self, _body: dict) -> dict:
+        import re
+        m = re.search(r"(?m)^TARGET = (\d+)", self._target_file().read_text(encoding="utf-8"))
+        return {"ok": True, "target": int(m.group(1)) if m else None, "names": self.TARGET_NAMES}
+
+    def set_target(self, body: dict) -> dict:
+        import re
+        n = body.get("target")
+        if n not in self.TARGET_NAMES:
+            raise Reply(f"모르는 클래스 번호입니다: {n}")
+        p = self._target_file()
+        s, k = re.subn(r"(?m)^TARGET = \d+", f"TARGET = {n}", p.read_text(encoding="utf-8"), count=1)
+        if k != 1:
+            raise Reply("vision/pick_target.py에서 TARGET 줄을 찾지 못했습니다.")
+        p.write_text(s, encoding="utf-8")
+        pick_engine.discard()  # 전 클래스로 만든 경로는 버린다
+        return {"ok": True, "target": n, "reason": f"목표를 {self.TARGET_NAMES[n]}({n})로 바꿨습니다. 「촬영」을 누르세요."}
+
     def reset_slots(self, _body: dict) -> dict:
         pick_engine.reset_slots(self.root)
         return {"ok": True, "reason": "놓을 곳을 모두 비웠습니다. 실제 놓을 곳의 물체도 치웠는지 보세요."}
@@ -436,12 +460,12 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target,
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
-    "/api/test/gripper": App.test_gripper,
+    "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target,
 }
 
 

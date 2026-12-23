@@ -32,6 +32,7 @@ FLOOR_CLEAR_MM = 5.0  # 집을 때 손가락 끝을 작업대에서 이만큼은
 VIEW_PX_PER_MM = 3.0  # 위에서 본 그림의 배율
 VIEW_MARGIN_MM = 30.0  # 턱 자리 바깥으로 더 그리는 폭
 MASK_GROW_PX = 25  # 3D 카메라가 물체 가장자리 한쪽에 높이를 몇 mm 번지게 재서 물체 자신의 테두리를 「다른 것」으로 보던 문제 때문에 마스크를 이만큼(약 4.5 mm) 넓힌다. 0이면 원래대로
+CLOSE_MARGIN_MM = 6.0  # 닫히는 길 검사에서 가장자리 번짐 허용
 VIEW_BLOCKED, VIEW_CLEAR = (0, 0, 255), (0, 160, 0)  # 턱 자리 네모 색(BGR): 걸림 빨강, 빔 초록. 닫히는 길 선도 걸리면 같은 빨강이다
 
 
@@ -147,7 +148,8 @@ def blocked_paths(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: 
     below_top = bool((high & in_target).any())
     found = []
     for name, along, across in _jaw_views(points, x_mm, y_mm, jaw0_deg):
-        lane = np.flatnonzero(high & (along >= closed_d / 2) & (along < open_d / 2) & (np.abs(across) <= width / 2))
+        # 3D 카메라가 물체 가장자리를 몇 mm 덜 재므로, 다 닫은 자리보다 CLOSE_MARGIN_MM 안쪽까지 본다
+        lane = np.flatnonzero(high & (along >= closed_d / 2 - CLOSE_MARGIN_MM) & (along < open_d / 2) & (np.abs(across) <= width / 2))
         if not lane.size:
             if below_top:
                 found.append(f"{name}은 다 닫아도(가운데에서 {closed_d / 2:g} mm) 닿는 것이 없습니다. 물체가 지름 {closed_d:g} mm보다 가늘거나, 가운데에서 벗어났거나, 그 길의 depth가 비었습니다")
