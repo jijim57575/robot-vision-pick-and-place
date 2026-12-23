@@ -22,6 +22,7 @@ from typing import Protocol
 GRIPPER_DOS: tuple[int, int, int, int] | None = (0, 1, 2, 3)  # 그리퍼 입력 1~4에 물린 컨트롤러 일반 DO 번호(0~7) 네 개. 기본 배선은 (0, 1, 2, 3)이다 (시작 전에 넣는다)
 WAIT_PRESET = 1  # 열 때 부르는 대기 위치 번호(1~5). JRT GUI의 「대기위치 n」
 GRIP_PRESET = 1  # 닫을 때 부르는 파지 위치 번호(1~10). JRT GUI의 「파지위치 n」에 물체에 맞는 속도와 토크를 저장한다
+OFFSET_ADD_BY_CLASS: dict[str, tuple[float, float]] = {"타이레놀": (0.0, 18.0)}  # offset.json 보정 뒤 물체별로 더 옮길 X, Y(mm). 키가 다른 물체는 보정이 다를 수 있다. +Y로 더 가려면 Y를 +로
 GRIP_SHIFT_BY_CLASS: dict[str, float] = {"타이레놀": 6.5}  # 긴 물체를 턱 하나/턱 둘로 나눠 물 때 그리퍼 가운데를 옮길 거리(mm). 짧은 변 폭 ÷ 6 (타이레놀 39 mm)
 GRIP_PRESET_BY_CLASS: dict[str, int] = {"타이레놀": 2}  # 물체 이름마다 다른 파지 위치 번호. 예: {"cup": 2}. 여기 없는 이름은 GRIP_PRESET을 쓴다
 WAIT_SIGNALS = {1: (1, 0, 0, 0), 2: (0, 1, 0, 0), 3: (1, 1, 0, 0), 4: (1, 1, 1, 0), 5: (1, 1, 1, 1)}  # JRT 신호조합표. 대기 위치 번호: 그리퍼 입력 1~4 (1 = 켬)
@@ -32,8 +33,8 @@ GRIP_SIGNALS = {  # JRT 신호조합표. 파지 위치 번호: 그리퍼 입력 
 GRIP_WAIT_S = 3.0  # DO를 바꾼 뒤 다음 이동까지 기다리는 시간(s). 0.5는 연습 가정값이다. 실제 장비에서는 JEGK_MOVE_S 이상으로 바꾼다. JRT GUI에서 속도를 낮춘 위치 번호를 쓰면 76 ÷ (75.8 × 속도 비율)초 이상으로 더 늘린다
 FAKE_CLOSE_S = 0.4  # 연습 그리퍼가 DO를 바꾼 뒤 다 닫히거나 열리는 데 걸린다고 가정한 시간(s). 강의용 가정이고 실제 그리퍼의 값이 아니다. GRIP_WAIT_S가 이보다 짧으면 연습 그리퍼가 경고한다
 JEGK_MOVE_S = 1.3  # JEGK가 끝에서 끝까지 여닫는 시간(s). 76 mm ÷ (75.8 mm/s × 출하 속도 80%) = 1.25 s를 올림 [계산: 사양값, 실측 전]
-GRIP_DEPTH_BY_CLASS: dict[str, float] = {"테이프": 18.0, "타이레놀": 26.0}  # 물체 이름마다 다른 집는 깊이(mm). 예: {"상자": 15.0, "원통": 23.0}. 여기 없는 이름은 GRIP_DEPTH_MM(앱은 pick_settings.json의 값)을 쓴다
-JAW_OPEN_DIAMETER_MM: float | None = 111.0  # 다 벌렸을 때 세 턱 안쪽 면에 닿는 원의 지름(mm). JRT 2D 도면 JEGK-4276-241001ASSY의 반지름 55.94. 턱에 부품을 덧붙였으면 단 상태에서 재서 바꾼다
+GRIP_DEPTH_BY_CLASS: dict[str, float] = {"테이프": 18.0, "타이레놀": 28.0}  # 물체 이름마다 다른 집는 깊이(mm). 예: {"상자": 15.0, "원통": 23.0}. 여기 없는 이름은 GRIP_DEPTH_MM(앱은 pick_settings.json의 값)을 쓴다
+JAW_OPEN_DIAMETER_MM: float | None = 89.3  # 다 벌렸을 때 세 턱 안쪽 면에 닿는 원의 지름(mm). JRT 2D 도면 JEGK-4276-241001ASSY의 반지름 55.94. 턱에 부품을 덧붙였으면 단 상태에서 재서 바꾼다
 JAW_THICK_MM: float | None = 8.0  # 턱 두께(mm). 물체 가운데에서 바깥 방향. 같은 도면
 JAW_WIDTH_MM: float | None = 14.0  # 턱 폭(mm). 턱이 움직이는 방향에 직각. 같은 도면
 JAW_CLOSED_DIAMETER_MM: float | None = 35.0  # 다 닫았을 때 세 턱 안쪽 면에 닿는 원의 지름(mm). 같은 도면의 반지름 17.5. 턱에 부품을 덧붙였으면 단 상태에서 재서 바꾼다

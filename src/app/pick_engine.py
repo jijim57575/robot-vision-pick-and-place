@@ -366,6 +366,10 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
     with overrides(move_path, settings) as used:
         target = move_path.apply_offset(raw, offset)
         name = cls_name or target["name"]
+        add = getattr(_load_gripper_io(root), "OFFSET_ADD_BY_CLASS", {}).get(name)
+        if add and any(add):  # 물체별 추가 보정
+            target = {**target, "x_mm": target["x_mm"] + add[0], "y_mm": target["y_mm"] + add[1]}
+            used["OFFSET_ADD_MM"] = list(add)
         by_class = place.get("by_class") or {}
         key = name if name in by_class else "default"  # 클래스별 놓을 곳이 없으면 앱 놓을 곳 화면·M11과 같은 이름
         slot = free_place(root, key, move_path.choose_place(place, name))
