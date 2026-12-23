@@ -427,6 +427,10 @@ function wire() {
   $("#recheck").addEventListener("click", loadReadiness);
   $("#prepare").addEventListener("click", prepare);
   loadTarget();  // 목표 클래스 선택
+  $("#app-stop").addEventListener("click", async () => {  // 다음 경유점부터 멈춘다
+    const data = await api("/api/stop", {});
+    window.alert(data.reason || "정지 요청을 보내지 못했습니다. 펜던트 비상정지를 누르세요.");
+  });
   $("#target-class").addEventListener("change", async (e) => {
     const data = await api("/api/target/set", { target: Number(e.target.value) });
     if (!data.ok) { alertBox(data.reason); loadTarget(); return; }

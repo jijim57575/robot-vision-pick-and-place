@@ -52,6 +52,16 @@ SAFE_OPERATION = {
 }
 
 
+APP_STOP_FILE = Path(__file__).resolve().parent.parent / "app" / "STOP_REQUEST"  # 앱 「정지」 버튼이 만드는 파일
+
+
+def _check_app_stop() -> None:
+    """앱에서 「정지」를 눌렀으면 다음 이동을 보내지 않는다. 브리지는 이동 중 명령을 못 들으니 지금 이동은 끝까지 간다."""
+    if APP_STOP_FILE.exists():
+        APP_STOP_FILE.unlink(missing_ok=True)  # 한 번 막으면 지운다(다음 명령·홈 보내기는 된다)
+        raise SafetyError("앱에서 「정지」를 눌러 다음 이동을 보내지 않았습니다. 로봇은 지금 자리에 있습니다.")
+
+
 class SafetyError(Exception):
     """안전 검사에 걸려 움직이지 않았거나, 이동 중 멈췄다."""
 
@@ -200,6 +210,7 @@ def move_to(robot: Robot, limits: Limits, pose: Pose, speed_mm_s: float, xy_free
     """안전 검사 5가지를 통과하면 손가락 끝이 pose에 오도록 직선 이동하고 도착을 기다린다. 로봇에는 플랜지 자세를 보낸다."""
     if not robot.estop_released():
         raise SafetyError("비상정지가 눌려 있습니다. 주변을 확인하고 해제한 뒤 다시 실행하세요.")
+    _check_app_stop()
     check_pose(limits, pose, speed_mm_s, xy_free)
     robot.start_move(to_flange(limits, pose), speed_mm_s)
     _wait_arrived(robot, limits)
@@ -222,6 +233,7 @@ def move_joints(robot: Robot, limits: Limits, joints_deg: tuple[float, ...], spe
     부르는 쪽이 가까운 자리(이미 지나온 자리)로 돌아갈 때만 쓴다. 도착한 관절값이 HOME_TOL_DEG보다 다르면 SafetyError."""
     if not robot.estop_released():
         raise SafetyError("비상정지가 눌려 있습니다. 주변을 확인하고 해제한 뒤 다시 실행하세요.")
+    _check_app_stop()
     if not 0 < speed_deg_s <= HOME_SPEED_DEG_S:
         raise SafetyError(f"관절 속도 {round(speed_deg_s, 3):g} °/s가 0보다 크고 상한 {HOME_SPEED_DEG_S:g} °/s 이하여야 합니다.")
     robot.start_joint_move(tuple(joints_deg), speed_deg_s)
@@ -250,6 +262,7 @@ def move_home(robot: Robot, limits: Limits, xy_free: bool = False) -> None:
         return
     if not robot.estop_released():
         raise SafetyError("비상정지가 눌려 있습니다. 주변을 확인하고 해제한 뒤 다시 실행하세요.")
+    _check_app_stop()
     now = to_tip(limits, robot.tool_pose())
     if now.z_mm < limits.z_min_mm:
         raise SafetyError(f"끝단 Z {now.z_mm:.1f} mm가 최저 허용 높이 {limits.z_min_mm:.0f} mm보다 낮아 홈으로 가지 않습니다. 담당자가 펜던트로 끝단을 올리세요.")

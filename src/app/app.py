@@ -244,8 +244,16 @@ class App:
 
     # ---------- 동작 ----------
 
+    def stop(self, _body: dict) -> dict:  # 잠금 없이 받는다(동작 중에도 눌리게)
+        (self.root / "app" / "STOP_REQUEST").write_text("stop", encoding="utf-8")
+        return {"ok": True, "reason": "정지를 요청했습니다. 지금 하던 이동이 끝나면 다음 경유점으로 가지 않습니다. 이동 중에 바로 세우려면 펜던트 비상정지를 누르세요."}
+
+    def _clear_stop(self) -> None:
+        (self.root / "app" / "STOP_REQUEST").unlink(missing_ok=True)
+
     def execute(self, body: dict) -> dict:
         _confirmed(body)
+        self._clear_stop()
         failed = self._failed_checks()
         if failed:  # 경로를 만든 뒤 설정 파일이 바뀌어 준비 점검이 실패가 됐다. 그 전에 만든 경로로는 움직이지 않는다
             pick_engine.discard()
@@ -281,6 +289,7 @@ class App:
             w.writerow(row)
 
     def go_home(self, body: dict) -> dict:
+        self._clear_stop()
         _confirmed(body)
         robot_io, limits = self._robot()
         robot = robot_io.connect(self.real, limits)
@@ -563,6 +572,9 @@ class Handler(SimpleHTTPRequestHandler):
         json_type = self.headers.get("Content-Type", "").split(";")[0].strip() == "application/json"
         if not (self._local_host() and self._same_origin() and json_type):
             self._send(403, {"ok": False, "reason": "이 앱 화면에서 보낸 요청만 받습니다."})
+            return
+        if urlparse(self.path).path == "/api/stop":  # 동작 중에도 받도록 잠금 없이
+            self._call(App.stop, {}, locked=False)
             return
         func = POST_ROUTES.get(urlparse(self.path).path)
         if func is None:
