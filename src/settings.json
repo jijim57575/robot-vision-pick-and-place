@@ -22,7 +22,7 @@
   "move_path": {
     "JAW_OFFSET_FROM_TOOL_X_DEG": 70.0,
     "WRIST_RZ_RANGE_DEG": [-170.0, 170.0],
-    "POS_OFFSET_LIMIT_MM": 30.0
+    "POS_OFFSET_LIMIT_MM": 50.0
   },
   "pick_engine": {
     "ORANGE_FRAC": 0.30,
