@@ -4,7 +4,7 @@
 - 카메라 연결 유지(ON): 연결해 둔 채로 셔터만 누른다. OFF: 찍을 때마다 미리 찾아 둔 카메라에 연결 → 촬영 → 끊기.
 - 앱이 한 줄 명령을 보내면 끝에 "@@DONE <코드> <이유>"를 낸다. 시간은 "[시간] 항목: x s"로 낸다(앱이 timing_log.csv에 남김).
   명령: status | connect | disconnect | keep on|off | capture | detect [sample] | tobase [sample]
-- 검출 속도 설정은 settings.json의 "vision"에서 바꾼다(없으면 아래 기본값).
+- 검출 속도 설정은 src/settings.json의 "vision"에서 바꾼다(없으면 아래 기본값).
 직접 실행하지 않는다. 이 파일이 없거나 죽으면 앱은 예전 방식(스크립트를 하나씩 실행)으로 돌아간다.
 """
 
@@ -17,7 +17,7 @@ import traceback
 from pathlib import Path
 
 CODE = Path(__file__).resolve().parent.parent
-VISION_DIR, CALIB_DIR = CODE / "vision", CODE / "calibration"
+vision, calibration = CODE / "vision", CODE / "calibration"
 VISION = {"DETECTIONS_PER_IMG": 20, "RPN_PRE_NMS_TEST": 500, "RPN_POST_NMS_TEST": 300, "MIN_SIZE": 640, "FP16": True, "WARMUP": 2,
           "CAMERA_KEEP": True, "IN_MEMORY": True}
 try:
@@ -90,9 +90,9 @@ def disconnect() -> None:
 
 def capture() -> str:
     import cv2
-    save = VISION_DIR / "captures"
+    save = vision / "captures"
     if not (save / "floor_depth.tiff").exists():
-        return "captures/floor_depth.tiff(빈 작업대)가 없습니다. vision에서 python capture_scene.py new를 한 번 실행하세요"
+        return "captures/floor_depth.tiff(빈 작업대)가 없습니다. src/vision에서 python capture_scene.py new를 한 번 실행하세요"
     flush_writes()  # 앞 회 파일 쓰기가 남아 있으면 끝낸다
     _cache.clear()
     for name in ("scene_color.png", "scene_depth.tiff"):
@@ -130,16 +130,16 @@ def capture() -> str:
 
 
 # ---------- 검출 모델 ----------
-os.chdir(VISION_DIR)
-sys.path.insert(0, str(VISION_DIR))
+os.chdir(vision)
+sys.path.insert(0, str(vision))
 lap_reset()
 try:
     import torch  # noqa: E402
     import detector  # noqa: E402
 except ImportError as e:
     raise SystemExit(f"패키지가 없습니다({e}). 저장소 폴더에서 uv sync --extra gpu를 실행한 뒤 앱을 다시 켜세요") from None
-if not (VISION_DIR / "model.pt").exists():
-    raise SystemExit("vision/model.pt가 없습니다. vision에서 uv run --no-sync python join_model.py를 실행한 뒤 앱을 다시 켜세요")
+if not (vision / "model.pt").exists():
+    raise SystemExit("src/vision/model.pt가 없습니다. src/vision에서 uv run --no-sync python join_model.py를 실행한 뒤 앱을 다시 켜세요")
 
 lap("torch import")
 _dev = detector.device()
@@ -273,9 +273,9 @@ for line in sys.stdin:
             code, reason = (1, why) if why else (0, "")
         elif cmd == "detect":
             lap_reset()
-            run_script(VISION_DIR, "pick_target", args)
+            run_script(vision, "pick_target", args)
         elif cmd == "tobase":
-            run_script(CALIB_DIR, "to_base", args)
+            run_script(calibration, "to_base", args)
             lap_reset()
             flush_writes()  # 앱이 사진·마스크 파일을 읽기 전에 다 써 둔다
             lap("파일 쓰기 마무리")

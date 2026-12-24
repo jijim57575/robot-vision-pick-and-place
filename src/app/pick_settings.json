@@ -1,0 +1,10 @@
+{
+  "practice": false,
+  "GRIP_DEPTH_MM": 18.0,
+  "DOWN_MM": 50.0,
+  "WRIST_RZ_RANGE_DEG": [
+    -170.0,
+    170.0
+  ],
+  "jaw_symmetry_deg": 120
+}

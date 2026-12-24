@@ -1,1 +1,15 @@
+.venv/
 __pycache__/
+src/vision/model.pt
+src/vision/captures/sample/
+src/vision/*.csv
+src/vision/target.json
+src/vision/exclude_uv.json
+src/vision/pick_choice.json
+src/calibration/base_target.json
+src/calibration/captures/
+src/gripper/captures/
+src/app/captures/
+src/app/*.csv
+src/app/*.log
+src/app/STOP_REQUEST

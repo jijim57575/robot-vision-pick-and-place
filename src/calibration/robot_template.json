@@ -1,0 +1,12 @@
+{
+  "practice": false,
+  "ip": "192.168.3.10",
+  "z_min_mm": null,
+  "workspace_mm": {"x": [null, null], "y": [null, null], "z": [null, null]},
+  "speed_max_mm_s": 20.0,
+  "timeout_s": 60.0,
+  "tool_rotation_deg": null,
+  "home_joints_deg": null,
+  "home_tool_pose": null,
+  "tool_offset_mm": 177.0
+}

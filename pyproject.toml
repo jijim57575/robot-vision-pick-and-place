@@ -1,0 +1,31 @@
+[project]
+name = "vision-ai-robot-lab"
+version = "0.1.0"
+description = "비전AI 로봇실습 (D1~D9)"
+# MechEyeAPI 2.x는 Python 3.11까지만 지원
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "MechEyeAPI>=2,<3",
+    "opencv-python",
+    "numpy",
+    "open3d",
+]
+
+[project.optional-dependencies]
+# D4부터: GPU판 torch (uv sync --extra gpu)
+gpu = [
+    "torch",
+    "torchvision",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128" }]
+torchvision = [{ index = "pytorch-cu128" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

@@ -1,0 +1,10 @@
+{
+  "dx_mm": -18.3,
+  "dy_mm": -1.8,
+  "y0_mm": -142.2,
+  "dx_per_y": 0.1355,
+  "dy_per_y": -0.1547,
+  "n": 5,
+  "practice": false,
+  "메모": "테이프 실측을 물체 Y에 대한 1차식으로 맞춘 보정. dx = dx_mm + dx_per_y*(Y-y0), dy = dy_mm + dy_per_y*(Y-y0). 카메라를 다시 단 뒤 dx -10, dy +10을 더했다"
+}

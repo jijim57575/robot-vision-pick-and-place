@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>픽앤플레이스 앱 — 집어 옮기기</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-ok" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9"/><path d="M5.5 10.3l3 3 6-6.6"/></symbol>
+    <symbol id="i-fail" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9"/><path d="M6.5 6.5l7 7M13.5 6.5l-7 7"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 20 20"><path d="M10 1.8l8.6 15.4H1.4z"/><path d="M10 7.5v4.6M10 14.6v.4"/></symbol>
+    <symbol id="i-wait" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9"/><path d="M10 5v5l3 2"/></symbol>
+    <symbol id="i-run" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9"/><path d="M8 6.5l5.5 3.5L8 13.5z"/></symbol>
+  </svg>
+
+  <header class="bar">
+    <div class="bar-title">
+      <h1>픽앤플레이스 앱</h1>
+      <span id="mode" class="mode">모드 확인 중</span>
+    </div>
+    <p id="summary" class="bar-summary" aria-live="polite">준비 점검을 읽는 중입니다.</p>
+    <p id="busy" class="bar-busy" hidden>
+      <svg class="ic"><use href="#i-run"/></svg><span id="busy-text">실행 중</span>
+    </p>
+  </header>
+
+  <div class="layout">
+    <aside class="checks" aria-labelledby="checks-title">
+      <div class="checks-head">
+        <h2 id="checks-title">준비 점검</h2>
+        <button type="button" id="recheck" class="btn btn-quiet">다시 점검</button>
+      </div>
+      <p class="hint">빨간 항목은 실행 전에 고칩니다. 항목을 누르면 고치는 법이 보입니다.</p>
+      <ol id="check-list" class="check-list"></ol>
+    </aside>
+
+    <main class="work">
+      <section id="panel-run" aria-labelledby="run-title" class="panel">
+        <h2 id="run-title">집어 옮기기</h2>
+        <ol class="stages" id="stages" aria-label="실행 단계">
+          <li data-stage="촬영"><span class="st-name">촬영</span><span class="st-state">대기</span></li>
+          <li data-stage="검출"><span class="st-name">검출</span><span class="st-state">대기</span></li>
+          <li data-stage="좌표변환"><span class="st-name">좌표</span><span class="st-state">대기</span></li>
+          <li data-stage="경로"><span class="st-name">경로</span><span class="st-state">대기</span></li>
+          <li data-stage="동작"><span class="st-name">동작</span><span class="st-state">대기</span></li>
+        </ol>
+
+        <div class="run-controls">
+          <label class="hint" style="white-space:nowrap">목표 <select id="target-class"></select></label>
+          <label class="hint" style="white-space:nowrap">여럿이면 <select id="pick-how"><option value="score">점수 높은 것</option><option value="left">사진 왼쪽</option><option value="right">사진 오른쪽</option><option value="top">사진 위</option><option value="bottom">사진 아래</option></select></label>
+          <button type="button" id="prepare" class="btn btn-primary">촬영</button>
+          <label class="hint" style="white-space:nowrap"><input type="checkbox" id="cam-keep"> 카메라 연결 유지 <span id="cam-state">확인 중</span></label>
+          <button type="button" id="continuous" class="btn btn-quiet" title="촬영→동작을 목표 물체가 없을 때까지 되풀이(매 회 확인 창)">연속 옮기기</button>
+          <p class="hint">검출, 좌표, 경로 만들기까지 이어서 합니다. 로봇은 움직이지 않습니다.</p>
+          <p class="moved">옮긴 물체 <strong id="moved">0</strong>개</p>
+        </div>
+        <div id="timing-box" style="margin:12px 0;overflow-x:auto">
+          <div style="display:flex;align-items:center;gap:12px"><strong>회별 시간 기록 (s)</strong>
+            <button type="button" id="timing-reset" class="btn btn-quiet">시간 기록 초기화</button></div>
+          <table id="timing-table" style="border-collapse:collapse;font-size:13px;margin-top:6px"></table>
+        </div>
+
+        <div id="notice" class="notice" role="status" hidden></div>
+
+        <div class="run-grid">
+          <figure class="shot">
+            <img id="shot" alt="검출 결과 사진. 목표 물체가 주황색으로 표시됩니다." hidden>
+            <figcaption id="shot-caption">아직 찍지 않았습니다. 「촬영」을 누르면 여기에 검출 결과가 나옵니다.</figcaption>
+          </figure>
+
+          <div class="facts">
+            <h3>목표 물체</h3>
+            <dl id="target" class="target"><div><dt>물체</dt><dd>—</dd></div></dl>
+            <h3>경로</h3>
+            <p id="overrides" class="hint" hidden></p>
+            <div class="table-wrap">
+              <table id="path" class="path">
+                <thead><tr><th scope="col">#</th><th scope="col">경유점</th><th scope="col" class="num">X mm</th><th scope="col" class="num">Y mm</th><th scope="col" class="num">Z mm</th><th scope="col" class="num">속도</th><th scope="col" class="num">예상 s</th><th scope="col">그리퍼</th></tr></thead>
+                <tbody><tr><td colspan="8" class="empty">「촬영」을 누르면 경유점 6개가 나옵니다.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="go" id="go-box">
+          <label class="estop">
+            <input type="checkbox" id="estop">
+            <span>비상정지 버튼 옆에 사람이 있고, 로봇 주변에 아무도 없습니다.</span>
+          </label>
+          <button type="button" id="go" class="btn btn-go" disabled>동작</button>
+          <button type="button" id="app-stop" class="btn" style="background:#b42318;color:#fff;border-color:#b42318">정지</button>
+          <button type="button" id="go-home" class="btn btn-quiet" hidden>촬영 대기 자세로 보내기</button>
+          <p id="go-why" class="hint">경로 검사를 통과하고 위 확인란을 체크하면 「동작」이 켜집니다.</p>
+        </div>
+      </section>
+
+      <section id="panel-twin" aria-labelledby="twin-title" class="panel">
+        <h2 id="twin-title">디지털 트윈</h2>
+        <p class="lead">로봇 베이스 좌표(mm)로 그린 작업 장면입니다. 「촬영」하면 새 물체와 경로로 다시 그립니다.</p>
+        <div class="btn-row">
+          <button type="button" id="twin-play" class="btn">경로 재생</button>
+          <button type="button" id="twin-all" class="btn">전체 보기</button>
+          <button type="button" id="twin-pick" class="btn" disabled>집는 자리 보기</button>
+          <button type="button" id="twin-place" class="btn" disabled>놓는 자리 보기</button>
+          <button type="button" id="twin-reload" class="btn btn-quiet">다시 그리기</button>
+          <button type="button" id="twin-robot" class="btn btn-quiet">로봇 자세 읽기 (움직이지 않음)</button>
+        </div>
+        <div class="twin-stage">
+          <div id="twin-view" class="twin-view" role="img" aria-label="디지털 트윈: 로봇, 그리퍼, 카메라, 찍은 사진, 물체, 경로, 놓을 곳의 3D 그림. 값은 아래 표에 있습니다."></div>
+          <figure id="twin-photo" class="twin-photo" hidden><img alt="카메라가 찍은 사진. 목표 물체는 주황 테두리입니다."><figcaption>카메라가 찍은 사진</figcaption></figure>
+        </div>
+        <p class="hint">끌면 돌리고, 오른쪽 버튼으로 옮깁니다. 그림을 한 번 누르면 휠로 확대됩니다. 경로 재생은 화면 속 로봇만 움직입니다.</p>
+        <p class="hint">집는 자리와 놓는 자리: 옅은 판은 벌린 턱이 내려가는 곳, 진한 판은 턱이 닫혀 물체에 닿는 곳입니다. 빨간 턱은 문제가 있는 턱이고 아래 알림에 이유가 나옵니다.</p>
+        <div id="twin-notice" class="notice" role="status" hidden></div>
+        <details class="twin-more">
+          <summary>그림 읽는 법과 좌표 표</summary>
+          <p class="hint">로봇은 robot_sim의 HCR-3A 모델(비공식)이고 그리퍼 몸체는 어림 모양입니다. 경로 재생 때 턱은 2번(집는 높이)에서 화면 속 목표 상자에 닿을 때까지 닫고 5번(놓는 높이)에서 엽니다. 목표 물체는 그때부터 손가락 끝을 따라 놓을 곳까지 옮겨지고, 「다시 그리기」를 누르면 찍힌 자리로 돌아갑니다. 작업대에 펼친 사진 속 목표 물체도 함께 옮겨지고, 들어낸 자리는 둘레의 작업대 색으로 덮습니다(실제 바닥 사진이 아닙니다). 보라색 선은 카메라가 찍은 범위이고, 그 안의 사진은 촬영 대기 자세에서 찍은 것입니다. 목표 물체는 마스크를 감싼 사각형(bbox) 크기로, 다른 물체는 넓이로 어림한 상자로 그립니다. 검은 테두리는 calibration 보정을 더한 물체 자리입니다. 세 턱이 닿는 곳은 물체가 움직이지 않는다고 보고 턱마다 따로 계산한 값입니다. 실제로는 먼저 닿은 턱이 물체를 밀 수 있습니다.</p>
+          <table class="twin-legend"><caption class="hint">그림 속 위치 (베이스 좌표)</caption><tbody id="twin-legend"></tbody></table>
+        </details>
+      </section>
+
+      <section id="panel-grid" aria-labelledby="grid-title" class="panel">
+        <h2 id="grid-title">놓을 곳</h2>
+        <p class="lead">클래스마다 한 자리이고, 한 자리에 물체 하나만 놓습니다. motion에서 저장한 자리(place.json)입니다.</p>
+        <div class="grid-layout">
+          <div class="grid-form">
+            <ul id="place-list" class="place-list"></ul>
+            <button type="button" class="btn" data-test="slots">놓을 곳 비우기</button>
+            <p class="hint">놓은 물체를 실제로 치운 뒤 누릅니다. 누르기 전에는 같은 자리에 또 놓지 않습니다. 자리를 바꾸려면 motion에서 <code>save_place.py class</code>를 다시 합니다.</p>
+          </div>
+          <figure class="grid-view">
+            <svg id="grid-svg" role="img" aria-labelledby="grid-svg-label"><title id="grid-svg-label">클래스마다 놓을 곳(위에서 본 그림)</title></svg>
+            <figcaption class="hint">위에서 본 그림. 위쪽이 로봇 X+, 왼쪽이 Y+. 점선 사각형이 작업 범위, 채운 표시가 이미 물체를 놓은 자리입니다.</figcaption>
+          </figure>
+        </div>
+        <div id="grid-notice" class="notice" role="status" hidden></div>
+      </section>
+
+      <section id="panel-test" aria-labelledby="test-title" class="panel">
+        <h2 id="test-title">장비 테스트</h2>
+        <p class="lead">사람이 누를 때만 돕니다. 로봇 상태 읽기와 촬영은 로봇을 움직이지 않습니다.</p>
+        <ul class="tests">
+          <li><button type="button" class="btn" data-test="robot">로봇 상태 읽기</button><span>지금 끝단 자세와 관절값을 읽습니다.</span></li>
+          <li><button type="button" class="btn" data-test="camera">사진 한 장 찍기</button><span>카메라 연결을 확인합니다. 연습에서는 연습 장면을 새로 만듭니다.</span></li>
+          <li><button type="button" class="btn" data-test="gripper">그리퍼 열고 닫기</button><span>그리퍼가 열림 → 닫힘 → 열림으로 움직입니다. 손을 빼고 누르세요.</span></li>
+        </ul>
+        <div id="test-notice" class="notice" role="status" hidden></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title">확인</h2>
+      <p id="confirm-text"></p>
+      <ul id="confirm-list" class="confirm-list"></ul>
+      <div class="btn-row end">
+        <button type="submit" value="cancel" class="btn btn-quiet" autofocus>취소</button>
+        <button type="submit" value="ok" id="confirm-ok" class="btn btn-go">확인</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="moving" class="moving" role="alert" hidden>
+    <svg class="ic"><use href="#i-warn"/></svg>
+    <p><strong>로봇이 움직이는 중입니다.</strong> 이 화면으로는 멈출 수 없습니다. 멈추려면 <strong>펜던트 비상정지</strong>를 누르세요.</p>
+  </div>
+
+  <script src="app.js"></script>
+  <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
+  <script type="module" src="twin.js"></script>
+</body>
+</html>

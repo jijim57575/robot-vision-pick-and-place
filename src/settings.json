@@ -1,0 +1,60 @@
+{
+  "_설명": "시연용으로 자주 바꾸는 값을 한곳에 모은 파일. 각 파일에 있는 같은 이름의 값을 덮어쓴다. 바꾼 뒤에는 앱을 다시 켠다. 키를 지우면 각 파일의 원래 값을 쓴다.",
+  "gripper_io": {
+    "GRIP_WAIT_S": 2.0,
+    "GRIP_DEPTH_BY_CLASS": {
+      "테이프": 18.0,
+      "타이레놀": 28.0
+    },
+    "GRIP_PRESET_BY_CLASS": {
+      "타이레놀": 2
+    },
+    "GRIP_SHIFT_BY_CLASS": {
+      "타이레놀": 6.5
+    },
+    "OFFSET_ADD_BY_CLASS": {
+      "타이레놀": [
+        0.0,
+        18.0
+      ]
+    },
+    "JAW_OPEN_DIAMETER_MM": 111.0,
+    "DO_GAP_S": 0.3,
+    "DO_HOLD_S": 0.5,
+    "RELEASE_RESEND": true
+  },
+  "grasp_check": {
+    "MASK_GROW_PX": 25,
+    "CLOSE_MARGIN_MM": 6.0,
+    "EDGE_TOL_MM": 5.0
+  },
+  "robot_io": {
+    "HOME_TOL_DEG": 3.0
+  },
+  "move_path": {
+    "JAW_OFFSET_FROM_TOOL_X_DEG": 70.0,
+    "WRIST_RZ_RANGE_DEG": [
+      -170.0,
+      170.0
+    ],
+    "POS_OFFSET_LIMIT_MM": 50.0
+  },
+  "pick_engine": {
+    "ORANGE_FRAC": 0.4,
+    "PLACE_LABEL": {
+      "테이프": "주황 테이프 자리",
+      "타이레놀": "보라 테이프 자리"
+    }
+  },
+  "vision": {
+    "_설명": "app/vision_worker.py 설정. MIN_SIZE: 검출 입력 크기(학습 800, 줄이면 빠르지만 마스크가 거칠어짐). CAMERA_KEEP: 앱 켤 때 카메라 연결 유지. IN_MEMORY: 사진을 메모리로 넘기고 파일은 뒤에서 씀",
+    "DETECTIONS_PER_IMG": 20,
+    "RPN_PRE_NMS_TEST": 500,
+    "RPN_POST_NMS_TEST": 300,
+    "MIN_SIZE": 640,
+    "FP16": true,
+    "WARMUP": 2,
+    "CAMERA_KEEP": true,
+    "IN_MEMORY": true
+  }
+}
