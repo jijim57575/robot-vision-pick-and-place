@@ -258,7 +258,7 @@ def place_name(key: str) -> str:
 
 
 SECOND_SPOT = {"테이프": "타이레놀"}  # 보라 테이프는 타이레놀 자리(X, Y)에 테이프 높이로 놓는다. 주황(그 밖)은 테이프 자리
-PURPLE_HUE = (100, 170)  # OpenCV 색상(0~180)에서 보라로 볼 범위. 주황·노랑은 5~35
+ORANGE_FRAC = 0.30  # 마스크 안 선명한 주황 픽셀 비율이 이 이상이면 주황 테이프
 
 
 def _tape_color(root: Path | None, real: bool) -> str | None:
@@ -269,12 +269,14 @@ def _tape_color(root: Path | None, real: bool) -> str | None:
     if color is None or mask is None or color.shape[:2] != mask.shape[:2]:
         return None
     hsv = cv2.cvtColor(color, cv2.COLOR_BGR2HSV)
-    sel = (mask > 0) & (hsv[..., 1] > 60)  # 색이 옅은(가운데 구멍·바닥) 픽셀은 뺀다
-    if sel.sum() < 50:
+    m = mask > 0
+    if m.sum() < 50:
         return None
-    hue = float(np.median(hsv[..., 0][sel]))
-    print(f"테이프 마스크 색상 중앙값 {hue:.0f}")
-    return "보라" if PURPLE_HUE[0] <= hue <= PURPLE_HUE[1] else "주황"
+    # 색상 중앙값은 보라 테이프도 주황으로 나와(로그 모두 「주황」) 쓰지 않는다.
+    # 마스크 안에서 선명한 주황 픽셀(색상 0~25, 채도 120 초과, 밝기 100 초과)의 비율로 나눈다. 주황 테이프는 0.58(15:08 사진)
+    frac = float((m & (hsv[..., 0] <= 25) & (hsv[..., 1] > 120) & (hsv[..., 2] > 100)).sum() / m.sum())
+    print(f"테이프 마스크 안 선명한 주황 비율 {frac:.2f} (기준 {ORANGE_FRAC})")
+    return "주황" if frac >= ORANGE_FRAC else "보라"
 
 
 def free_place(root: Path | None, key: str, point: dict) -> dict:
@@ -397,6 +399,14 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         if color == "보라" and SECOND_SPOT[key] in by_class:  # 모델은 테이프 색을 구분하지 않으므로 마스크 안 색으로 나눈다. 보라는 두 번째 자리
             other = SECOND_SPOT[key]
             key, point = other, {**place, **by_class[other], "z_mm": point["z_mm"]}  # 높이는 테이프 값
+        if key in SECOND_SPOT and key in read_used(root) and SECOND_SPOT[key] in by_class and SECOND_SPOT[key] not in read_used(root):
+            # 색 판정이 틀려도 연속으로 옮길 수 있게, 테이프 자리가 차 있으면 남은 자리에 놓는다
+            other = SECOND_SPOT[key]
+            key, point = other, {**place, **by_class[other], "z_mm": point["z_mm"]}
+            print("테이프 자리가 차 있어 남은 자리에 놓습니다")
+        elif key == SECOND_SPOT.get("테이프") and color and key in read_used(root) and "테이프" not in read_used(root):
+            key, point = "테이프", move_path.choose_place(place, "테이프")  # 보라 자리가 차 있으면 테이프 자리로
+            print("두 번째 자리가 차 있어 테이프 자리에 놓습니다")
         if color:
             used["TAPE_COLOR"] = color
             print(f"테이프 색: {color} → 놓을 곳 「{key}」 자리")
