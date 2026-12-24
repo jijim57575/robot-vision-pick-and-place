@@ -73,7 +73,7 @@ LOG_HEADER = [
     "grip_z_mm", "place_x_mm", "place_y_mm", "expected_total_s", "actual_total_s", "do_on_waypoint", "do_off_waypoint",
     "completed", "result", "wait_ok", "overrides",
 ]
-SETTING_KEYS = ("SAFE_Z_MM", "DOWN_MM", "JAW_OFFSET_FROM_TOOL_X_DEG", "WRIST_RZ_RANGE_DEG")
+SETTING_KEYS = ("SAFE_Z_MM", "DOWN_MM", "TRAVEL_MM_S", "NEAR_MM_S", "JAW_OFFSET_FROM_TOOL_X_DEG", "WRIST_RZ_RANGE_DEG")
 JAW_DRAW_LENGTH_MM = 28.0  # gripper gripper_io.py의 JAW_LENGTH_MM이 비어 있을 때 디지털 트윈이 그리는 턱 길이(도면의 턱 막대 길이. motion path_sim.py와 같은 값)
 MISMATCH = "확인 번호가 맞지 않습니다. 경로를 다시 만든 뒤 새 확인 번호로 동작하세요. 로봇은 움직이지 않았습니다."
 STALE = "경로를 만든 뒤 ../calibration/base_target.json이나 ../calibration/offset.json이 바뀌었습니다. 경로를 다시 만드세요."
@@ -504,7 +504,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
     _latest.clear()
     _latest.update(
         token=token, used=False, real=real, root=root, path=path, limits=limits, target=target, raw=raw, offset=offset, nooffset=nooffset, slot=slot, spot=spot,
-        cls=name, overrides=used, expected_s=round(sum(r["expected_s"] or 0.0 for r in rows), 1),
+        cls=name, settings=settings, overrides=used, expected_s=round(sum(r["expected_s"] or 0.0 for r in rows), 1),
     )
     return {"token": token, "path": rows, "slot": slot, "overrides_used": used, "ok": True, "reason": "", **grip}
 
@@ -641,6 +641,10 @@ def _inputs_changed(move_path: ModuleType, p: dict) -> str:
     """
     _, d6, _, _, _ = _dirs(p["root"])
     try:
+        if move_path.robot_io.load_limits(d6 / "robot.json") != p["limits"]:
+            return "경로를 만든 뒤 calibration/robot.json의 로봇 설정이 바뀌었습니다. 경로를 다시 만드세요."
+        if read_settings(p["root"]) != p["settings"]:
+            return "경로를 만든 뒤 pick_settings.json이 바뀌었습니다. 경로를 다시 만드세요."
         same = move_path.read_json(d6 / "base_target.json", "calibration to_base.py를 먼저 실행하세요.") == p["raw"] and (p["nooffset"] or _read_offset(move_path, d6, True) == p["offset"])
     except SystemExit as e:
         return str(e)
