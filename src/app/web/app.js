@@ -105,6 +105,27 @@ function confirmDialog(title, text, items, okLabel) {
   });
 }
 
+// ---------- 연속 모드  ----------
+// 촬영 → (확인 창) 동작 → 다시 촬영 … 을 목표 물체가 없을 때까지 되풀이한다. 매 회 「동작」 확인 창은 그대로 뜬다.
+async function continuous() {
+  if (!$("#estop").checked) { window.alert("먼저 「비상정지 버튼 옆에 사람이 있고…」 칸에 체크하세요."); return; }
+  state.cont = true;
+  try {
+    for (let i = 0; i < 10; i++) {
+      state.plan = null;
+      await prepare();
+      if (!state.plan || !state.plan.ok) break;  // 목표 물체 없음이나 경로 실패면 멈춘다(이유는 알림 상자)
+      $("#estop").checked = true;
+      state.lastOk = false;
+      await go();  // 확인 창에서 취소하면 멈춘다
+      if (!state.lastOk) break;
+    }
+  } finally {
+    state.cont = false;
+    refreshButtons();
+  }
+}
+
 // ---------- 목표 클래스  ----------
 
 function alertBox(text) { const m = $("#moved"); if (m) m.title = text; console.log(text); }
@@ -269,7 +290,7 @@ async function prepare() {
   showTarget({});
   resetStages();
   setStage("촬영", "run", state.real ? "터미널에서 Enter" : "도는 중");
-  const data = await busy(state.real ? "앱을 띄운 터미널에서 Enter를 누르면 찍습니다. 이어서 검출 → 좌표 → 경로" : "촬영 → 검출 → 좌표 → 경로를 차례로 하는 중", () => api("/api/prepare", {}));
+  const data = await busy(state.real ? (state.cont ? "연속 모드: 바로 찍습니다. 이어서 검출 → 좌표 → 경로" : "앱을 띄운 터미널에서 Enter를 누르면 찍습니다. 이어서 검출 → 좌표 → 경로") : "촬영 → 검출 → 좌표 → 경로를 차례로 하는 중", () => api("/api/prepare", { auto: Boolean(state.cont) }));
   prepared(data);
   twinChanged();
 }
@@ -300,6 +321,7 @@ async function go() {
 }
 
 function executed(data) {
+  state.lastOk = Boolean(data.ok);  // 연속 모드가 읽는다
   const box = $("#notice");
   if (data.ok) {
     setStage("동작", "ok", "완주");
@@ -428,6 +450,7 @@ function wire() {
   $("#recheck").addEventListener("click", loadReadiness);
   $("#prepare").addEventListener("click", prepare);
   loadTarget();  // 목표 클래스 선택
+  $("#continuous").addEventListener("click", continuous);  // 연속 모드
   $("#pick-how").addEventListener("change", async (e) => {
     const data = await api("/api/pick/set", { pick: e.target.value });
     if (!data.ok) { window.alert(data.reason); loadTarget(); }

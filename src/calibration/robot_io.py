@@ -686,3 +686,20 @@ if __name__ == "__main__":
         print("관절(브리지):", state.get("joints"))
     finally:
         robot.close()
+
+
+# ---- src/settings.json의 「robot_io」 값으로 덮어쓴다. 파일이 없으면 이 파일 값 그대로 ----
+def _apply_settings() -> None:
+    import json as _json
+    from pathlib import Path as _Path
+    p = _Path(__file__).resolve().parent.parent / "settings.json"
+    try:
+        cfg = _json.loads(p.read_text(encoding="utf-8")).get("robot_io", {})
+    except (OSError, ValueError):
+        return
+    for k, v in cfg.items():
+        if k in globals():
+            globals()[k] = tuple(v) if isinstance(globals()[k], tuple) and isinstance(v, list) else v
+
+
+_apply_settings()

@@ -216,6 +216,7 @@ class App:
                 reason = self.run_all.run_stage(folder, args, outs)
             done.append({"name": name, "ok": not reason, "reason": reason, "seconds": round(time.monotonic() - start, 1)})
             print(f"[시간] 단계 {name}: {time.monotonic() - start:.2f} s (하위 프로그램 실행 포함)", flush=True)
+            pick_engine.timing_log(f"단계 {name}", time.monotonic() - start)
             if reason:
                 return done, done[-1]
         return done, None
@@ -261,6 +262,12 @@ class App:
                     missing = [o.as_posix() for o in outs if not o.exists()]
                     return f"{missing[0]}가 만들어지지 않았습니다" if missing else ""
                 sys.stdout.write(line)
+                if line.startswith("[시간] ") and ": " in line:  # 검출 세부 시간도 timing_log.csv에
+                    label, _, rest = line[5:].rpartition(": ")
+                    try:
+                        pick_engine.timing_log(f"검출 {label.strip()}", float(rest.split()[0]))
+                    except ValueError:
+                        pass
             App._worker = None
             return None  # 상주 프로그램이 죽었다
         except (OSError, ValueError):
@@ -271,11 +278,17 @@ class App:
         """준비 점검에서 실패한 항목 번호들. 없으면 빈 문자열."""
         return ", ".join(r["id"] for r in readiness.run_all(self.root, self.real, self.nooffset) if r["status"] == "fail")
 
-    def prepare(self, _body: dict) -> dict:
+    def prepare(self, body: dict) -> dict:
         pick_engine.discard()  # 새로 찍다가 멈추면 전에 만든 경로가 남아 있지 않게 먼저 버린다
+        pick_engine.RUN_ID[0] = datetime.now().strftime("%H%M%S")  # 시간 기록용 회 번호
+        if body.get("auto"):  # 연속 모드는 촬영 Enter를 자동으로
+            os.environ["AUTO_ENTER"] = "1"
+        else:
+            os.environ.pop("AUTO_ENTER", None)
         t0 = time.monotonic()
         failed = self._failed_checks()
         print(f"[시간] 촬영 전 준비 점검: {time.monotonic() - t0:.2f} s", flush=True)
+        pick_engine.timing_log("촬영 전 준비 점검", time.monotonic() - t0)
         t0 = time.monotonic()
         if failed:
             raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 왼쪽 점검 목록에서 고칠 날을 확인하세요.")
@@ -318,6 +331,7 @@ class App:
             pick_engine.discard()
             raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 고친 뒤 경로를 다시 만드세요. 로봇은 움직이지 않았습니다.")
         print(f"[시간] 동작 전 준비 점검: {time.monotonic() - t0:.2f} s", flush=True)
+        pick_engine.timing_log("동작 전 준비 점검", time.monotonic() - t0)
         out = pick_engine.execute(str(body.get("token") or ""), self.real, self.root)
         if self.log_demo and out["reason"] != pick_engine.MISMATCH:  # 확인 번호가 틀려 거절된 요청은 회가 아니다
             self._log_demo(out)

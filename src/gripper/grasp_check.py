@@ -241,3 +241,20 @@ def check(code_dir: Path, x_mm: float, y_mm: float, grip_z_mm: float, jaw0_deg: 
         f"닫히는 길(가운데에서 {closed_d / 2:.1f} mm까지)에서 다른 것에 먼저 닿는 턱이 없습니다. "
         f"실물 그리퍼의 턱이 이 방향을 향하는지 눈으로 확인하세요. {where}"
     )
+
+
+# ---- src/settings.json의 「grasp_check」 값으로 덮어쓴다. 파일이 없으면 이 파일 값 그대로 ----
+def _apply_settings() -> None:
+    import json as _json
+    from pathlib import Path as _Path
+    p = _Path(__file__).resolve().parent.parent / "settings.json"
+    try:
+        cfg = _json.loads(p.read_text(encoding="utf-8")).get("grasp_check", {})
+    except (OSError, ValueError):
+        return
+    for k, v in cfg.items():
+        if k in globals():
+            globals()[k] = tuple(v) if isinstance(globals()[k], tuple) and isinstance(v, list) else v
+
+
+_apply_settings()

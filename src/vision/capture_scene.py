@@ -38,7 +38,16 @@ def main() -> None:
     for name in ("scene_color.png", "scene_depth.tiff"):  # 촬영에 실패했을 때 지난 장면으로 다음 단계가 돌지 않게 먼저 지운다
         (SAVE_DIR / name).unlink(missing_ok=True)
     camera = Camera()
-    if not find_and_connect(camera):
+    import builtins, os  # 카메라 번호 입력에 0을 자동으로 넣는다(카메라 1대)
+    real_input = builtins.input
+    builtins.input = lambda prompt="": (print(f"{prompt}0  (자동 입력)", flush=True), "0")[1]
+    try:
+        connected = find_and_connect(camera)
+    finally:
+        builtins.input = real_input
+    if os.environ.get("AUTO_ENTER") == "1":  # 앱 연속 모드: 「물체를 섞어 놓되 … Enter」도 자동으로 넘긴다
+        builtins.input = lambda prompt="": (print(f"{prompt}(연속 모드: 자동)", flush=True), "")[1]
+    if not connected:
         return
     SAVE_DIR.mkdir(exist_ok=True)
     try:

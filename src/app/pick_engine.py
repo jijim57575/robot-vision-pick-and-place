@@ -45,7 +45,24 @@ def _lap(label: str, reset: bool = False) -> None:
     if reset or not _T0[0]:
         _T0[0] = _T0[1] = now
     print(f"[시간] {label}: {now - _T0[1]:.2f} s (누적 {now - _T0[0]:.2f} s)", flush=True)
+    timing_log(label, now - _T0[1])
     _T0[1] = now
+
+
+RUN_ID = [""]  # 「촬영」 한 번마다 새 번호. 앱이 정한다
+TIMING_LOG = Path(__file__).resolve().parent / "timing_log.csv"
+
+
+def timing_log(label: str, seconds: float) -> None:
+    """[시간] 한 줄을 app/timing_log.csv에 남긴다(compare_timing.py가 읽는다). 실패해도 무시."""
+    try:
+        new = not TIMING_LOG.exists()
+        with TIMING_LOG.open("a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
+            if new:
+                f.write("시각,회,항목,초\n")
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S},{RUN_ID[0]},{label.replace(',', ' ')},{seconds:.3f}\n")
+    except OSError:
+        pass
 
 ROOT = Path(__file__).resolve().parent.parent  # src/ 폴더. calibration, motion, gripper, app가 이 아래에 있다. 시험에서는 root 인자로 바꾼다
 GRIP_AT = 2  # 이 경유점에 도착하면 그리퍼를 닫는다 (집는 높이). gripper pick_place.py와 같다
@@ -263,9 +280,12 @@ def _write_used(root: Path | None, keys: list[str]) -> None:
     path.write_text(json.dumps({"used": dict.fromkeys(keys, True)}, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+PLACE_LABEL = {"테이프": "주황 테이프 자리", "타이레놀": "보라 테이프 자리"}  # 화면에 보일 놓을 곳 이름
+
+
 def place_name(key: str) -> str:
     """화면에 쓸 놓을 곳 이름. 클래스별 자리가 없는 물체는 모두 공통 자리로 간다."""
-    return "공통" if key == "default" else key
+    return "공통" if key == "default" else PLACE_LABEL.get(key, key)
 
 
 SECOND_SPOT = {"테이프": "타이레놀"}  # 보라 테이프는 타이레놀 자리(X, Y)에 테이프 높이로 놓는다. 주황(그 밖)은 테이프 자리
@@ -629,3 +649,20 @@ def erase_object(color: np.ndarray, depth: np.ndarray, floor_depth, mask: np.nda
     new_color = color.copy()
     new_color[inside] = np.median(color[~inside], axis=0).astype(color.dtype)
     return new_color, np.where(inside, floor_depth, depth).astype(depth.dtype)
+
+
+# ---- src/settings.json의 「pick_engine」 값으로 덮어쓴다. 파일이 없으면 이 파일 값 그대로 ----
+def _apply_settings() -> None:
+    import json as _json
+    from pathlib import Path as _Path
+    p = _Path(__file__).resolve().parent.parent / "settings.json"
+    try:
+        cfg = _json.loads(p.read_text(encoding="utf-8")).get("pick_engine", {})
+    except (OSError, ValueError):
+        return
+    for k, v in cfg.items():
+        if k in globals():
+            globals()[k] = tuple(v) if isinstance(globals()[k], tuple) and isinstance(v, list) else v
+
+
+_apply_settings()

@@ -73,6 +73,7 @@ class FakeGripper:
 
 
 DO_GAP_S = 0.3  # DO를 끈 뒤 새 조합을 켜기까지 기다리는 시간(s)
+RELEASE_RESEND = True  # 열기 신호를 한 번 더 보낼지
 DO_HOLD_S = 0.5  # 열기 신호를 다시 보내기 전 기다리는 시간(s)
 
 
@@ -110,6 +111,8 @@ class RealGripper:
 
     def release(self) -> None:
         self._send(self._wait)
+        if not RELEASE_RESEND:  # settings.json에서 끌 수 있다
+            return
         time.sleep(DO_HOLD_S)  # 한 번 더 보낸다(놓칠 때 대비). 이미 열렸으면 그대로다
         self._now = [None] * len(self._dos)
         self._send(self._wait)
@@ -162,3 +165,20 @@ def connect_gripper(real: bool, limits, robot, name: str | None = None) -> Gripp
         print(f"경고: GRIP_PRESET_BY_CLASS에 물체 이름 '{name}'이 없어 GRIP_PRESET {GRIP_PRESET}번으로 잡습니다.")
     print(f"그리퍼 위치 번호: 열 때 대기 {WAIT_PRESET} ({_on_dos(WAIT_SIGNALS[WAIT_PRESET])}), 닫을 때 파지 {preset} ({_on_dos(GRIP_SIGNALS[preset])})" + (f", 물체 이름 '{name}'" if name in GRIP_PRESET_BY_CLASS else ""))
     return RealGripper(robot, GRIPPER_DOS, WAIT_PRESET, preset)
+
+
+# ---- src/settings.json의 「gripper_io」 값으로 덮어쓴다. 파일이 없으면 이 파일 값 그대로 ----
+def _apply_settings() -> None:
+    import json as _json
+    from pathlib import Path as _Path
+    p = _Path(__file__).resolve().parent.parent / "settings.json"
+    try:
+        cfg = _json.loads(p.read_text(encoding="utf-8")).get("gripper_io", {})
+    except (OSError, ValueError):
+        return
+    for k, v in cfg.items():
+        if k in globals():
+            globals()[k] = tuple(v) if isinstance(globals()[k], tuple) and isinstance(v, list) else v
+
+
+_apply_settings()
