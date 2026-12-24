@@ -105,6 +105,16 @@ function confirmDialog(title, text, items, okLabel) {
   });
 }
 
+// ---------- 카메라 연결 유지 ON/OFF  ----------
+async function loadCamera() {
+  const data = await api("/api/camera");
+  const label = $("#cam-state");
+  if (!label) return;
+  if (!data.ok) { label.textContent = "(상주 프로그램 없음)"; return; }
+  $("#cam-keep").checked = Boolean(data.keep);
+  label.textContent = data.error ? `(${data.error})` : data.connected ? "(연결됨)" : data.found ? "(찾음 · 찍을 때만 연결)" : "(카메라 없음)";
+}
+
 // ---------- 회별 시간 기록 표  ----------
 async function loadTiming() {
   const data = await api("/api/timing");
@@ -477,6 +487,13 @@ function wire() {
   loadTarget();  // 목표 클래스 선택
   $("#continuous").addEventListener("click", continuous);  // 연속 모드
   loadTiming();
+  loadCamera();  // 카메라 연결 유지
+  $("#cam-keep").addEventListener("change", async (e) => {
+    $("#cam-state").textContent = e.target.checked ? "연결 중…" : "끊는 중…";
+    const data = await api("/api/camera/set", { on: e.target.checked });
+    if (!data.ok) window.alert(data.reason || "카메라 설정에 실패했습니다");
+    loadCamera();
+  });
   $("#timing-reset").addEventListener("click", async () => {
     if (!window.confirm("시간 기록을 비울까요? 이전 기록은 파일로 남습니다.")) return;
     await api("/api/timing/reset", {});

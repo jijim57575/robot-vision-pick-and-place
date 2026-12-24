@@ -213,7 +213,7 @@ class App:
             if name == "검출":
                 self.target_path = outs[0]
             start = time.monotonic()
-            reason = self._detect_fast(folder, args, outs) if name == "검출" else None  # 상주 검출(모델 한 번만 읽음)
+            reason = self._stage_fast(name, args, outs)  # 상주 프로그램 하나로 촬영·검출·좌표변환
             if reason is None:
                 reason = self.run_all.run_stage(folder, args, outs)
             done.append({"name": name, "ok": not reason, "reason": reason, "seconds": round(time.monotonic() - start, 1)})
@@ -228,16 +228,16 @@ class App:
     _worker_lock: ClassVar[threading.Lock] = threading.Lock()
 
     def _get_worker(self) -> subprocess.Popen | None:
-        """vision/detect_worker.py를 한 번 띄우고(torch import·모델 읽기 한 번), 살아 있으면 그대로 쓴다. 못 띄우면 None."""
+        """app/vision_worker.py(촬영·검출·좌표변환 상주)를 한 번 띄우고 살아 있으면 그대로 쓴다. 못 띄우면 None."""
         with App._worker_lock:
             w = App._worker
             if w is not None and w.poll() is None:
                 return w
-            d5 = self.root / "vision"
-            if not (d5 / "detect_worker.py").exists():
+            d9 = self.root / "app"
+            if not (d9 / "vision_worker.py").exists():
                 return None
             env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-            w = subprocess.Popen([sys.executable, "-u", "detect_worker.py"], cwd=d5, env=env, stdin=subprocess.PIPE,
+            w = subprocess.Popen([sys.executable, "-u", "vision_worker.py"], cwd=d9, env=env, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
             for line in w.stdout:
                 if line.startswith("@@READY"):
@@ -246,35 +246,74 @@ class App:
                 sys.stdout.write(line)
             return None  # 준비 중에 죽었다(오류는 위에 찍힌다)
 
-    def _detect_fast(self, folder: Path, args: list[str], outs: list[Path]) -> str | None:
-        """상주 프로그램으로 검출. 통과 "", 멈춤 이유, 상주를 못 쓰면 None(예전 방식으로 돌린다)."""
+    _io_lock: ClassVar[threading.Lock] = threading.Lock()
+
+    def _worker_cmd(self, cmd: str, outs: list[Path], prefix: str) -> tuple[int, str] | None:
+        """상주 프로그램에 명령 한 줄. (코드, 이유). 상주를 못 쓰면 None. [시간] 줄은 timing_log.csv에 prefix를 붙여 남긴다."""
         try:
             w = self._get_worker()
             if w is None:
                 return None
-            for out in outs:
-                out.unlink(missing_ok=True)
-            w.stdin.write(" ".join(args) + "\n")
-            w.stdin.flush()
-            for line in w.stdout:
-                if line.startswith("@@DONE"):
-                    code, _, why = line[7:].strip().partition(" ")
-                    if code != "0":
-                        return why or "검출이 실패했습니다"
-                    missing = [o.as_posix() for o in outs if not o.exists()]
-                    return f"{missing[0]}가 만들어지지 않았습니다" if missing else ""
-                sys.stdout.write(line)
-                if line.startswith("[시간] ") and ": " in line:  # 검출 세부 시간도 timing_log.csv에
-                    label, _, rest = line[5:].rpartition(": ")
-                    try:
-                        pick_engine.timing_log(f"검출 {label.strip()}", float(rest.split()[0]))
-                    except ValueError:
-                        pass
+            with App._io_lock:
+                for out in outs:
+                    out.unlink(missing_ok=True)
+                w.stdin.write(cmd + "\n")
+                w.stdin.flush()
+                for line in w.stdout:
+                    if line.startswith("@@DONE"):
+                        code, _, why = line[7:].strip().partition(" ")
+                        return int(code), why
+                    sys.stdout.write(line)
+                    if prefix and line.startswith("[시간] ") and ": " in line:
+                        label, _, rest = line[5:].rpartition(": ")
+                        try:
+                            pick_engine.timing_log(f"{prefix} {label.strip()}", float(rest.split()[0]))
+                        except ValueError:
+                            pass
             App._worker = None
             return None  # 상주 프로그램이 죽었다
         except (OSError, ValueError):
             App._worker = None
             return None
+
+    def _stage_fast(self, name: str, args: list[str], outs: list[Path]) -> str | None:
+        """촬영·검출·좌표변환을 상주 프로그램으로. 통과 "", 멈춤 이유, 상주를 못 쓰면 None(예전 방식)."""
+        if name == "촬영":
+            if not self.real:
+                return None
+            cmd = "capture"
+        elif name == "검출":
+            cmd = " ".join(["detect", *args[1:]])
+        elif name == "좌표변환":
+            cmd = " ".join(["tobase", *args[1:]])
+        else:
+            return None
+        res = self._worker_cmd(cmd, outs, name)
+        if res is None:
+            return None
+        code, why = res
+        if code != 0:
+            return why or f"{name}에 실패했습니다"
+        missing = [o.as_posix() for o in outs if not o.exists()]
+        return f"{missing[0]}가 만들어지지 않았습니다" if missing else ""
+
+    # ---------- 카메라 연결 유지 ON/OFF ----------
+    def camera(self, _body: dict) -> dict:
+        res = self._worker_cmd("status", [], "")
+        if res is None:
+            return {"ok": False, "reason": "비전 상주 프로그램이 없습니다(예전 방식으로 찍습니다)."}
+        try:
+            return {"ok": True, **json.loads(res[1] or "{}")}
+        except ValueError:
+            return {"ok": False, "reason": res[1]}
+
+    def camera_set(self, body: dict) -> dict:
+        res = self._worker_cmd("keep on" if body.get("on") else "keep off", [], "")
+        if res is None:
+            return {"ok": False, "reason": "비전 상주 프로그램이 없습니다."}
+        if res[0] != 0:
+            return {"ok": False, "reason": res[1]}
+        return self.camera({})
 
     def _failed_checks(self) -> str:
         """준비 점검에서 실패한 항목 번호들. 없으면 빈 문자열."""
@@ -427,7 +466,7 @@ class App:
         return {"ok": True, "target": n, "reason": f"목표를 {self.TARGET_NAMES[n]}({n})로 바꿨습니다. 「촬영」을 누르세요."}
 
     # ---------- 회별 시간 기록 표 ----------
-    TIMING_COLS: ClassVar[list[str]] = ["촬영", "검출", "좌표", "경로", "동작 전 점검", "로봇 연결", "이동", "그리퍼", "합계"]
+    TIMING_COLS: ClassVar[list[str]] = ["카메라 연결", "촬영", "저장", "검출", "좌표", "경로", "동작 전 점검", "로봇 연결", "이동", "그리퍼", "합계"]
     PLAN_LAPS: ClassVar[tuple[str, ...]] = ("오프셋 적용", "색 판정·놓을 곳·경로 계산", "집는 깊이 검사", "경로 안전 검사", "팔 도달 검사", "집기 전 검사(턱 자리)")
 
     def timing(self, _body: dict) -> dict:
@@ -442,7 +481,18 @@ class App:
                 except ValueError:
                     continue
                 r = runs.setdefault(rid, {"회": rid, "시각": row.get("시각", "")[11:19], **{c: 0.0 for c in self.TIMING_COLS}})
-                col = {"단계 촬영": "촬영", "단계 검출": "검출", "단계 좌표변환": "좌표", "동작 전 준비 점검": "동작 전 점검", "로봇 연결": "로봇 연결"}.get(label)
+                if label == "단계 촬영":  # 상주 프로그램이 없을 때(예전 방식)만 쓴다. 아래에서 처리
+                    r["_shot"] = r.get("_shot", 0.0) + sec
+                    continue
+                if label.startswith("촬영 카메라 연결"):
+                    col = "카메라 연결"
+                elif label.startswith("촬영 촬영("):
+                    col = "촬영"
+                elif label == "촬영 사진 저장":
+                    col = "저장"
+                else:
+                    col = None
+                col = col or {"단계 검출": "검출", "단계 좌표변환": "좌표", "동작 전 준비 점검": "동작 전 점검", "로봇 연결": "로봇 연결"}.get(label)
                 if col is None and label in self.PLAN_LAPS:
                     col = "경로"
                 elif col is None and (label.startswith("경유점 ") and label != "경유점 끝" or label == "홈 복귀"):
@@ -452,6 +502,11 @@ class App:
                 if col:
                     r[col] += sec
                     r["합계"] += sec
+        for r in runs.values():  # 세부 시간이 없는 회(예전 방식)는 촬영 단계 전체를 촬영 칸에
+            shot = r.pop("_shot", 0.0)
+            if not (r["카메라 연결"] or r["촬영"] or r["저장"]):
+                r["촬영"] += shot
+                r["합계"] += shot
         rows = [{k: (round(v, 1) if isinstance(v, float) else v) for k, v in r.items()} for r in runs.values()]
         return {"ok": True, "cols": self.TIMING_COLS, "rows": rows}
 
@@ -606,12 +661,12 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera,
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
-    "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset,
+    "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
 }
 
 
