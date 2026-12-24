@@ -36,6 +36,17 @@ from types import ModuleType
 
 import numpy as np
 
+
+_T0 = [0.0, 0.0]  # 노드별 시간 출력 (시작, 직전)
+
+
+def _lap(label: str, reset: bool = False) -> None:
+    now = time.monotonic()
+    if reset or not _T0[0]:
+        _T0[0] = _T0[1] = now
+    print(f"[시간] {label}: {now - _T0[1]:.2f} s (누적 {now - _T0[0]:.2f} s)", flush=True)
+    _T0[1] = now
+
 ROOT = Path(__file__).resolve().parent.parent  # src/ 폴더. calibration, motion, gripper, app가 이 아래에 있다. 시험에서는 root 인자로 바꾼다
 GRIP_AT = 2  # 이 경유점에 도착하면 그리퍼를 닫는다 (집는 높이). gripper pick_place.py와 같다
 RELEASE_AT = 5  # 이 경유점에 도착하면 그리퍼를 연다 (놓는 높이)
@@ -387,6 +398,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
     offset = None if nooffset else _read_offset(move_path, d6, real)
     with overrides(move_path, settings) as used:
         target = move_path.apply_offset(raw, offset)
+        _lap("오프셋 적용")
         name = cls_name or target["name"]
         add = getattr(_load_gripper_io(root), "OFFSET_ADD_BY_CLASS", {}).get(name)
         if add and any(add):  # 물체별 추가 보정
@@ -427,16 +439,21 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             path = move_path.grip_path(target, spot, limits)
             used["GRIP_SHIFT_MM"] = shift
             print(f"집는 가운데 옮김({name}): 턱 하나 방향 {single:.0f}°의 반대로 {shift:g} mm")
+        _lap("색 판정·놓을 곳·경로 계산")
         path, depth = _lower_for_grip(root, real, settings, name, target, spot, path)
+        _lap("집는 깊이 검사")
         if depth is not None:
             used["GRIP_DEPTH_MM"] = depth
         try:
             move_path.check_path(path, limits)
         except robot_io.SafetyError as e:
             raise SystemExit(f"안전 검사: {e} 아무 경유점으로도 움직이지 않았습니다.") from None
+        _lap("경로 안전 검사")
         _check_reach(root, real, move_path, limits, path)
+        _lap("팔 도달 검사")
         if real:
             _grasp_check(root, move_path, check_raw, path)
+            _lap("집기 전 검사(턱 자리)")
         rows = _rows(move_path, path)
         grip = {"grip_rz_deg": round(path[0][1].rotation_deg[2], 1)}
     token = secrets.token_hex(4)
@@ -455,6 +472,7 @@ def plan(real: bool, cls_name: str | None = None, root: Path | None = None, noof
     nooffset이면 calibration offset.json을 읽지 않고 보정 없이 간다(motion move_path.py nooffset과 같다).
     """
     _latest.clear()
+    _lap("경로 만들기 시작", reset=True)
     try:
         return _plan_inner(real, cls_name, root, nooffset)
     except SystemExit as e:
@@ -481,30 +499,40 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
     robot_io, path, limits = move_path.robot_io, p["path"], p["limits"]
     robot = gripper = None
     try:
+        _lap("동작 시작", reset=True)
         robot = robot_io.connect(real, limits)
+        _lap("로봇 연결")
         run.where = "그리퍼 연결"
         gripper = connect_gripper(real, limits, robot, p["root"], p["cls"])
+        _lap("그리퍼 연결")
         steps = {GRIP_AT: (gripper.grip, True), RELEASE_AT: (gripper.release, False)}
         run.where = "홈 포즈 확인"
         robot_io.require_home(robot, limits)
+        _lap("홈 포즈 확인")
         gripper.release()
+        _lap("그리퍼 열기 신호")
         run.started = True
         for n, (name, pose, speed) in enumerate(path, 1):
             run.where = f"경유점 {n}({name})로 가는 중"
             start = time.monotonic()
             robot_io.move_to(robot, limits, pose, speed, xy_free=n >= move_path.PLACE_FROM)
             run.legs.append(time.monotonic() - start)
+            _lap(f"경유점 {n}({name}) 이동")
             if n in steps:
                 switch, after = steps[n]
                 if n == RELEASE_AT:  # 여기서부터 자리에 물체가 있다. 여는 도중이나 돌아오다 멈춰도 그 자리에 또 놓지 않게 먼저 적는다
                     _write_used(p["root"], [*read_used(p["root"]), p["slot"]["key"]])
                 switch()
+                _lap(f"그리퍼 {'닫기' if after else '열기'} 신호")
                 run.do_on = after
                 run.on_n, run.off_n = (n, run.off_n) if after else (run.on_n, n)
                 time.sleep(gripper_io.GRIP_WAIT_S)
                 run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
+                _lap(f"그리퍼 기다림 GRIP_WAIT_S={gripper_io.GRIP_WAIT_S}")
         run.where = "홈 포즈로 돌아오는 중"
+        _lap("경유점 끝")
         robot_io.move_home(robot, limits, xy_free=True)  # 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
+        _lap("홈 복귀")
         run.done = True
     except (robot_io.SafetyError, SystemExit) as e:
         run.error = _stop_message(run, str(e))

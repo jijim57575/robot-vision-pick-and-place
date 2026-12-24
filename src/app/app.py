@@ -14,6 +14,8 @@
 
 import csv
 import importlib.util
+import os
+import subprocess
 import json
 import math
 import sys
@@ -209,11 +211,61 @@ class App:
             if name == "검출":
                 self.target_path = outs[0]
             start = time.monotonic()
-            reason = self.run_all.run_stage(folder, args, outs)
+            reason = self._detect_fast(folder, args, outs) if name == "검출" else None  # 상주 검출(모델 한 번만 읽음)
+            if reason is None:
+                reason = self.run_all.run_stage(folder, args, outs)
             done.append({"name": name, "ok": not reason, "reason": reason, "seconds": round(time.monotonic() - start, 1)})
+            print(f"[시간] 단계 {name}: {time.monotonic() - start:.2f} s (하위 프로그램 실행 포함)", flush=True)
             if reason:
                 return done, done[-1]
         return done, None
+
+    # ---------- 검출 상주 프로그램 ----------
+    _worker: ClassVar[subprocess.Popen | None] = None
+    _worker_lock: ClassVar[threading.Lock] = threading.Lock()
+
+    def _get_worker(self) -> subprocess.Popen | None:
+        """vision/detect_worker.py를 한 번 띄우고(torch import·모델 읽기 한 번), 살아 있으면 그대로 쓴다. 못 띄우면 None."""
+        with App._worker_lock:
+            w = App._worker
+            if w is not None and w.poll() is None:
+                return w
+            d5 = self.root / "vision"
+            if not (d5 / "detect_worker.py").exists():
+                return None
+            env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+            w = subprocess.Popen([sys.executable, "-u", "detect_worker.py"], cwd=d5, env=env, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+            for line in w.stdout:
+                if line.startswith("@@READY"):
+                    App._worker = w
+                    return w
+                sys.stdout.write(line)
+            return None  # 준비 중에 죽었다(오류는 위에 찍힌다)
+
+    def _detect_fast(self, folder: Path, args: list[str], outs: list[Path]) -> str | None:
+        """상주 프로그램으로 검출. 통과 "", 멈춤 이유, 상주를 못 쓰면 None(예전 방식으로 돌린다)."""
+        try:
+            w = self._get_worker()
+            if w is None:
+                return None
+            for out in outs:
+                out.unlink(missing_ok=True)
+            w.stdin.write(" ".join(args) + "\n")
+            w.stdin.flush()
+            for line in w.stdout:
+                if line.startswith("@@DONE"):
+                    code, _, why = line[7:].strip().partition(" ")
+                    if code != "0":
+                        return why or "검출이 실패했습니다"
+                    missing = [o.as_posix() for o in outs if not o.exists()]
+                    return f"{missing[0]}가 만들어지지 않았습니다" if missing else ""
+                sys.stdout.write(line)
+            App._worker = None
+            return None  # 상주 프로그램이 죽었다
+        except (OSError, ValueError):
+            App._worker = None
+            return None
 
     def _failed_checks(self) -> str:
         """준비 점검에서 실패한 항목 번호들. 없으면 빈 문자열."""
@@ -221,12 +273,16 @@ class App:
 
     def prepare(self, _body: dict) -> dict:
         pick_engine.discard()  # 새로 찍다가 멈추면 전에 만든 경로가 남아 있지 않게 먼저 버린다
+        t0 = time.monotonic()
         failed = self._failed_checks()
+        print(f"[시간] 촬영 전 준비 점검: {time.monotonic() - t0:.2f} s", flush=True)
+        t0 = time.monotonic()
         if failed:
             raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 왼쪽 점검 목록에서 고칠 날을 확인하세요.")
         problem = self._wait_pose_problem()
         if problem:
             return {"ok": False, "stage": "촬영 대기 자세", "reason": problem, "need_home": True, "stages": []}
+        print(f"[시간] 촬영 대기 자세 확인: {time.monotonic() - t0:.2f} s", flush=True)
         stages, stopped = self._run_stages()
         self.stage_s = {s["name"]: s["seconds"] for s in stages}
         if stopped:
@@ -236,8 +292,9 @@ class App:
                 self.scene, self.reuse_scene, self.moved = self.scene + 1, False, 0
                 pick_engine.reset_slots(self.root)
             return {"ok": False, "done": finished, "moved": moved, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
+        t0 = time.monotonic()
         p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset)
-        stages.append({"name": "경로", "ok": p["ok"], "reason": p["reason"], "seconds": 0.0})
+        stages.append({"name": "경로", "ok": p["ok"], "reason": p["reason"], "seconds": round(time.monotonic() - t0, 1)})  # 경로 시간도 화면에
         base = _read_json(self.root / "calibration" / "base_target.json") or {}
         found = _read_json(self.target_path) if self.target_path else None
         return {**p, "stage": "" if p["ok"] else "경로", "stages": stages, "target": found, "base": base, "moved": self.moved}
@@ -254,10 +311,13 @@ class App:
     def execute(self, body: dict) -> dict:
         _confirmed(body)
         self._clear_stop()
+        t0 = time.monotonic()
+        print("[시간] 「동작」 누름", flush=True)
         failed = self._failed_checks()
         if failed:  # 경로를 만든 뒤 설정 파일이 바뀌어 준비 점검이 실패가 됐다. 그 전에 만든 경로로는 움직이지 않는다
             pick_engine.discard()
             raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 고친 뒤 경로를 다시 만드세요. 로봇은 움직이지 않았습니다.")
+        print(f"[시간] 동작 전 준비 점검: {time.monotonic() - t0:.2f} s", flush=True)
         out = pick_engine.execute(str(body.get("token") or ""), self.real, self.root)
         if self.log_demo and out["reason"] != pick_engine.MISMATCH:  # 확인 번호가 틀려 거절된 요청은 회가 아니다
             self._log_demo(out)
@@ -610,7 +670,9 @@ def main() -> None:
     port = int(args[args.index("--port") + 1]) if "--port" in args else PORT
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    server = make_server(App(ROOT, real, nooffset), port)
+    app = App(ROOT, real, nooffset)
+    threading.Thread(target=app._get_worker, daemon=True).start()  # 앱을 켜는 동안 검출 모델을 미리 읽어 둔다
+    server = make_server(app, port)
     url = f"http://{HOST}:{server.server_address[1]}/"
     print(f"픽앤플레이스 앱 — {'실제 장비' if real else '연습'} 모드{', calibration 보정 없음(nooffset)' if nooffset else ''}: {url}  (끝내려면 이 창에서 Ctrl+C)")
     if "--no-browser" not in args:
