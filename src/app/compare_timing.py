@@ -30,7 +30,7 @@ def read_demo() -> tuple[dict, dict]:
     if not path.exists():
         return before, after
     for row in csv.DictReader(path.open(encoding="utf-8-sig")):
-        if row.get("모드") != "실제 장비" or row.get("결과") != "완주":
+        if row.get("모드") != "실제 장비" or row.get("결과") != "완주" or row.get("물체") != "테이프":
             continue
         side = before if row["시각"] < CUT else after
         side["n"].append(1)
