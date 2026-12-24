@@ -234,7 +234,7 @@ class App:
             if w is not None and w.poll() is None:
                 return w
             d9 = self.root / "app"
-            if not (d9 / "vision_worker.py").exists():
+            if App._worker_error or not (d9 / "vision_worker.py").exists():  # 한 번 못 떴으면 앱을 다시 켤 때까지 예전 방식으로(단계마다 다시 띄우면 매번 기다린다)
                 return None
             env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
             w = subprocess.Popen([sys.executable, "-u", "vision_worker.py"], cwd=d9, env=env, stdin=subprocess.PIPE,
@@ -248,7 +248,8 @@ class App:
                     return w
                 sys.stdout.write(line)
                 lines.append(line)
-            App._worker_error = (lines[-1].strip() if lines else "출력 없음") + f" (전체: {log.as_posix()})"
+            last = [x.strip() for x in lines if x.strip()]
+            App._worker_error = (last[-1] if last else "출력 없음") + f" (전체: {log.as_posix()})"
             log.write_text("".join(lines) + f"종료 코드 {w.wait()}\n", encoding="utf-8")
             print(f"[비전 상주 프로그램이 뜨지 못했습니다] {App._worker_error}", flush=True)
             return None  # 준비 중에 죽었다
@@ -278,11 +279,19 @@ class App:
                             pick_engine.timing_log(f"{prefix} {label.strip()}", float(rest.split()[0]))
                         except ValueError:
                             pass
-            App._worker = None
+            self._drop_worker()
             return None  # 상주 프로그램이 죽었다
-        except (OSError, ValueError):
-            App._worker = None
+        except (OSError, ValueError) as e:
+            print(f"[비전 상주 프로그램과 통신 실패] {type(e).__name__}: {e}", flush=True)
+            self._drop_worker()
             return None
+
+    @staticmethod
+    def _drop_worker() -> None:
+        """상주 프로그램을 확실히 끝낸다. 살려 두면 카메라를 계속 잡고 있어 다음 연결이 실패한다."""
+        w, App._worker = App._worker, None
+        if w is not None and w.poll() is None:
+            w.kill()
 
     def _stage_fast(self, name: str, args: list[str], outs: list[Path]) -> str | None:
         """촬영·검출·좌표변환을 상주 프로그램으로. 통과 "", 멈춤 이유, 상주를 못 쓰면 None(예전 방식)."""
@@ -387,6 +396,10 @@ class App:
 
     def execute(self, body: dict) -> dict:
         _confirmed(body)
+        if body.get("cont") and (self.root / "app" / "STOP_REQUEST").exists():  # 연속 모드: 촬영·검출 중에 누른 「정지」를 지키고 움직이지 않는다
+            self._clear_stop()
+            pick_engine.discard()
+            raise Reply("「정지」를 눌러 연속 옮기기를 멈췄습니다. 로봇은 움직이지 않았습니다.")
         self._clear_stop()
         t0 = time.monotonic()
         print("[시간] 「동작」 누름", flush=True)
@@ -430,6 +443,7 @@ class App:
         self._clear_stop()
         _confirmed(body)
         robot_io, limits = self._robot()
+        pick_engine.release_robot()  # 앞 회에서 남겨 둔 연결이 있으면 새 접속이 60 s 기다리다 실패한다
         robot = robot_io.connect(self.real, limits)
         try:
             robot_io.move_home(robot, limits)
@@ -498,7 +512,7 @@ class App:
                     col = "카메라 연결"
                 elif label.startswith("촬영 촬영("):
                     col = "촬영"
-                elif label == "촬영 사진 저장":
+                elif label.startswith("촬영 사진 저장"):
                     col = "저장"
                 else:
                     col = None
@@ -528,6 +542,7 @@ class App:
         return {"ok": True, "reason": "시간 기록을 비웠습니다. 이전 기록은 app/timing_log_날짜.csv로 남겼습니다."}
 
     def reset_slots(self, _body: dict) -> dict:
+        self._clear_stop()  # 연속 옮기기를 새로 시작할 때 지난 「정지」가 남아 있지 않게
         pick_engine.reset_slots(self.root)
         return {"ok": True, "reason": "놓을 곳을 모두 비웠습니다. 실제 놓을 곳의 물체도 치웠는지 보세요."}
 
@@ -548,6 +563,7 @@ class App:
     def test_gripper(self, body: dict) -> dict:
         _confirmed(body)
         robot_io, limits = self._robot()
+        pick_engine.release_robot()  # 앞 회에서 남겨 둔 연결이 있으면 새 접속이 60 s 기다리다 실패한다
         robot = robot_io.connect(self.real, limits)
         gripper = None
         try:

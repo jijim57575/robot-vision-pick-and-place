@@ -274,6 +274,16 @@ def read_used(root: Path | None) -> list[str]:
 
 USE_SLOTS = False  # 「놓을 곳 비우기」 없이 쓰기 위해 놓은 자리 기록을 끈다
 _ROBOT: dict = {}  # 다음 회에 다시 쓸 실제 로봇 연결
+
+
+def release_robot() -> None:
+    """남겨 둔 로봇 연결을 닫는다. 브리지는 한 번에 한 곳만 받으므로 다른 기능이 새로 접속하기 전에 부른다."""
+    robot = _ROBOT.pop("r", None)
+    if robot is not None:
+        with contextlib.suppress(Exception):
+            robot.close()
+
+
 PLACED_NEAR_MM = 45.0  # 이미 놓은 자리에서 이보다 가까운 물체는 놓은 물체로 보고 집지 않는다
 
 

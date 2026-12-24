@@ -105,6 +105,14 @@ def capture() -> str:
         return why
     frame = Frame2DAnd3D()
     status = cam["camera"].capture_2d_and_3d(frame)
+    if not status.is_ok() and was:  # 유지하던 연결이 그새 끊겼을 수 있다. 다시 연결해 한 번만 더 찍는다
+        show_error(status)
+        disconnect()
+        why = connect()
+        if why:
+            return why
+        lap("카메라 연결(끊겨서 다시 연결)")
+        status = cam["camera"].capture_2d_and_3d(frame)
     if not status.is_ok():
         show_error(status)
         disconnect()
@@ -125,8 +133,13 @@ def capture() -> str:
 os.chdir(vision)
 sys.path.insert(0, str(vision))
 lap_reset()
-import torch  # noqa: E402
-import detector  # noqa: E402
+try:
+    import torch  # noqa: E402
+    import detector  # noqa: E402
+except ImportError as e:
+    raise SystemExit(f"패키지가 없습니다({e}). 저장소 폴더에서 uv sync --extra gpu를 실행한 뒤 앱을 다시 켜세요") from None
+if not (vision / "model.pt").exists():
+    raise SystemExit("src/vision/model.pt가 없습니다. src/vision에서 uv run --no-sync python join_model.py를 실행한 뒤 앱을 다시 켜세요")
 
 lap("torch import")
 _dev = detector.device()
@@ -195,6 +208,7 @@ def _imread(path, flags=cv2.IMREAD_COLOR):
     img = _cache.get(_key(path))
     if img is None:
         return _real_imread(str(path), flags)
+    img = img.copy()  # 받은 쪽이 고쳐도 메모리에 둔 원본(아직 파일로 쓰는 중일 수 있음)은 그대로 둔다
     if flags == cv2.IMREAD_UNCHANGED:
         return img
     if flags == cv2.IMREAD_GRAYSCALE:
@@ -218,7 +232,7 @@ if cam["keep"] and cam["info"] is not None:  # 연결 유지가 기본(ON)
     lap_reset()
     why = connect()
     lap("카메라 연결(앱 켤 때)" if not why else f"카메라 연결 실패: {why}")
-print("@@READY", flush=True)
+print("\n@@READY", flush=True)
 
 _mods: dict = {}
 
@@ -275,6 +289,12 @@ for line in sys.stdin:
         code, reason = 1, f"{type(e).__name__}: {e}"
         if cmd == "capture":
             disconnect()
+    if cmd == "detect" and code:  # 목표 물체가 없으면 좌표변환으로 가지 않으므로 여기서 파일 쓰기를 끝낸다
+        flush_writes()
     if cmd in ("capture", "detect", "tobase"):
         print(f"[시간] {cmd} 전체(상주): {time.monotonic() - start:.2f} s", flush=True)
-    print(f"@@DONE {code} {reason}".replace("\n", " "), flush=True)
+    print("\n" + f"@@DONE {code} {reason}".replace("\n", " "), flush=True)  # 앞에 줄을 바꾼다: SDK가 줄바꿈 없이 쓴 글자에 붙으면 앱이 못 알아본다
+
+# 앱이 꺼지면 여기로 온다. 카메라를 놓아 줘야 다른 프로그램(Mech-Eye Viewer 등)이 연결할 수 있다
+flush_writes()
+disconnect()

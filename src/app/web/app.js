@@ -143,8 +143,10 @@ async function continuous() {
   if (!ok) return;
   await api("/api/slots/reset", {});
   state.cont = true;
+  state.stopAsked = false;
   try {
     for (let i = 0; i < 10; i++) {
+      if (state.stopAsked) break;  // 「정지」를 누르면 다음 촬영으로도 가지 않는다
       state.plan = null;
       await prepare();
       if (!state.plan || !state.plan.ok) break;  // 목표 물체 없음이나 경로 실패면 멈춘다(이유는 알림 상자)
@@ -349,7 +351,7 @@ async function go(skipConfirm = false) {
   $("#estop").checked = false;
   setStage("동작", "run", "움직이는 중");
   $("#moving").hidden = !state.real;
-  const data = await busy("로봇이 움직이는 중 — 멈추려면 펜던트 비상정지", () => api("/api/execute", { token: p.token, confirm: true, estop_ok: true }));
+  const data = await busy("로봇이 움직이는 중 — 멈추려면 펜던트 비상정지", () => api("/api/execute", { token: p.token, confirm: true, estop_ok: true, cont: skipConfirm === true }));
   $("#moving").hidden = true;
   executed(data);
 }
@@ -504,6 +506,7 @@ function wire() {
     if (!data.ok) { window.alert(data.reason); loadTarget(); }
   });
   $("#app-stop").addEventListener("click", async () => {  // 다음 경유점부터 멈춘다
+    state.stopAsked = true;
     const data = await api("/api/stop", {});
     window.alert(data.reason || "정지 요청을 보내지 못했습니다. 펜던트 비상정지를 누르세요.");
   });

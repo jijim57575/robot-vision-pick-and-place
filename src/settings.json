@@ -40,7 +40,7 @@
     "POS_OFFSET_LIMIT_MM": 50.0
   },
   "pick_engine": {
-    "ORANGE_FRAC": 0.3,
+    "ORANGE_FRAC": 0.4,
     "PLACE_LABEL": {
       "테이프": "주황 테이프 자리",
       "타이레놀": "보라 테이프 자리"
