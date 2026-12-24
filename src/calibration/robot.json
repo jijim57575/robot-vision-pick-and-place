@@ -16,7 +16,7 @@
       217.0
     ]
   },
-  "speed_max_mm_s": 20.0,
+  "speed_max_mm_s": 40.0,
   "timeout_s": 60.0,
   "tool_rotation_deg": [
     -180.0,

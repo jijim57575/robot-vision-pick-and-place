@@ -386,6 +386,8 @@ def m11(root: Path, real: bool) -> dict:
 
 
 SETTING_RULES = (  # pick_settings.json 키: (맞는 값인지, 틀렸을 때 문장). 없는 키는 motion move_path.py 값을 쓴다
+    ("TRAVEL_MM_S", lambda v: _is_num(v) and v > 0, "TRAVEL_MM_S는 0보다 큰 숫자여야 합니다."),
+    ("NEAR_MM_S", lambda v: _is_num(v) and v > 0, "NEAR_MM_S는 0보다 큰 숫자여야 합니다."),
     ("SAFE_Z_MM", lambda v: _is_num(v) and v > 0, "SAFE_Z_MM이 0보다 큰 숫자가 아닙니다."),
     ("DOWN_MM", lambda v: _is_num(v) and v > 0, "DOWN_MM이 0보다 큰 숫자가 아닙니다."),
     ("GRIP_DEPTH_MM", lambda v: _is_num(v) and v > 0, "GRIP_DEPTH_MM이 0보다 큰 숫자가 아닙니다."),
@@ -436,6 +438,12 @@ def _m12_settings_problem(root: Path, real: bool, data: dict, fix: str) -> tuple
     if real and not (_is_num(jaw_length) and jaw_length > 0):  # 없으면 실제 장비 「경로」 단계가 윗면 아래로 내려가지 않고 멈춘다
         return "gripper", "gripper/gripper_io.py의 JAW_LENGTH_MM(벌린 턱 끝에서 턱 받침까지 mm)이 비어 있습니다.", "벌린 턱 끝에서 그 위로 가장 먼저 걸리는 곳(턱 받침이나 그리퍼 몸체 밑면)까지 자로 재어 gripper `gripper_io.py`의 `JAW_LENGTH_MM`에 넣는다"
     bad = next((msg for key, good, msg in SETTING_RULES if data.get(key) is not None and not good(data[key])), "")
+    if real and not bad:
+        robot, _ = _read_json(root / "calibration/robot.json")
+        limit = (robot or {}).get("speed_max_mm_s")
+        for key in ("TRAVEL_MM_S", "NEAR_MM_S"):
+            if _is_num(limit) and data.get(key) is not None and data[key] > limit:
+                return "app", f"{key}가 로봇 상한 {limit:g} mm/s를 넘습니다.", f"pick_settings.json의 {key}를 {limit:g} 이하로 낮추세요."
     return ("app", bad, fix) if bad else None
 
 
