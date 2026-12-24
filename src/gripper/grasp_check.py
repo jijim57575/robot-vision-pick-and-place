@@ -32,6 +32,7 @@ FLOOR_CLEAR_MM = 5.0  # 집을 때 손가락 끝을 작업대에서 이만큼은
 VIEW_PX_PER_MM = 3.0  # 위에서 본 그림의 배율
 VIEW_MARGIN_MM = 30.0  # 턱 자리 바깥으로 더 그리는 폭
 MASK_GROW_PX = 25  # 3D 카메라가 물체 가장자리 한쪽에 높이를 몇 mm 번지게 재서 물체 자신의 테두리를 「다른 것」으로 보던 문제 때문에 마스크를 이만큼(약 4.5 mm) 넓힌다. 0이면 원래대로
+EDGE_TOL_MM = 5.0  # 닫히는 길에서 물체 가장자리보다 이만큼 안쪽까지 바깥에 있는 점은 물체 테두리로 본다
 CLOSE_MARGIN_MM = 6.0  # 닫히는 길 검사에서 가장자리 번짐 허용
 VIEW_BLOCKED, VIEW_CLEAR = (0, 0, 255), (0, 160, 0)  # 턱 자리 네모 색(BGR): 걸림 빨강, 빔 초록. 닫히는 길 선도 걸리면 같은 빨강이다
 
@@ -161,6 +162,8 @@ def blocked_paths(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: 
         first = lane[np.argmax(along[lane])]
         if not in_target[first]:
             own = lane[in_target[lane]]
+            if own.size and along[first] - along[own].max() <= EDGE_TOL_MM:  # 물체 가장자리 바로 바깥(번진 테두리)은 물체로 본다
+                continue
             edge = f"물체 가장자리는 {along[own].max():.1f} mm" if own.size else "이 길에 집는 높이보다 높은 물체 부분은 없습니다"
             found.append(f"{name}이 닫히는 길에서 물체보다 먼저 닿는 다른 것이 가운데에서 {along[first]:.1f} mm에 있습니다({edge})")
     return found
