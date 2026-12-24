@@ -110,7 +110,7 @@ async function loadCamera() {
   const data = await api("/api/camera");
   const label = $("#cam-state");
   if (!label) return;
-  if (!data.ok) { label.textContent = "(상주 프로그램 없음)"; return; }
+  if (!data.ok) { label.textContent = `(${data.reason || "상주 프로그램 없음"})`; return; }
   $("#cam-keep").checked = Boolean(data.keep);
   label.textContent = data.error ? `(${data.error})` : data.connected ? "(연결됨)" : data.found ? "(찾음 · 찍을 때만 연결)" : "(카메라 없음)";
 }

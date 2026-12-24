@@ -18,7 +18,8 @@ from pathlib import Path
 
 CODE = Path(__file__).resolve().parent.parent
 vision, calibration = CODE / "vision", CODE / "calibration"
-VISION = {"DETECTIONS_PER_IMG": 20, "RPN_PRE_NMS_TEST": 500, "RPN_POST_NMS_TEST": 300, "MIN_SIZE": 800, "FP16": True, "WARMUP": 2}
+VISION = {"DETECTIONS_PER_IMG": 20, "RPN_PRE_NMS_TEST": 500, "RPN_POST_NMS_TEST": 300, "MIN_SIZE": 640, "FP16": True, "WARMUP": 2,
+          "CAMERA_KEEP": True, "IN_MEMORY": True}
 try:
     VISION.update(json.loads((CODE / "settings.json").read_text(encoding="utf-8")).get("vision", {}))
 except (OSError, ValueError):
@@ -38,13 +39,18 @@ def lap_reset() -> None:
 
 
 # ---------- 카메라 ----------
-cam = {"camera": None, "info": None, "connected": False, "keep": False, "error": ""}
-try:
-    from mecheye.area_scan_3d_camera import Camera, Frame2DAnd3D
-    from mecheye.shared import show_error
-except ImportError as e:  # 카메라 SDK가 없는 노트북(연습)
-    Camera = Frame2DAnd3D = show_error = None
-    cam["error"] = f"카메라 SDK가 없습니다({e})"
+cam = {"camera": None, "info": None, "connected": False, "keep": bool(VISION.get("CAMERA_KEEP", True)), "error": ""}
+Camera = Frame2DAnd3D = show_error = None
+
+
+def load_camera_sdk() -> None:
+    """카메라 SDK는 torch를 불러온 뒤에 불러온다(Windows에서 DLL 충돌로 상주 프로그램이 죽는 것을 피함)."""
+    global Camera, Frame2DAnd3D, show_error
+    try:
+        from mecheye.area_scan_3d_camera import Camera, Frame2DAnd3D
+        from mecheye.shared import show_error
+    except ImportError as e:  # 카메라 SDK가 없는 노트북(연습)
+        cam["error"] = f"카메라 SDK가 없습니다({e})"
 
 
 def discover() -> None:
@@ -87,6 +93,8 @@ def capture() -> str:
     save = vision / "captures"
     if not (save / "floor_depth.tiff").exists():
         return "captures/floor_depth.tiff(빈 작업대)가 없습니다. src/vision에서 python capture_scene.py new를 한 번 실행하세요"
+    flush_writes()  # 앞 회 파일 쓰기가 남아 있으면 끝낸다
+    _cache.clear()
     for name in ("scene_color.png", "scene_depth.tiff"):
         (save / name).unlink(missing_ok=True)
     lap_reset()
@@ -106,7 +114,7 @@ def capture() -> str:
     lap("촬영(셔터·받기)")
     cv2.imwrite(str(save / "scene_color.png"), color, [cv2.IMWRITE_PNG_COMPRESSION, 1])
     cv2.imwrite(str(save / "scene_depth.tiff"), depth)
-    lap("사진 저장")
+    lap("사진 저장(메모리, 파일은 뒤에서 씀)" if VISION.get("IN_MEMORY", True) else "사진 저장")
     if not cam["keep"]:
         disconnect()
         lap("카메라 연결 끊기")
@@ -151,7 +159,65 @@ for _ in range(int(VISION["WARMUP"])):  # 첫 추론은 GPU 준비 때문에 느
     _fast_detect(_model, np.zeros((1024, 1280, 3), np.uint8), _dev)
 lap(f"예열 추론 {VISION['WARMUP']}회 (FP16 {'켬' if _fp16 else '끔'})")
 
+# ---------- 사진을 메모리로 넘기기 ----------
+# 촬영·검출·좌표변환이 한 프로그램 안에 있으므로, cv2.imwrite로 쓴 사진은 메모리에 두고 같은 경로의 cv2.imread는 메모리에서 준다.
+# 파일 쓰기는 뒤에서(스레드) 하고, 좌표변환이 끝날 때 다 쓴 것을 확인한 뒤 앱에 돌려준다(앱의 색 판정·집기 전 검사가 파일을 읽으므로).
+import queue  # noqa: E402
+import threading  # noqa: E402
+
+import cv2  # noqa: E402
+
+_cache: dict = {}
+_writes: "queue.Queue" = queue.Queue()
+_real_imwrite, _real_imread = cv2.imwrite, cv2.imread
+
+
+def _key(path) -> str:
+    return str(Path(path).resolve()).lower()
+
+
+def _writer() -> None:
+    while True:
+        path, img, params = _writes.get()
+        try:
+            _real_imwrite(path, img, params) if params is not None else _real_imwrite(path, img)
+        finally:
+            _writes.task_done()
+
+
+def _imwrite(path, img, params=None):
+    _cache[_key(path)] = img.copy()
+    _writes.put((str(Path(path).resolve()), _cache[_key(path)], params))  # 지금 폴더 기준 절대 경로로(뒤에서 쓸 때는 폴더가 바뀌어 있을 수 있음)
+    return True
+
+
+def _imread(path, flags=cv2.IMREAD_COLOR):
+    img = _cache.get(_key(path))
+    if img is None:
+        return _real_imread(str(path), flags)
+    if flags == cv2.IMREAD_UNCHANGED:
+        return img
+    if flags == cv2.IMREAD_GRAYSCALE:
+        return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR) if img.ndim == 2 else img
+
+
+if VISION.get("IN_MEMORY", True):
+    threading.Thread(target=_writer, daemon=True).start()
+    cv2.imwrite, cv2.imread = _imwrite, _imread
+
+
+def flush_writes() -> None:
+    if VISION.get("IN_MEMORY", True):
+        _writes.join()
+
+
+load_camera_sdk()
 discover()
+if cam["keep"] and cam["info"] is not None:  # 연결 유지가 기본(ON)
+    lap_reset()
+    why = connect()
+    lap("카메라 연결(앱 켤 때)" if not why else f"카메라 연결 실패: {why}")
 print("@@READY", flush=True)
 
 _mods: dict = {}
@@ -196,6 +262,9 @@ for line in sys.stdin:
             run_script(vision, "pick_target", args)
         elif cmd == "tobase":
             run_script(calibration, "to_base", args)
+            lap_reset()
+            flush_writes()  # 앱이 사진·마스크 파일을 읽기 전에 다 써 둔다
+            lap("파일 쓰기 마무리")
         else:
             code, reason = 1, f"모르는 명령: {cmd}"
     except SystemExit as e:

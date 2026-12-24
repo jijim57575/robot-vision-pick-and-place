@@ -47,12 +47,14 @@
     }
   },
   "vision": {
-    "_설명": "app/vision_worker.py 검출 속도 설정. MIN_SIZE를 줄이면 빨라지지만 마스크가 거칠어진다(학습은 800)",
+    "_설명": "app/vision_worker.py 설정. MIN_SIZE: 검출 입력 크기(학습 800, 줄이면 빠르지만 마스크가 거칠어짐). CAMERA_KEEP: 앱 켤 때 카메라 연결 유지. IN_MEMORY: 사진을 메모리로 넘기고 파일은 뒤에서 씀",
     "DETECTIONS_PER_IMG": 20,
     "RPN_PRE_NMS_TEST": 500,
     "RPN_POST_NMS_TEST": 300,
-    "MIN_SIZE": 800,
+    "MIN_SIZE": 640,
     "FP16": true,
-    "WARMUP": 2
+    "WARMUP": 2,
+    "CAMERA_KEEP": true,
+    "IN_MEMORY": true
   }
 }

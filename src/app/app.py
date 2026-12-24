@@ -238,15 +238,23 @@ class App:
                 return None
             env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
             w = subprocess.Popen([sys.executable, "-u", "vision_worker.py"], cwd=d9, env=env, stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+            log = d9 / "vision_worker.log"  # 준비 과정과 오류를 남긴다(상주 프로그램이 안 뜰 때 원인 확인용)
+            lines: list[str] = []
             for line in w.stdout:
                 if line.startswith("@@READY"):
-                    App._worker = w
+                    App._worker, App._worker_error = w, ""
+                    log.write_text("".join(lines) + "READY\n", encoding="utf-8")
                     return w
                 sys.stdout.write(line)
-            return None  # 준비 중에 죽었다(오류는 위에 찍힌다)
+                lines.append(line)
+            App._worker_error = (lines[-1].strip() if lines else "출력 없음") + f" (전체: {log.as_posix()})"
+            log.write_text("".join(lines) + f"종료 코드 {w.wait()}\n", encoding="utf-8")
+            print(f"[비전 상주 프로그램이 뜨지 못했습니다] {App._worker_error}", flush=True)
+            return None  # 준비 중에 죽었다
 
     _io_lock: ClassVar[threading.Lock] = threading.Lock()
+    _worker_error: ClassVar[str] = ""
 
     def _worker_cmd(self, cmd: str, outs: list[Path], prefix: str) -> tuple[int, str] | None:
         """상주 프로그램에 명령 한 줄. (코드, 이유). 상주를 못 쓰면 None. [시간] 줄은 timing_log.csv에 prefix를 붙여 남긴다."""
@@ -294,6 +302,8 @@ class App:
         code, why = res
         if code != 0:
             return why or f"{name}에 실패했습니다"
+        if name == "촬영":  # 사진 파일은 상주 프로그램이 뒤에서 쓴다(좌표변환이 끝날 때 다 써 둠)
+            return ""
         missing = [o.as_posix() for o in outs if not o.exists()]
         return f"{missing[0]}가 만들어지지 않았습니다" if missing else ""
 
@@ -301,7 +311,7 @@ class App:
     def camera(self, _body: dict) -> dict:
         res = self._worker_cmd("status", [], "")
         if res is None:
-            return {"ok": False, "reason": "비전 상주 프로그램이 없습니다(예전 방식으로 찍습니다)."}
+            return {"ok": False, "reason": f"비전 상주 프로그램이 뜨지 못했습니다: {App._worker_error or 'app/vision_worker.py 없음'}"}
         try:
             return {"ok": True, **json.loads(res[1] or "{}")}
         except ValueError:
