@@ -105,10 +105,33 @@ function confirmDialog(title, text, items, okLabel) {
   });
 }
 
+// ---------- 회별 시간 기록 표  ----------
+async function loadTiming() {
+  const data = await api("/api/timing");
+  const t = $("#timing-table");
+  if (!t || !data.ok) return;
+  const cell = "border:1px solid #ccc;padding:3px 8px;text-align:right";
+  const head = ["#", "시각", ...data.cols].map((c) => `<th style="${cell};text-align:center">${c}</th>`).join("");
+  const body = data.rows.map((r, i) => `<tr><td style="${cell}">${i + 1}</td><td style="${cell}">${r["시각"]}</td>` +
+    data.cols.map((c) => `<td style="${cell}">${r[c] ? r[c].toFixed(1) : "-"}</td>`).join("") + "</tr>").join("");
+  let avg = "";
+  if (data.rows.length > 1) {
+    avg = `<tr><td style="${cell}" colspan="2"><b>평균</b></td>` + data.cols.map((c) => {
+      const v = data.rows.map((r) => r[c]).filter((x) => x > 0);
+      return `<td style="${cell}"><b>${v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(1) : "-"}</b></td>`;
+    }).join("") + "</tr>";
+  }
+  t.innerHTML = `<tr>${head}</tr>` + (body || `<tr><td style="${cell}" colspan="${data.cols.length + 2}">기록이 없습니다</td></tr>`) + avg;
+}
+
 // ---------- 연속 모드  ----------
 // 촬영 → (확인 창) 동작 → 다시 촬영 … 을 목표 물체가 없을 때까지 되풀이한다. 매 회 「동작」 확인 창은 그대로 뜬다.
 async function continuous() {
   if (!$("#estop").checked) { window.alert("먼저 「비상정지 버튼 옆에 사람이 있고…」 칸에 체크하세요."); return; }
+  const ok = await confirmDialog("연속으로 옮깁니다", "확인을 누르면 목표 물체가 없을 때까지 촬영 → 동작을 묻지 않고 되풀이합니다.",
+    ["놓을 곳 두 자리를 비워 두었습니다 (시작할 때 놓을 곳 기록을 비웁니다)", "로봇 주변에 아무도 없습니다", "멈추려면 펜던트 비상정지 또는 「정지」"], "연속 시작");
+  if (!ok) return;
+  await api("/api/slots/reset", {});
   state.cont = true;
   try {
     for (let i = 0; i < 10; i++) {
@@ -117,7 +140,7 @@ async function continuous() {
       if (!state.plan || !state.plan.ok) break;  // 목표 물체 없음이나 경로 실패면 멈춘다(이유는 알림 상자)
       $("#estop").checked = true;
       state.lastOk = false;
-      await go();  // 확인 창에서 취소하면 멈춘다
+      await go(true);  // 연속 모드는 회마다 묻지 않는다
       if (!state.lastOk) break;
     }
   } finally {
@@ -254,6 +277,7 @@ function showOverrides(used) {
 }
 
 function prepared(data) {
+  loadTiming();
   const box = $("#notice");
   showStages(data.stages || []);
   if (data.stages && data.stages.some((s) => s.name === "검출")) showShot();
@@ -295,10 +319,10 @@ async function prepare() {
   twinChanged();
 }
 
-async function go() {
+async function go(skipConfirm = false) {
   const p = state.plan;
   const total = p.path.reduce((sum, r) => sum + (r.expected_s || 0), 0);
-  const yes = await confirmDialog(
+  const yes = (skipConfirm === true) || await confirmDialog(
     state.real ? "로봇을 움직입니다" : "연습 로봇으로 실행합니다",
     state.real ? "확인을 누르면 로봇이 바로 움직입니다. 이 화면으로는 멈출 수 없습니다." : "연습 모드라 실제 로봇은 움직이지 않습니다.",
     [
@@ -322,6 +346,7 @@ async function go() {
 
 function executed(data) {
   state.lastOk = Boolean(data.ok);  // 연속 모드가 읽는다
+  loadTiming();
   const box = $("#notice");
   if (data.ok) {
     setStage("동작", "ok", "완주");
@@ -451,6 +476,12 @@ function wire() {
   $("#prepare").addEventListener("click", prepare);
   loadTarget();  // 목표 클래스 선택
   $("#continuous").addEventListener("click", continuous);  // 연속 모드
+  loadTiming();
+  $("#timing-reset").addEventListener("click", async () => {
+    if (!window.confirm("시간 기록을 비울까요? 이전 기록은 파일로 남습니다.")) return;
+    await api("/api/timing/reset", {});
+    loadTiming();
+  });
   $("#pick-how").addEventListener("change", async (e) => {
     const data = await api("/api/pick/set", { pick: e.target.value });
     if (!data.ok) { window.alert(data.reason); loadTarget(); }

@@ -55,6 +55,11 @@
           <p class="hint">검출, 좌표, 경로 만들기까지 이어서 합니다. 로봇은 움직이지 않습니다.</p>
           <p class="moved">옮긴 물체 <strong id="moved">0</strong>개</p>
         </div>
+        <div id="timing-box" style="margin:12px 0;overflow-x:auto">
+          <div style="display:flex;align-items:center;gap:12px"><strong>회별 시간 기록 (s)</strong>
+            <button type="button" id="timing-reset" class="btn btn-quiet">시간 기록 초기화</button></div>
+          <table id="timing-table" style="border-collapse:collapse;font-size:13px;margin-top:6px"></table>
+        </div>
 
         <div id="notice" class="notice" role="status" hidden></div>
 

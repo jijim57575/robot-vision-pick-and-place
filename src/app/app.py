@@ -204,10 +204,12 @@ class App:
             return ""
         return f"로봇이 촬영 대기 자세가 아닙니다(관절 차이 최대 {diff:.1f}°, 허용 {robot_io.HOME_TOL_DEG}°). 「촬영 대기 자세로 보내기」를 누르세요."
 
-    def _run_stages(self) -> tuple[list[dict], dict | None]:
+    def _run_stages(self, skip_capture: bool = False) -> tuple[list[dict], dict | None]:
         """촬영·검출·좌표변환을 gripper run_all.py의 run_stage로 돌린다. (단계 결과, 멈췄으면 그 결과)."""
         done: list[dict] = []
         for name, folder, args, outs in self._stages():
+            if skip_capture and name == "촬영":
+                continue
             if name == "검출":
                 self.target_path = outs[0]
             start = time.monotonic()
@@ -281,10 +283,7 @@ class App:
     def prepare(self, body: dict) -> dict:
         pick_engine.discard()  # 새로 찍다가 멈추면 전에 만든 경로가 남아 있지 않게 먼저 버린다
         pick_engine.RUN_ID[0] = datetime.now().strftime("%H%M%S")  # 시간 기록용 회 번호
-        if body.get("auto"):  # 연속 모드는 촬영 Enter를 자동으로
-            os.environ["AUTO_ENTER"] = "1"
-        else:
-            os.environ.pop("AUTO_ENTER", None)
+        os.environ["AUTO_ENTER"] = "1"  # 앱에서 찍을 때는 Enter를 누르지 않는다
         t0 = time.monotonic()
         failed = self._failed_checks()
         print(f"[시간] 촬영 전 준비 점검: {time.monotonic() - t0:.2f} s", flush=True)
@@ -307,6 +306,22 @@ class App:
             return {"ok": False, "done": finished, "moved": moved, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
         t0 = time.monotonic()
         p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset)
+        for _ in range(3):  # 이미 놓은 물체를 골랐으면 그 물체를 빼고 같은 사진으로 다시 검출
+            if p["ok"] or not p["reason"].startswith("@@PLACED") or not self.target_path:
+                break
+            found = _read_json(self.target_path) or {}
+            ex_path = self.root / "vision" / "exclude_uv.json"
+            ex = (_read_json(ex_path) if ex_path.exists() else None) or []
+            ex = ex if isinstance(ex, list) else []
+            ex.append([found.get("u", 0), found.get("v", 0)])
+            ex_path.write_text(json.dumps(ex), encoding="utf-8")
+            print(p["reason"][9:], "다시 검출합니다.", flush=True)
+            more, stopped = self._run_stages(skip_capture=True)
+            stages = [s for s in stages if s["name"] == "촬영"] + more
+            if stopped:
+                finished = stopped["name"] == "검출" and "목표 물체(" in stopped["reason"] and "없습니다" in stopped["reason"]
+                return {"ok": False, "done": finished, "moved": self.moved, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
+            p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset)
         stages.append({"name": "경로", "ok": p["ok"], "reason": p["reason"], "seconds": round(time.monotonic() - t0, 1)})  # 경로 시간도 화면에
         base = _read_json(self.root / "calibration" / "base_target.json") or {}
         found = _read_json(self.target_path) if self.target_path else None
@@ -410,6 +425,42 @@ class App:
         p.write_text(s, encoding="utf-8")
         pick_engine.discard()  # 전 클래스로 만든 경로는 버린다
         return {"ok": True, "target": n, "reason": f"목표를 {self.TARGET_NAMES[n]}({n})로 바꿨습니다. 「촬영」을 누르세요."}
+
+    # ---------- 회별 시간 기록 표 ----------
+    TIMING_COLS: ClassVar[list[str]] = ["촬영", "검출", "좌표", "경로", "동작 전 점검", "로봇 연결", "이동", "그리퍼", "합계"]
+    PLAN_LAPS: ClassVar[tuple[str, ...]] = ("오프셋 적용", "색 판정·놓을 곳·경로 계산", "집는 깊이 검사", "경로 안전 검사", "팔 도달 검사", "집기 전 검사(턱 자리)")
+
+    def timing(self, _body: dict) -> dict:
+        """app/timing_log.csv를 「촬영」 한 번(회)마다 한 줄로 묶는다. 초기화한 뒤의 기록만 있다."""
+        path = pick_engine.TIMING_LOG
+        runs: dict[str, dict] = {}
+        if path.exists():
+            for row in csv.DictReader(path.open(encoding="utf-8-sig")):
+                rid, label = row.get("회", ""), row.get("항목", "")
+                try:
+                    sec = float(row.get("초", "0"))
+                except ValueError:
+                    continue
+                r = runs.setdefault(rid, {"회": rid, "시각": row.get("시각", "")[11:19], **{c: 0.0 for c in self.TIMING_COLS}})
+                col = {"단계 촬영": "촬영", "단계 검출": "검출", "단계 좌표변환": "좌표", "동작 전 준비 점검": "동작 전 점검", "로봇 연결": "로봇 연결"}.get(label)
+                if col is None and label in self.PLAN_LAPS:
+                    col = "경로"
+                elif col is None and (label.startswith("경유점 ") and label != "경유점 끝" or label == "홈 복귀"):
+                    col = "이동"
+                elif col is None and (label.startswith("그리퍼") and label != "그리퍼 연결"):
+                    col = "그리퍼"
+                if col:
+                    r[col] += sec
+                    r["합계"] += sec
+        rows = [{k: (round(v, 1) if isinstance(v, float) else v) for k, v in r.items()} for r in runs.values()]
+        return {"ok": True, "cols": self.TIMING_COLS, "rows": rows}
+
+    def timing_reset(self, _body: dict) -> dict:
+        """시간 기록을 비운다. 지운 기록은 timing_log_시각.csv로 이름을 바꿔 남긴다."""
+        path = pick_engine.TIMING_LOG
+        if path.exists():
+            path.rename(path.with_name(f"timing_log_{datetime.now():%Y%m%d_%H%M%S}.csv"))
+        return {"ok": True, "reason": "시간 기록을 비웠습니다. 이전 기록은 app/timing_log_날짜.csv로 남겼습니다."}
 
     def reset_slots(self, _body: dict) -> dict:
         pick_engine.reset_slots(self.root)
@@ -555,12 +606,12 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing,
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
-    "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick,
+    "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset,
 }
 
 
@@ -685,6 +736,7 @@ def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     app = App(ROOT, real, nooffset)
+    pick_engine.reset_slots(ROOT)  # 앱을 켤 때 놓을 곳 기록을 비운다(놓을 곳은 비워 두고 시작)
     threading.Thread(target=app._get_worker, daemon=True).start()  # 앱을 켜는 동안 검출 모델을 미리 읽어 둔다
     server = make_server(app, port)
     url = f"http://{HOST}:{server.server_address[1]}/"

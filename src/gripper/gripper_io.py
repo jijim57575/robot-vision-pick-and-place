@@ -109,6 +109,10 @@ class RealGripper:
     def grip(self) -> None:
         self._send(self._grip)
 
+    def release_once(self) -> None:
+        """시작할 때처럼 이미 열려 있을 때는 재전송 없이 한 번만 보낸다."""
+        self._send(self._wait)
+
     def release(self) -> None:
         self._send(self._wait)
         if not RELEASE_RESEND:  # settings.json에서 끌 수 있다

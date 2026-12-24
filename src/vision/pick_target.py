@@ -86,6 +86,18 @@ def choose(objects: list[dict]) -> dict | None:
         print(f"ROI 밖이라 목표 후보에서 뺀 물체: {len(candidates) - len(kept)}개 (ROI_PX {ROI_PX})")
     if not kept:
         return None
+    # 앱이 「이미 놓은 물체」로 표시한 자리(exclude_uv.json의 [u, v])는 후보에서 뺀다
+    try:
+        ex = json.loads(Path("exclude_uv.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        ex = []
+    if ex:
+        n0 = len(kept)
+        kept = [o for o in kept if all(cv2.pointPolygonTest(o["contour"], (float(u), float(v)), False) < 0 and np.hypot(o["u"] - u, o["v"] - v) > 40 for u, v in ex)]
+        if len(kept) < n0:
+            print(f"이미 놓은 물체라 후보에서 뺀 물체: {n0 - len(kept)}개")
+        if not kept:
+            return None
     # 앱에서 고른 방법(pick_choice.json). score=점수 높은 것, left/right=사진 왼쪽/오른쪽, top/bottom=사진 위/아래
     try:
         how = json.loads(Path("pick_choice.json").read_text(encoding="utf-8")).get("pick", "score")

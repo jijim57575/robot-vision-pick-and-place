@@ -262,16 +262,26 @@ def _slots_path(root: Path | None) -> Path:
 
 
 def read_used(root: Path | None) -> list[str]:
-    """물체를 놓은 자리의 클래스 이름들. captures/slots.json이 없으면 빈 목록."""
+    """물체를 놓은 자리의 클래스 이름들. captures/slots.json이 없으면 빈 목록.
+    USE_SLOTS가 False면 늘 빈 목록(놓은 자리 기록을 쓰지 않는다. 놓을 곳은 색으로만 정한다)."""
+    if not USE_SLOTS:
+        return []
     path = _slots_path(root)
     if not path.exists():
         return []
     return [key for key, used in json.loads(path.read_text(encoding="utf-8")).get("used", {}).items() if used]
 
 
+USE_SLOTS = False  # 「놓을 곳 비우기」 없이 쓰기 위해 놓은 자리 기록을 끈다
+_ROBOT: dict = {}  # 다음 회에 다시 쓸 실제 로봇 연결
+PLACED_NEAR_MM = 45.0  # 이미 놓은 자리에서 이보다 가까운 물체는 놓은 물체로 보고 집지 않는다
+
+
 def reset_slots(root: Path | None = None) -> None:
-    """물체를 놓은 자리 기록을 모두 지운다(앱의 「놓을 곳 비우기」)."""
+    """물체를 놓은 자리 기록을 모두 지운다(앱의 「놓을 곳 비우기」). 놓은 물체 제외 목록도 지운다."""
     _write_used(root, [])
+    with contextlib.suppress(OSError):
+        ((root or Path(__file__).resolve().parent.parent) / "vision" / "exclude_uv.json").unlink()
 
 
 def _write_used(root: Path | None, keys: list[str]) -> None:
@@ -425,6 +435,10 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             target = {**target, "x_mm": target["x_mm"] + add[0], "y_mm": target["y_mm"] + add[1]}
             used["OFFSET_ADD_MM"] = list(add)
         by_class = place.get("by_class") or {}
+        for k in list(by_class) or ["default"]:  # 놓을 곳 근처 물체는 놓은 물체로 보고 다시 집지 않는다(앱이 빼고 다시 검출)
+            pt = by_class.get(k) or (place if k == "default" else None)
+            if pt and math.dist((raw["x_mm"], raw["y_mm"]), (pt["x_mm"], pt["y_mm"])) < PLACED_NEAR_MM:
+                raise SystemExit(f"@@PLACED 「{place_name(k)}」에 놓은 물체를 다시 집으려 해서 뺍니다.")
         key = name if name in by_class else "default"  # 클래스별 놓을 곳이 없으면 앱 놓을 곳 화면·M11과 같은 이름
         point = move_path.choose_place(place, name)
         color = _tape_color(root, real) if key in SECOND_SPOT else None
@@ -520,7 +534,16 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
     robot = gripper = None
     try:
         _lap("동작 시작", reset=True)
-        robot = robot_io.connect(real, limits)
+        robot = _ROBOT.pop("r", None) if real else None  # 앞 회의 브리지 연결을 그대로 쓴다(새로 접속하면 약 7 s)
+        if robot is not None:
+            try:
+                robot.joints_deg()
+            except Exception:  # noqa: BLE001  끊겼으면 새로 접속
+                with contextlib.suppress(Exception):
+                    robot.close()
+                robot = None
+        if robot is None:
+            robot = robot_io.connect(real, limits)
         _lap("로봇 연결")
         run.where = "그리퍼 연결"
         gripper = connect_gripper(real, limits, robot, p["root"], p["cls"])
@@ -529,7 +552,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
         run.where = "홈 포즈 확인"
         robot_io.require_home(robot, limits)
         _lap("홈 포즈 확인")
-        gripper.release()
+        getattr(gripper, "release_once", gripper.release)()  # 시작할 때는 재전송 없이
         _lap("그리퍼 열기 신호")
         run.started = True
         for n, (name, pose, speed) in enumerate(path, 1):
@@ -554,6 +577,8 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run) 
         robot_io.move_home(robot, limits, xy_free=True)  # 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
         _lap("홈 복귀")
         run.done = True
+        if real:
+            _ROBOT["r"], robot = robot, None  # 잘 끝나면 연결을 닫지 않고 다음 회에 쓴다
     except (robot_io.SafetyError, SystemExit) as e:
         run.error = _stop_message(run, str(e))
     finally:
