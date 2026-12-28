@@ -468,15 +468,52 @@ async function loadPick() {
 
 // ---------- 위치 보정 ----------
 
+/** offset.json이 사진 좌표에 더하는 값. 서버 job.shift와 같은 식. */
+function offsetAt(o, [x, y]) {
+  const s = o.x0_mm == null ? 0 : x - o.x0_mm, q = o.y0_mm == null ? 0 : y - o.y0_mm;
+  return ["dx", "dy"].map((k) => (o[`${k}_mm`] || 0) + (o[`${k}_per_x`] || 0) * s + (o[`${k}_per_y`] || 0) * q);
+}
+
+/** 짝들로 만든 보정이 seen 자리에 더할 값. 다섯 개부터는 자리에 따라 달라지는 1차식, 그 전에는 평균. 서버 job.fit_offset과 같은 식. */
+function guessAt(pairs, seen) {
+  const n = pairs.length, avg = (f) => pairs.reduce((a, p) => a + f(p), 0) / n;
+  const mx = avg((p) => p.seen[0]), my = avg((p) => p.seen[1]);
+  let sxx = 0, sxy = 0, syy = 0;
+  if (n >= 5) for (const p of pairs) { const x = p.seen[0] - mx, y = p.seen[1] - my; sxx += x * x; sxy += x * y; syy += y * y; }
+  const det = sxx * syy - sxy * sxy;
+  return [0, 1].map((k) => {
+    const d = avg((p) => p.robot[k] - p.seen[k]);
+    if (!det) return d;
+    let a = 0, b = 0;
+    for (const p of pairs) { const e = p.robot[k] - p.seen[k] - d; a += (p.seen[0] - mx) * e; b += (p.seen[1] - my) * e; }
+    return d + ((syy * a - sxy * b) / det) * (seen[0] - mx) + ((sxx * b - sxy * a) / det) * (seen[1] - my);
+  });
+}
+
+/** 물체 중심에서 X, Y로 얼마나 빗나가는지: old는 지금 쓰는 보정, next는 새로 재는 보정(다 재기 전에는 앞 자리들만으로 미리 맞혀 본 값). */
+function misses(data) {
+  const pairs = data.pairs || [], done = Boolean(data.result) && pairs.length >= (data.points || []).length;
+  return pairs.map((p, i) => {
+    const off = (add) => add && [0, 1].map((k) => p.seen[k] + add[k] - p.robot[k]);
+    const known = done ? pairs.filter((_, j) => j !== i) : pairs.slice(0, i);
+    return { old: data.now && !data.saved ? off(offsetAt(data.now, p.seen)) : null, next: known.length ? off(guessAt(known, p.seen)) : null };
+  });
+}
+
+const signed = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}`;
+const xyText = (m) => (m ? `X ${signed(m[0])}, Y ${signed(m[1])}` : "-");
+
 function drawCalib(data) {
   const svg = $("#cal-map"), [w, h] = work.size || [1280, 1024], n = (data.pairs || []).length;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
   svg.replaceChildren();
   svgAdd(svg, "image", { href: `/api/image/scene?t=${Date.now()}`, width: w, height: h });
+  const miss = misses(data);
   (data.points || []).forEach((p, i) => {
     const done = i < n, now = i === n && work.calMoving;
     svgAdd(svg, "circle", { cx: p.u, cy: p.v, r: 62, fill: done ? "#1d7a43" : now ? "#1f7fc4" : "rgba(27,40,48,0.8)", stroke: "#fff", "stroke-width": 5 });
-    svgAdd(svg, "text", { x: p.u, y: p.v + 13, "text-anchor": "middle", class: "cal-num", fill: "#fff" }, done ? `${p.error} mm` : now ? "가는 중" : `${i + 1}번`);
+    const m = done && miss[i] && (miss[i].next || miss[i].old), lines = m ? [`X ${signed(m[0])}`, `Y ${signed(m[1])}`] : [done ? `${p.error} mm` : now ? "가는 중" : `${i + 1}번`];
+    lines.forEach((line, k) => svgAdd(svg, "text", { x: p.u, y: p.v + (lines.length > 1 ? -6 + k * 34 : 13), "text-anchor": "middle", class: "cal-num", fill: "#fff" }, line));
   });
 }
 
@@ -485,11 +522,13 @@ const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
 function showCalib(data) {
   drawCalib(data);
   $("#cal-result").hidden = $("#cal-save").hidden = !data.result;
+  $(".cal-side").classList.toggle("has-result", Boolean(data.result));
   if (!data.result) return;
   const now = data.before, next = data.result.error_mm;
   $("#cal-result").replaceChildren(...[["지금 보정", now], ["새 보정", next]].map(([name, e]) => el("p", {}, el("span", { textContent: name }), el("strong", { textContent: `평균 ${mean(e).toFixed(1)} mm` }), el("span", { textContent: `최대 ${Math.max(...e).toFixed(1)} mm` }))));
-  const table = el("table", { className: "cal-table" });
-  table.append(el("tr", {}, ...["자리", "로봇이 놓은 곳 (X, Y)", "지금 보정", "새 보정"].map((t) => el("th", { textContent: t }))), ...data.pairs.map((p, i) => el("tr", {}, ...[`${i + 1}번`, p.robot.map((v) => v.toFixed(1)).join(", "), `${now[i].toFixed(1)} mm`, `${next[i].toFixed(1)} mm`].map((t) => el("td", { textContent: t })))));
+  const table = el("table", { className: "cal-table" }), miss = misses(data);
+  table.append(el("tr", {}, ...["자리", "지금 보정 (mm)", "새 보정 (mm)", "새 보정 거리"].map((x) => el("th", { textContent: x }))), ...data.pairs.map((p, i) => el("tr", {}, ...[`${i + 1}번`, miss[i].old ? xyText(miss[i].old) : `${now[i].toFixed(1)}`, xyText(miss[i].next), miss[i].next ? `${Math.hypot(...miss[i].next).toFixed(1)} mm` : "-"].map((x) => el("td", { textContent: x })))));
+  table.append(el("caption", { textContent: "테이프 중심에서 빗나가는 거리. X +는 사진 위쪽, Y +는 사진 왼쪽입니다" }));
   $("#cal-result").append(table);
   const good = data.result.n >= 6 && mean(next) < mean(now) && Math.max(...next) < 6;
   $("#cal-save").disabled = !good || !state.real || Boolean(data.saved);
@@ -538,7 +577,7 @@ async function runCalib(check) {
       if (state.stopAsked) return say("정지했습니다. 다시 하려면 처음부터 시작하세요");
       const last = seen.pairs[seen.pairs.length - 1];
       step = `${seen.pairs.length + 1} / ${seen.points.length}번`;
-      say(`${last ? `${seen.pairs.length}번 자리: 지금 보정이면 ${last.error} mm 빗나갑니다. ` : ""}${seen.pairs.length + 1} / ${seen.points.length}번으로 옮기는 중입니다`);
+      say(`${last ? `${seen.pairs.length}번: 지금 보정이면 ${last.error} mm${seen.pairs.length > 1 ? `, 새 보정이면 ${Math.hypot(...misses(seen)[seen.pairs.length - 1].next).toFixed(1)} mm` : ""} 빗나갑니다. ` : ""}${seen.pairs.length + 1} / ${seen.points.length}번으로 옮기는 중입니다`);
       moving = true;
       const moved = await busy("다음 자리로 옮기는 중", () => api("/api/calib/move", { confirm: true, estop_ok: true }));
       if (!moved.ok) return say(`멈췄습니다: ${moved.reason}`, true);
