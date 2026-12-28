@@ -596,7 +596,8 @@ function showCalib(data) {
   table.append(el("tr", {}, ...["자리", "지금 보정 (mm)", "새 보정 (mm)", "새 보정 거리"].map((x) => el("th", { textContent: x }))), ...data.pairs.map((p, i) => el("tr", {}, ...[`${i + 1}번`, miss[i].old ? xyText(miss[i].old) : `${now[i].toFixed(1)}`, xyText(miss[i].next), miss[i].next ? `${Math.hypot(...miss[i].next).toFixed(1)} mm` : "-"].map((x) => el("td", { textContent: x })))));
   table.append(el("caption", { textContent: "테이프 중심에서 빗나가는 거리. X +는 사진 위쪽, Y +는 사진 왼쪽입니다" }));
   $("#cal-result").append(table);
-  const good = data.result.n >= 6 && mean(next) < mean(now) && Math.max(...next) < 6;
+  const renewed = data.now && data.now.center !== "top" && mean(next) < 2;  // 중심 재는 방법이 바뀐 뒤 첫 보정은 옛 값보다 조금 못해 보여도 저장해야 한다
+  const good = data.result.n >= 6 && (renewed || mean(next) < mean(now)) && Math.max(...next) < 6;
   $("#cal-save").disabled = !good || !state.real || Boolean(data.saved);
   $("#cal-msg").textContent = data.saved ? "새 보정 값을 쓰고 있습니다. 4번에서 실제로 맞는지 확인하세요" : !state.real ? "연습 모드는 순서를 익히는 용도입니다. 그림으로 만든 장면이라 값은 저장하지 않습니다" : !good ? "새 값이 더 낫지 않습니다. 그대로 두고, 테이프가 흔들리지 않았는지 본 뒤 다시 해 보세요" : "새 값이 더 정확합니다. 아래에서 저장하세요";
 }

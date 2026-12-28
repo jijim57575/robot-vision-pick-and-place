@@ -1220,6 +1220,10 @@ class App:
             self._clear_stop()
             if not (self.root / "app" / "captures" / "clear_map.json").exists():
                 raise Reply("충돌 지도를 만드는 중입니다. 20초쯤 뒤에 다시 누르세요.")
+            new, before = self.cal.get("result"), self.cal.get("before") or [0]
+            old = _read_json(self.root / "calibration" / "offset.json") or {}
+            if body.get("check") and new and not self.cal.get("check") and not self.cal.get("saved") and self.real and (old.get("center") != "top" or np.mean(new["error_mm"]) < np.mean(before)):
+                raise Reply("방금 잰 보정을 아직 저장하지 않았습니다. 확인을 시작하면 지워지니 3번에서 먼저 저장하세요.")
             self.cal = {"points": job.calib_points(self._floor(), self.root, 3 if body.get("check") else 9), "check": bool(body.get("check")), "pairs": [], "at": None, "next": 0}
         cal = self.cal
         if not cal.get("points"):
