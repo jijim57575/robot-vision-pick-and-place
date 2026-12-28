@@ -504,6 +504,7 @@ function showHomeMove() {
   const [x, y] = homeMove, parts = [];
   if (y) parts.push(`${y < 0 ? "오른쪽" : "왼쪽"} ${Math.abs(y)} mm`);
   if (x) parts.push(`${x > 0 ? "위" : "아래"} ${Math.abs(x)} mm`);
+  if ($("#move-turn").checked) parts.push("똑바로 돌리기");
   $("#move-sum").textContent = parts.join(", ") || "아직 정하지 않았습니다";
   $("#move-go").disabled = !parts.length || state.busy || state.cont;
 }
@@ -516,10 +517,10 @@ async function floorDone(data, said) {
 }
 
 async function moveHome() {
-  if (!(await confirmDialog("촬영 자세를 옮깁니다", `로봇이 ${$("#move-sum").textContent} 천천히 움직인 뒤 빈 작업대를 찍습니다.`, ["작업대가 완전히 비어 있습니다", "비상정지에 손을 올린 사람이 있습니다", "펜던트에서 브리지 스크립트를 실행했습니다"], "네, 옮깁니다"))) return;
+  if (!(await confirmDialog("촬영 자세를 옮깁니다", `${$("#move-sum").textContent}. 로봇이 천천히 움직인 뒤 빈 작업대를 찍습니다.`, ["작업대가 완전히 비어 있습니다", "비상정지에 손을 올린 사람이 있습니다", "펜던트에서 브리지 스크립트를 실행했습니다"], "네, 옮깁니다"))) return;
   const [dx, dy] = homeMove;
-  const data = await busy("촬영 자세를 옮기는 중", () => api("/api/home/nudge", { dx, dy, confirm: true, estop_ok: true }));
-  if (data.ok) homeMove.fill(0);
+  const data = await busy("촬영 자세를 옮기는 중", () => api("/api/home/nudge", { dx, dy, straight: $("#move-turn").checked, confirm: true, estop_ok: true }));
+  if (data.ok) { homeMove.fill(0); $("#move-turn").checked = false; }
   await floorDone(data, "옮겼습니다. 왼쪽 사진에 검은 테이프가 보이지 않으면 위치 보정을 하세요");
 }
 
@@ -593,6 +594,7 @@ function wireWork() {
     b.dataset.move.split(",").forEach((v, i) => { homeMove[i] = Math.max(-20, Math.min(20, homeMove[i] + Number(v))); });
     showHomeMove();
   }));
+  $("#move-turn").addEventListener("change", showHomeMove);
   $("#move-go").addEventListener("click", moveHome);
   $("#floor-go").addEventListener("click", async () => {
     if (await confirmDialog("빈 작업대를 다시 찍습니다", "로봇은 움직이지 않습니다.", ["작업대가 완전히 비어 있습니다"], "찍기")) await floorDone(await busy("빈 작업대를 찍는 중", () => api("/api/floor/new", {})), "빈 작업대를 다시 찍었습니다");

@@ -828,14 +828,25 @@ class App:
         dx, dy = float(body.get("dx") or 0), float(body.get("dy") or 0)
         if not self.real:
             raise Reply("촬영 자세는 실제 장비 모드에서만 옮깁니다.")
-        if not 0 < math.hypot(dx, dy) <= 30:
+        straight = bool(body.get("straight"))
+        if math.hypot(dx, dy) > 30 or not (straight or dx or dy):
             raise Reply("한 번에 30 mm까지만 옮길 수 있습니다.")
         problem = self._wait_pose_problem()
         if problem:
             raise Reply(problem)
         robot_io, limits = self._robot()
         old, cal = limits.home_pose, self.root / "calibration"
-        goal = robot_io.to_tip(limits, robot_io.Pose(old.x_mm + dx, old.y_mm + dy, old.z_mm, old.rotation_deg))
+        view, camera = pick_engine._load_robot_view(self.root), _read_json(cal / "T_base_cam.json")
+        eye = np.array(camera["T_base_cam"], dtype=float)
+        turn = (round(old.rotation_deg[2] / 90) * 90 - old.rotation_deg[2]) if straight else 0.0  # 가장 가까운 직각까지
+        if abs(turn) > 15:
+            raise Reply(f"손목이 {abs(turn):.0f}° 돌아가 있어 자동으로 바로잡지 않습니다. 펜던트로 먼저 맞추세요.")
+        # 돌려도 사진 가운데가 보던 곳(작업대 위 점)이 그대로이도록 X, Y를 함께 옮긴다
+        look = eye[:2, 3] + eye[:2, 2] * (eye[2, 3] - 8.0) / abs(eye[2, 2])
+        a, arm = math.radians(turn), look - np.array([old.x_mm, old.y_mm])
+        back = np.array([math.cos(a) * arm[0] - math.sin(a) * arm[1], math.sin(a) * arm[0] + math.cos(a) * arm[1]])
+        want = robot_io.Pose(float(look[0] - back[0]) + dx, float(look[1] - back[1]) + dy, old.z_mm, (*old.rotation_deg[:2], old.rotation_deg[2] + turn))
+        goal = robot_io.to_tip(limits, want)
         goal = robot_io.Pose(goal.x_mm, goal.y_mm, min(goal.z_mm, limits.workspace_mm[2][1]), goal.rotation_deg)  # 저장한 높이가 상한보다 0.03 mm 높다
         gap, _ = pick_engine.clearance_checker(self.root, limits).along([goal], limits.home_joints_deg)
         if gap < clearance.LIMIT_MM:
@@ -852,14 +863,14 @@ class App:
             raise Reply(f"촬영 자세로 옮기지 못했습니다: {e}") from None
         finally:
             robot.close()
-        if math.dist((now.x_mm, now.y_mm, now.z_mm), (old.x_mm + dx, old.y_mm + dy, old.z_mm)) > 1.5:
+        if math.dist((now.x_mm, now.y_mm, now.z_mm), (want.x_mm, want.y_mm, want.z_mm)) > 1.5 or abs((now.rotation_deg[2] - want.rotation_deg[2] + 180) % 360 - 180) > 0.5:
             raise Reply("로봇이 말한 자리와 다른 곳에 섰습니다. 값은 바꾸지 않았습니다. 「촬영 대기 자세로 보내기」로 돌아가세요.")
-        view = pick_engine._load_robot_view(self.root)
-        camera = _read_json(cal / "T_base_cam.json")
-        moved = view.pose_matrix(view.pose6(now)) @ np.linalg.inv(view.pose_matrix(view.pose6(old))) @ np.array(camera["T_base_cam"], dtype=float)
+        moved = view.pose_matrix(view.pose6(now)) @ np.linalg.inv(view.pose_matrix(view.pose6(old))) @ eye
         data = _read_json(cal / "robot.json")
         data["home_joints_deg"] = [round(float(q), 3) for q in joints]
         data["home_tool_pose"] = [round(v, 2) for v in (now.x_mm, now.y_mm, now.z_mm, *now.rotation_deg)]
+        if straight:  # 집고 놓는 손목 방향도 촬영 자세와 같게 둔다
+            data["tool_rotation_deg"] = [*data["tool_rotation_deg"][:2], round(want.rotation_deg[2], 2)]
         camera.update(T_base_cam=moved.round(6).tolist(), date=f"{datetime.now():%Y-%m-%d}")
         stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
         for name, new in (("robot", data), ("T_base_cam", camera)):
@@ -867,6 +878,7 @@ class App:
             path.with_name(f"{name}_{stamp}.json").write_bytes(path.read_bytes())  # 앞 값은 날짜를 붙여 남긴다
             path.write_text(json.dumps(new, ensure_ascii=False, indent=2), encoding="utf-8")
         (cal / "base_target.json").unlink(missing_ok=True)
+        threading.Thread(target=self.make_clear_map, daemon=True).start()
         return self.new_floor({})
 
     def new_floor(self, _body: dict) -> dict:
