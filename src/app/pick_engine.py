@@ -408,7 +408,7 @@ def _lower_for_grip(root: Path | None, real: bool, settings: dict, name: str, ta
     if settings.get("GRIP_DEPTH_MM") is None:
         return path, None
     checks, gripper_io = _load_grasp_check(root), _load_gripper_io(root)
-    depth = checks.checked_depth(gripper_io.grip_depth(name, settings["GRIP_DEPTH_MM"]), target.get("height_mm"), gripper_io.JAW_LENGTH_MM, real)
+    depth = checks.checked_depth(checks.fit_depth(gripper_io.grip_depth(name, settings["GRIP_DEPTH_MM"]), target.get("height_mm")), target.get("height_mm"), gripper_io.JAW_LENGTH_MM, real)
     return checks.lower_to_depth(path, {GRIP_AT: target["z_mm"], RELEASE_AT: checks.release_top(target["z_mm"], spot["z_mm"])}, depth), depth
 
 

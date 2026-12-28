@@ -822,6 +822,24 @@ class App:
 
     # ---------- 촬영 자세 옮기기 ----------
 
+    def _plate_tilt(self) -> float | None:
+        """지금 찍어 둔 사진에서 타공판 구멍 줄이 기운 각도(°). 구멍이 적게 보이면 None. 로봇 좌표축은 받침 사각형과 7~8° 어긋나 있어, 눈에 똑바로 보이게 하려면 사진으로 재야 한다."""
+        gray = cv2.imread(str(self.image_path("scene")), cv2.IMREAD_GRAYSCALE)
+        if gray is None:
+            return None
+        dark = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, np.ones((21, 21), np.uint8))
+        _, _, stats, at = cv2.connectedComponentsWithStats((dark > 35).astype(np.uint8))
+        h, w = gray.shape
+        p = at[1:][(stats[1:, 4] > 40) & (stats[1:, 4] < 260)]
+        p = p[(abs(p[:, 0] - w / 2) < w / 4) & (abs(p[:, 1] - h / 2) < h / 4)]  # 가운데만 본다. 가장자리는 원근으로 벌어진다
+        if len(p) < 60:
+            return None
+        d = p[None] - p[:, None]
+        r = np.hypot(d[..., 0], d[..., 1])
+        a = np.degrees(np.arctan2(d[..., 1], d[..., 0]))[(r > 20) & (r < 40)]
+        row, col = a[abs(a) < 25], a[abs(a - 90) < 25] - 90
+        return round(float(np.median(np.concatenate([row, col]))), 1) if len(row) > 40 and len(col) > 40 else None
+
     def nudge_home(self, body: dict) -> dict:
         """촬영 대기 자세를 베이스 X, Y로 조금 옮기고, 그 자세에 묶인 값(관절값, 카메라 위치, 빈 작업대 높이)을 한꺼번에 새로 만든다."""
         _confirmed(body)
@@ -835,10 +853,20 @@ class App:
         if problem:
             raise Reply(problem)
         robot_io, limits = self._robot()
+        res = self._worker_cmd("capture floor", [], "촬영")
+        if res is None or res[0]:
+            raise Reply(f"옮기기 전 사진을 찍지 못했습니다. 로봇은 움직이지 않았습니다: {res[1] if res else App._worker_error}")
+        self._worker_cmd("flush", [], "")
+        before = self._plate_tilt()
+        self.image_path("table_before").write_bytes(self.image_path("scene").read_bytes())
+        if straight and before is None:
+            raise Reply("사진에서 타공판 구멍 줄을 찾지 못해 각도를 맞출 수 없습니다. 작업대를 비우고 다시 하세요. 로봇은 움직이지 않았습니다.")
         old, cal = limits.home_pose, self.root / "calibration"
         view, camera = pick_engine._load_robot_view(self.root), _read_json(cal / "T_base_cam.json")
         eye = np.array(camera["T_base_cam"], dtype=float)
-        turn = (round(old.rotation_deg[2] / 90) * 90 - old.rotation_deg[2]) if straight else 0.0  # 가장 가까운 직각까지
+        turn = before if straight else 0.0  # 사진 속 타공판이 똑바로 보일 때까지. 손목을 +로 돌리면 사진은 -로 기운다
+        if straight and abs(turn) < 0.5 and not (dx or dy):
+            raise Reply(f"이미 똑바릅니다(기울기 {abs(turn):.1f}°). 로봇은 움직이지 않았습니다.")
         if abs(turn) > 15:
             raise Reply(f"손목이 {abs(turn):.0f}° 돌아가 있어 자동으로 바로잡지 않습니다. 펜던트로 먼저 맞추세요.")
         # 돌려도 사진 가운데가 보던 곳(작업대 위 점)이 그대로이도록 X, Y를 함께 옮긴다
@@ -879,7 +907,11 @@ class App:
             path.write_text(json.dumps(new, ensure_ascii=False, indent=2), encoding="utf-8")
         (cal / "base_target.json").unlink(missing_ok=True)
         threading.Thread(target=self.make_clear_map, daemon=True).start()
-        return self.new_floor({})
+        try:
+            data = self.new_floor({})
+        except Reply as e:
+            return {"ok": False, "moved": True, "reason": f"촬영 자세는 옮겼습니다. {e.reason}"}
+        return {**data, "moved": True, "tilt_before": before, "mm": [dx, dy], "turn": round(turn, 1)}
 
     def new_floor(self, _body: dict) -> dict:
         """빈 작업대의 높이와 사진을 다시 찍는다. 물체가 보이면 쓰지 않고, 다시 찍을 때까지 촬영을 막는다."""
@@ -904,7 +936,7 @@ class App:
             raise Reply(f"물체 {seen}개가 보입니다. 작업대를 비우고 「빈 작업대 다시 찍기」를 누르세요. 그 전에는 촬영할 수 없습니다.")
         self.image_path("table").write_bytes(self.image_path("scene").read_bytes())
         self.cal = {}
-        return {**self.get_job({}), "home": _read_json(self.root / "calibration" / "robot.json")["home_tool_pose"]}
+        return {**self.get_job({}), "home": _read_json(self.root / "calibration" / "robot.json")["home_tool_pose"], "tilt": self._plate_tilt()}
 
     # ---------- 위치 보정 ----------
 
@@ -1118,7 +1150,7 @@ class App:
     def image_path(self, name: str) -> Path | None:
         sample = "" if self.real else "sample"
         folder = self.root / "vision" / "captures" / sample
-        files = {"target": folder / "target.png", "scene": folder / "scene_color.png", "table": folder / "table.png", "mask": folder / "target_mask.png"}
+        files = {"target": folder / "target.png", "scene": folder / "scene_color.png", "table": folder / "table.png", "table_before": folder / "table_before.png", "mask": folder / "target_mask.png"}
         return files.get(name)
 
 

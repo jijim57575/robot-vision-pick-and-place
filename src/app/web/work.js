@@ -62,7 +62,7 @@ function drawMap(svg, edit) {
   if (table) svgAdd(svg, "image", { href: `/api/image/table?t=${work.photo}`, width: w, height: h });
   else if (work.view.objects) svgAdd(svg, "image", { href: `/api/image/scene?t=${work.photo}`, width: w, height: h });
   else svgAdd(svg, "text", { x: w / 2, y: h / 2, class: "void-text", "text-anchor": "middle" }, edit ? "「사진 찍고 물체 찾기」를 누르세요" : "「시작」을 누르면 카메라 사진이 나옵니다");
-  if (edit && work.close.length) {  // 그리퍼가 로봇 몸에 닿을 수 있어 못 쓰는 곳
+  if (edit && work.close.length && ["add", "move"].includes(work.adding)) {  // 그리퍼가 로봇 몸에 닿을 수 있어 못 쓰는 곳
     const g = svgAdd(svg, "g", { class: "danger" });
     work.close.forEach(([x, y]) => svgAdd(g, "rect", { x: x - work.cell / 2 - 1, y: y - work.cell / 2 - 1, width: work.cell + 3, height: work.cell + 3 }));
   }
@@ -286,6 +286,33 @@ async function stop() {
 
 // ---------- 작업 설정 ----------
 
+/** 이 사진 자리에 둘 수 없는 이유. 둘 수 있으면 빈 문자열. 저장할 때 서버가 한 번 더 검사한다. */
+function whyNot(x, y, id = "") {
+  const [w, h] = work.size || [1280, 1024];
+  if (x < work.r || y < work.r || x > w - work.r || y > h - work.r) return "사진 끝에 걸립니다";
+  if (work.close.some(([a, b]) => Math.max(Math.abs(a - x), Math.abs(b - y)) <= work.cell / 2 + 1)) return "로봇 몸에 가까워 쓸 수 없습니다";
+  if (work.job.spots.some((s) => s.id !== id && work.marks[s.id] && Math.hypot(work.marks[s.id][0] - x, work.marks[s.id][1] - y) < work.gap)) return "다른 자리와 너무 가깝습니다";
+  return "";
+}
+
+/** 「자리 추가」 중에는 놓일 크기의 원이 마우스를 따라다닌다. 못 쓰는 곳이면 빨갛게 바뀐다. */
+function ghost(e) {
+  const svg = $("#set-map");
+  let g = svg.querySelector(".ghost");
+  if (work.adding !== "add" || e.type === "pointerleave") { if (g) g.remove(); return; }
+  const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+  if (!g) {
+    g = svgAdd(svg, "g", { class: "ghost" });
+    svgAdd(g, "circle", { r: work.r });
+    svgAdd(g, "text", { y: 12, "text-anchor": "middle" });
+  }
+  const why = whyNot(p.x, p.y);
+  g.setAttribute("transform", `translate(${p.x} ${p.y})`);
+  g.classList.toggle("close", Boolean(why));
+  g.querySelector("text").textContent = why ? "안 됨" : "여기";
+  setSay(why, why ? "fail" : "");
+}
+
 const setSay = (text, kind = "") => { $("#set-msg").textContent = text; $("#set-msg").className = `set-msg ${kind}`; };
 
 function guide() {
@@ -321,10 +348,11 @@ function dragSpot(down, id, g) {
   const move = (e) => {
     const p = at(e);
     to = [u + p.x - from.x, v + p.y - from.y];
-    close = work.job.spots.some((s) => s.id !== id && work.marks[s.id] && Math.hypot(work.marks[s.id][0] - to[0], work.marks[s.id][1] - to[1]) < work.gap);
+    const why = whyNot(to[0], to[1], id);
+    close = Boolean(why);
     g.setAttribute("transform", `translate(${to[0] - u} ${to[1] - v})`);
     g.classList.toggle("close", close);
-    setSay(close ? "다른 자리와 너무 가깝습니다. 그리퍼가 옆 물체에 닿습니다" : "", close ? "fail" : "");
+    setSay(why, close ? "fail" : "");
   };
   g.addEventListener("pointermove", move);
   g.addEventListener("pointerup", async () => {
@@ -445,8 +473,6 @@ function drawCalib(data) {
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
   svg.replaceChildren();
   svgAdd(svg, "image", { href: `/api/image/scene?t=${Date.now()}`, width: w, height: h });
-  const red = svgAdd(svg, "g", { class: "danger" });
-  (work.close || []).forEach(([x, y]) => svgAdd(red, "rect", { x: x - work.cell / 2 - 1, y: y - work.cell / 2 - 1, width: work.cell + 3, height: work.cell + 3 }));
   (data.points || []).forEach((p, i) => {
     const done = i < n, now = i === n && work.calMoving;
     svgAdd(svg, "circle", { cx: p.u, cy: p.v, r: 62, fill: done ? "#1d7a43" : now ? "#1f7fc4" : "rgba(27,40,48,0.8)", stroke: "#fff", "stroke-width": 5 });
@@ -462,9 +488,12 @@ function showCalib(data) {
   if (!data.result) return;
   const now = data.before, next = data.result.error_mm;
   $("#cal-result").replaceChildren(...[["지금 보정", now], ["새 보정", next]].map(([name, e]) => el("p", {}, el("span", { textContent: name }), el("strong", { textContent: `평균 ${mean(e).toFixed(1)} mm` }), el("span", { textContent: `최대 ${Math.max(...e).toFixed(1)} mm` }))));
+  const table = el("table", { className: "cal-table" });
+  table.append(el("tr", {}, ...["자리", "로봇이 놓은 곳 (X, Y)", "지금 보정", "새 보정"].map((t) => el("th", { textContent: t }))), ...data.pairs.map((p, i) => el("tr", {}, ...[`${i + 1}번`, p.robot.map((v) => v.toFixed(1)).join(", "), `${now[i].toFixed(1)} mm`, `${next[i].toFixed(1)} mm`].map((t) => el("td", { textContent: t })))));
+  $("#cal-result").append(table);
   const good = data.result.n >= 6 && mean(next) < mean(now) && Math.max(...next) < 6;
   $("#cal-save").disabled = !good || !state.real || Boolean(data.saved);
-  $("#cal-msg").textContent = data.saved ? "새 보정 값을 쓰고 있습니다. 앞 값은 파일로 남겼습니다" : !state.real ? "연습 모드는 순서를 익히는 용도입니다. 그림으로 만든 장면이라 값은 저장하지 않습니다" : !good ? "새 값이 더 낫지 않습니다. 그대로 두고, 테이프가 흔들리지 않았는지 본 뒤 다시 해 보세요" : "새 값이 더 정확합니다. 「새 보정 값 쓰기」를 누르세요";
+  $("#cal-msg").textContent = data.saved ? "새 보정 값을 쓰고 있습니다. 맞는지 보려면 「지금 보정 확인」으로 3곳에 실제로 놓아 보세요" : !state.real ? "연습 모드는 순서를 익히는 용도입니다. 그림으로 만든 장면이라 값은 저장하지 않습니다" : !good ? "새 값이 더 낫지 않습니다. 그대로 두고, 테이프가 흔들리지 않았는지 본 뒤 다시 해 보세요" : "새 값이 더 정확합니다. 「새 보정 값 쓰기」를 누르세요";
 }
 
 async function runCalib(check) {
@@ -504,13 +533,14 @@ function showHomeMove() {
   const [x, y] = homeMove, parts = [];
   if (y) parts.push(`${y < 0 ? "오른쪽" : "왼쪽"} ${Math.abs(y)} mm`);
   if (x) parts.push(`${x > 0 ? "위" : "아래"} ${Math.abs(x)} mm`);
-  if ($("#move-turn").checked) parts.push("똑바로 돌리기");
+  if ($("#move-turn").checked) parts.push("타공판에 맞춰 돌리기");
   $("#move-sum").textContent = parts.join(", ") || "아직 정하지 않았습니다";
   $("#move-go").disabled = !parts.length || state.busy || state.cont;
 }
 
 async function floorDone(data, said) {
-  $("#move-sum").textContent = data.ok ? said : data.reason;
+  const t = data.tilt, plate = t == null ? "" : Math.abs(t) < 1 ? `. 사진이 똑바릅니다(기울기 ${Math.abs(t)}°)` : `. 아직 ${Math.abs(t)}° 기울었습니다`;
+  $("#move-sum").textContent = data.ok ? said + plate : data.reason;
   await loadJob(data.ok ? data : undefined);
   await loadReadiness();
   drawCalib({});
@@ -520,8 +550,14 @@ async function moveHome() {
   if (!(await confirmDialog("촬영 자세를 옮깁니다", `${$("#move-sum").textContent}. 로봇이 천천히 움직인 뒤 빈 작업대를 찍습니다.`, ["작업대가 완전히 비어 있습니다", "비상정지에 손을 올린 사람이 있습니다", "펜던트에서 브리지 스크립트를 실행했습니다"], "네, 옮깁니다"))) return;
   const [dx, dy] = homeMove;
   const data = await busy("촬영 자세를 옮기는 중", () => api("/api/home/nudge", { dx, dy, straight: $("#move-turn").checked, confirm: true, estop_ok: true }));
-  if (data.ok) { homeMove.fill(0); $("#move-turn").checked = false; }
-  await floorDone(data, "옮겼습니다. 왼쪽 사진에 검은 테이프가 보이지 않으면 위치 보정을 하세요");
+  if (data.moved) { homeMove.fill(0); $("#move-turn").checked = false; }
+  const mm = data.mm || [0, 0], did = [];
+  if (mm[1]) did.push(`${mm[1] < 0 ? "오른쪽" : "왼쪽"} ${Math.abs(mm[1])} mm`);
+  if (mm[0]) did.push(`${mm[0] > 0 ? "위" : "아래"} ${Math.abs(mm[0])} mm`);
+  if (data.turn) did.push(`손목 ${Math.abs(data.turn)}° 돌림`);
+  await floorDone(data, `옮겼습니다: ${did.join(", ")}${data.tilt_before == null ? "" : ` (옮기기 전 기울기 ${Math.abs(data.tilt_before)}°)`}`);
+  $("#move-look").hidden = !data.moved;
+  if (data.moved) document.querySelectorAll("#move-look img").forEach((i) => { i.src = `/api/image/${i.dataset.shot}?t=${Date.now()}`; });
 }
 
 // ---------- 관리자 ----------
@@ -610,6 +646,7 @@ function wireWork() {
   });
   $("#mg-save").addEventListener("click", saveRuns);
   $("#set-map").addEventListener("click", clickPhoto);
+  ["pointermove", "pointerleave"].forEach((n) => $("#set-map").addEventListener(n, ghost));
   $("#set-look").addEventListener("click", look);
   $("#set-spot").addEventListener("click", () => setMode("add"));
   $("#set-move").addEventListener("click", () => setMode("move"));

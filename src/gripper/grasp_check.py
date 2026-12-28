@@ -64,6 +64,14 @@ def checked_depth(depth, height_mm, jaw_length_mm: float | None, real: bool) -> 
     return float(depth)
 
 
+def fit_depth(depth, height_mm):
+    """물체가 낮으면 손가락이 작업대에 닿지 않는 만큼만 내려간다. 정한 깊이보다 깊어지지는 않는다. 5 mm도 못 물면 원래 값을 돌려줘 checked_depth가 멈추게 한다."""
+    if not _is_num(depth) or not _is_num(height_mm):
+        return depth
+    fit = min(depth, height_mm - FLOOR_CLEAR_MM - 1)
+    return fit if fit >= 5 else depth
+
+
 def release_top(target_top_mm: float, place_top_mm: float) -> float:
     """놓을 때 물체 윗면이 갈 Z. 놓을 곳 높이(place.json z_mm)는 저장할 때 둔 물체의 윗면이라, 지금 물체가 더 크면 그 높이로는 물체를 작업대에 누른다.
 
