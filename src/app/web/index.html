@@ -80,6 +80,7 @@
   <div id="view-engineer" class="view eng" role="tabpanel" aria-labelledby="tab-engineer" hidden>
     <nav class="subtabs" aria-label="엔지니어 메뉴">
       <button type="button" data-sub="set">물건·칸 설정</button>
+      <button type="button" data-sub="calib">위치 보정</button>
       <button type="button" data-sub="run">단계별 실행</button>
       <button type="button" data-sub="twin">3D 보기</button>
       <button type="button" data-sub="check">준비 점검 <span id="check-pill" class="pill">확인 중</span></button>
@@ -110,6 +111,20 @@
       </div>
     </section>
   </section>
+    <section id="sub-calib" class="sub setup" hidden>
+      <figure class="pane set-cam">
+        <figcaption>로봇이 테이프 하나를 여러 곳에 놓고 찍어서, 사진과 실제 위치의 차이를 잽니다</figcaption>
+        <svg id="cal-map" class="map" role="img" aria-label="보정 자리"></svg>
+      </figure>
+      <div class="pane cal-side">
+        <h2>위치 보정</h2>
+        <ol class="cal-how"><li>작업대를 비우고 테이프를 <strong>하나만</strong>, 가운데에서 조금 비켜 놓으세요.</li><li>펜던트에서 브리지 스크립트를 실행해 두세요.</li><li>한 사람은 비상정지 옆에 서세요. 약 7분 동안 로봇이 계속 움직입니다.</li></ol>
+        <button type="button" id="cal-go" class="op-btn start">보정 시작</button>
+        <p id="cal-msg" class="cal-msg" role="status"></p>
+        <div id="cal-result" class="cal-result" hidden></div>
+        <button type="button" id="cal-save" class="btn btn-primary" hidden>새 보정 값 쓰기</button>
+      </div>
+    </section>
     <section id="sub-run" class="sub panel" hidden>
       <div class="run-left">
         <figure class="shot">

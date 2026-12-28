@@ -146,3 +146,10 @@ select { font: inherit; min-height: 2.4rem; padding: 0 0.5rem; border: 1.5px sol
 .status.info { color: #46555f; }
 #set-map .thing polygon { pointer-events: all; }
 #set-map .tag { pointer-events: none; }
+
+#sub-calib { padding: 0; }
+.cal-side { padding: 1rem 1.2rem; display: grid; gap: 0.9rem; align-content: start; }
+.cal-side .op-btn { min-height: 5rem; font-size: 1.7rem; }
+.cal-how { margin: 0; padding-left: 1.3rem; display: grid; gap: 0.3rem; font-size: 1.05rem; }
+.cal-msg { font-size: 1.15rem; font-weight: 700; min-height: 1.7rem; }
+.cal-result { display: grid; gap: 0.5rem; } .cal-result p { display: grid; grid-template-columns: 1fr auto auto; gap: 0.8rem; align-items: baseline; padding: 0.6rem 0.9rem; border-radius: 9px; background: #eef1f3; } .cal-result strong { font-size: 1.4rem; }

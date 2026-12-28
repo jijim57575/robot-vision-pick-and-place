@@ -25,6 +25,7 @@ function showSub(name) {
   document.querySelectorAll(".sub").forEach((s) => { s.hidden = s.id !== `sub-${name}`; });
   document.querySelectorAll("[data-sub]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.sub === name)));
   if (work.job) paint();
+  if (name === "calib" && !state.cont) api("/api/calib").then((d) => d.ok && showCalib(d));
 }
 
 // ---------- 사진 위에 물체와 자리 그리기 ----------
@@ -381,12 +382,59 @@ async function look() {
 }
 
 function setupLock(running) {
+  $("#cal-go").disabled = running || state.readyFailed > 0;
   document.querySelectorAll(".set-side button, .set-side input").forEach((b) => { b.disabled = running; });
 }
 
 async function loadPick() {
   const data = await api("/api/target");
   if (data.ok && data.pick) $("#pick-how").value = data.pick;
+}
+
+// ---------- 위치 보정 ----------
+
+function drawCalib(data) {
+  const svg = $("#cal-map"), [w, h] = work.size || [1280, 1024];
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  svg.replaceChildren();
+  svgAdd(svg, "image", { href: `/api/image/scene?t=${Date.now()}`, width: w, height: h });
+  (data.points || []).forEach((p, i) => {
+    const done = i < (data.pairs || []).length;
+    svgAdd(svg, "circle", { cx: p.u, cy: p.v, r: 44, fill: done ? "#1d7a43" : "rgba(27,40,48,0.8)", stroke: "#fff", "stroke-width": 5 });
+    svgAdd(svg, "text", { x: p.u, y: p.v + 15, "text-anchor": "middle", class: "void-text", fill: "#fff" }, done ? "✓" : i + 1);
+  });
+}
+
+const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
+
+function showCalib(data) {
+  drawCalib(data);
+  $("#cal-result").hidden = $("#cal-save").hidden = !data.result;
+  if (!data.result) return;
+  const now = data.before, next = data.result.error_mm;
+  $("#cal-result").replaceChildren(...[["지금 보정", now], ["새 보정", next]].map(([name, e]) => el("p", {}, el("span", { textContent: name }), el("strong", { textContent: `평균 ${mean(e).toFixed(1)} mm` }), el("span", { textContent: `최대 ${Math.max(...e).toFixed(1)} mm` }))));
+  const good = mean(next) < mean(now) && Math.max(...next) < 6;
+  $("#cal-save").disabled = !good || !state.real || Boolean(data.saved);
+  $("#cal-msg").textContent = data.saved ? "새 보정 값을 쓰고 있습니다. 앞 값은 파일로 남겼습니다" : !good ? "새 값이 더 낫지 않습니다. 그대로 두고, 테이프가 흔들리지 않았는지 본 뒤 다시 해 보세요" : state.real ? "새 값이 더 정확합니다. 「새 보정 값 쓰기」를 누르세요" : "연습 모드라 저장하지 않습니다";
+}
+
+async function runCalib() {
+  if (!(await confirmDialog("로봇이 약 7분 동안 계속 움직입니다", "테이프 하나를 여러 곳에 옮기며 사진을 찍습니다.", ["비상정지 버튼 옆에 사람이 있습니다", "로봇 주변에 아무도 없습니다", "작업대에 테이프가 하나만 있습니다"], "네, 시작합니다"))) return;
+  state.cont = true;
+  state.stopAsked = false;
+  try {
+    for (let i = 0; i < 14; i += 1) {
+      const data = await busy("위치 보정 중", () => api("/api/calib/step", { first: i === 0, confirm: true, estop_ok: true }));
+      if (!data.ok) { $("#cal-msg").textContent = data.reason; return; }
+      $("#cal-msg").textContent = `${data.pairs.length} / ${data.points.length}곳을 쟀습니다`;
+      showCalib(data);
+      if (data.done) return;
+      if (state.stopAsked) { $("#cal-msg").textContent = "정지했습니다. 다시 하려면 처음부터 시작하세요"; return; }
+    }
+  } finally {
+    state.cont = false;
+    refreshButtons();
+  }
 }
 
 // ---------- 관리자 ----------
@@ -455,6 +503,14 @@ function wireWork() {
   window.addEventListener("twin-at", (e) => { if (!state.real && state.busy) setStep(e.detail ? stepFrom("", `경유점 ${e.detail}`) : work.step >= 4 ? 5 : 2); });
   $("#full").addEventListener("click", () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()));
   document.addEventListener("fullscreenchange", () => { $("#full").textContent = document.fullscreenElement ? "전체 화면 끝" : "전체 화면"; });
+  $("#cal-go").addEventListener("click", runCalib);
+  $("#cal-save").addEventListener("click", async () => {
+    const data = await api("/api/calib/save", {});
+    if (!data.ok) { $("#cal-msg").textContent = data.reason; return; }
+    showCalib(data);
+    loadReadiness();
+    loadJob();
+  });
   $("#mg-save").addEventListener("click", saveRuns);
   $("#set-map").addEventListener("click", clickPhoto);
   $("#set-look").addEventListener("click", look);

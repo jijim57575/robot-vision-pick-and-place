@@ -442,7 +442,10 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
     raw = target
     offset = None if nooffset else _read_offset(move_path, d6, real)
     with overrides(move_path, settings) as used:
-        target = move_path.apply_offset(raw, offset)
+        if dest and dest.get("from_xy"):  # 위치 보정: 바로 앞에 로봇이 놓은 자리에서 집는다. 보정 값이 필요 없다
+            target = {**raw, "x_mm": dest["from_xy"][0], "y_mm": dest["from_xy"][1]}
+        else:
+            target = move_path.apply_offset(raw, offset)
         _lap("오프셋 적용")
         name = cls_name or target["name"]
         add = getattr(_load_gripper_io(root), "OFFSET_ADD_BY_CLASS", {}).get(name)

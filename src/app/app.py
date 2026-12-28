@@ -168,6 +168,7 @@ class App:
         self.stage_s: dict[str, float] = {}
         self.camera_light, self.camera_last = lights.CameraLight(), None  # 상태등: 카메라 응답 기록, 마지막으로 읽은 카메라 상태
         self.stage = ""  # 지금 도는 비전 단계 이름. 화면의 진행 표시가 읽는다
+        self.cal: dict = {}  # 위치 보정 진행 상태
         self.runs: list[dict] = []  # 앱을 켠 뒤 「동작」 한 번마다 한 줄. 작업자·관리자 화면이 쓴다
 
     # ---------- 경로·파일 ----------
@@ -763,6 +764,95 @@ class App:
                 self.reuse_scene = True  # 「시작」이 지금 보는 장면을 그대로 쓰게 한다
         return self.get_job({})
 
+    # ---------- 위치 보정 ----------
+
+    def calib_state(self, _body: dict) -> dict:
+        now = _read_json(self.root / "calibration" / "offset.json") or {}
+        return {"ok": True, "now": now, **{k: self.cal.get(k) for k in ("points", "pairs", "result", "before", "saved")}}
+
+    def calib_step(self, body: dict) -> dict:
+        """한 번 = 사진 찍기 → 앞에 놓은 자리와 비교 → 다음 자리로 옮기기. 로봇이 스스로 놓은 자리라 실제 좌표를 정확히 안다."""
+        _confirmed(body)
+        stop_file = self.root / "app" / "STOP_REQUEST"
+        if body.get("first"):
+            self._clear_stop()
+            self.cal = {"points": job.calib_points(self._floor(), self.root), "pairs": [], "at": None, "next": 0}
+        if not self.cal.get("points"):
+            raise Reply("위치 보정을 처음부터 시작하세요.")
+        failed = self._failed_checks()
+        if failed:
+            raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}")
+        problem = self._wait_pose_problem()
+        if problem:
+            raise Reply(problem)
+        os.environ["AUTO_ENTER"] = "1"
+        cal, first = self.cal, bool(body.get("first"))
+        for name, folder, args, outs in self.run_all_stages(skip_capture=not self.real and not first):
+            self.stage = name
+            if name == "검출":
+                self.target_path = outs[0]
+            reason = self._stage_fast(name, args, outs)
+            if reason is None:
+                reason = self.run_all.run_stage(folder, args, outs)
+            if reason:
+                raise Reply(reason)
+        raw = _read_json(self.root / "calibration" / "base_target.json")
+        if cal["at"]:
+            robot = [cal["at"]["x_mm"], cal["at"]["y_mm"]]
+            gap = math.dist(robot, (raw["x_mm"], raw["y_mm"]))
+            if gap > 45:
+                raise Reply(f"놓은 테이프가 {gap:.0f} mm 떨어진 곳에 보입니다. 테이프를 놓쳤거나 누가 옮겼습니다. 처음부터 다시 하세요.")
+            cal["pairs"].append({"seen": [raw["x_mm"], raw["y_mm"]], "robot": robot})
+        if cal["next"] >= len(cal["points"]):
+            old = _read_json(self.root / "calibration" / "offset.json") or {}
+            cal["result"] = job.fit_offset(cal["pairs"])
+            cal["before"] = [round(math.dist([a + b for a, b in zip(p["seen"], job.shift(old, *p["seen"]))], p["robot"]), 1) for p in cal["pairs"]]
+            return {**self.calib_state({}), "done": True}
+        to = job.calib_target(cal["points"][cal["next"]], cal["pairs"], _read_json(self.root / "calibration" / "offset.json") or {})
+        self._check_spots_reach([{**to, "name": f"보정 {cal['next'] + 1}번"}])
+        dest = {"id": f"c{cal['next']}", "name": f"보정 {cal['next'] + 1}", **{k: to[k] for k in ("x_mm", "y_mm", "z_mm")}, "gap_mm": 2.0}
+        if cal["at"]:
+            dest["from_xy"] = [cal["at"]["x_mm"], cal["at"]["y_mm"]]
+        if not cal["at"] and math.dist((raw["x_mm"], raw["y_mm"]), cal["points"][0]["seen"]) < 30:
+            raise Reply("테이프가 한가운데 있습니다. 첫 자리와 겹치니 4 cm쯤 옆으로 옮기고 다시 시작하세요.")
+        p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest)
+        if not p["ok"]:
+            raise Reply(p["reason"])
+        if stop_file.exists():
+            self._clear_stop()
+            raise Reply("「정지」를 눌러 멈췄습니다. 로봇은 움직이지 않았습니다.")
+        out = pick_engine.execute(p["token"], self.real, self.root)
+        if not out["ok"]:
+            cal["points"] = None  # 물체 자리를 더는 정확히 모른다
+            raise Reply(out["reason"])
+        if not self.real:
+            region = cv2.imread(str(self.image_path("mask")), cv2.IMREAD_GRAYSCALE)
+            job.move_in_scene(self.target_path.parent, region, dest, self.root)
+        cal["at"], cal["next"] = to, cal["next"] + 1
+        return {**self.calib_state({}), "done": False}
+
+    def run_all_stages(self, skip_capture: bool) -> list[tuple]:
+        """위치 보정에 쓰는 촬영·검출·좌표변환. 검출은 사진에 하나뿐인 물체를 고른다. 연습은 테이프 하나짜리 장면을 쓴다."""
+        if not self.real:
+            self.scene, self.reuse_scene = -1, False
+        stages = [(n, f, [*(a for a in args if a != "job"), "only"] if n == "검출" else args, o) for n, f, args, o in self._stages()]
+        return [s for s in stages if not (skip_capture and s[0] == "촬영")]
+
+    def calib_save(self, body: dict) -> dict:
+        """잰 보정을 쓴다. 앞 보정은 offset_날짜.json으로 남긴다."""
+        result = self.cal.get("result")
+        if not result:
+            raise Reply("먼저 위치 보정을 끝까지 하세요.")
+        if not self.real:
+            raise Reply("연습 모드에서 잰 값은 저장하지 않습니다.")
+        path = self.root / "calibration" / "offset.json"
+        if path.exists():
+            path.rename(path.with_name(f"offset_{datetime.now():%Y%m%d_%H%M%S}.json"))
+        path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        pick_engine.discard()
+        self.cal["saved"] = True
+        return self.calib_state({})
+
     # ---------- 디지털 트윈 ----------
 
     def twin(self, _body: dict) -> dict:
@@ -864,13 +954,14 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/calib": App.calib_state,
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
+    "/api/calib/step": App.calib_step, "/api/calib/save": App.calib_save,
 }
 
 

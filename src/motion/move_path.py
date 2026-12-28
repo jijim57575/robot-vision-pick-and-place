@@ -43,7 +43,7 @@ TRAVEL_MM_S = 20.0  # 옮길 때 높이에서 움직이는 속도. 조 설정 �
 NEAR_MM_S = 20.0  # 물체 가까이에서 내려가고 올라오는 속도
 SAME_SPOT_MM = 50.0  # 물체와 놓을 곳이 이보다 가까우면 같은 자리로 본다
 PLACE_FROM = 4  # 4~6번 경유점은 놓을 곳 쪽이다. 놓을 곳은 작업 범위 X, Y 밖이어도 된다(최저 허용 높이와 Z 범위는 그대로 검사한다)
-OFFSET_LIMIT_MM = 20.0  # calibration 보정의 크기(√(dx²+dy²))가 이보다 크면 단위나 부호를 잘못 넣은 것으로 보고 멈춘다
+OFFSET_LIMIT_MM = 30.0  # calibration 보정의 크기(√(dx²+dy²))가 이보다 크면 단위나 부호를 잘못 넣은 것으로 보고 멈춘다
 LOG_PATH = Path("captures") / "path_log.csv"
 LOG_HEADER = "mode,object_x_mm,object_y_mm,reached,home_ok,expected_total_s,actual_total_s,t1_s,t2_s,t3_s,t4_s,t5_s,t6_s,place,offset_used,offset_dx_mm,offset_dy_mm,measure"
 JAW_OFFSET_FROM_TOOL_X_DEG = 70.0  # 가정: 그리퍼 턱이 벌어지는 방향이 홈 포즈에서 도구 X축과 같다(0°). 실제 턱 방향으로 고친다
@@ -86,7 +86,9 @@ def apply_offset(target: dict, offset: dict | None) -> dict:
     dx, dy = offset["dx_mm"], offset["dy_mm"]
     if "y0_mm" in offset:  # 물체 Y에 따라 보정이 달라지는 1차식(노란 테이프 3자리 실측으로 맞춤)
         t = target["y_mm"] - offset["y0_mm"]
-        dx, dy = dx + offset.get("dx_per_y", 0.0) * t, dy + offset.get("dy_per_y", 0.0) * t
+        s = target["x_mm"] - offset.get("x0_mm", target["x_mm"])  # 앱의 「위치 보정」은 X에 따른 차이도 함께 잰다
+        dx = dx + offset.get("dx_per_y", 0.0) * t + offset.get("dx_per_x", 0.0) * s
+        dy = dy + offset.get("dy_per_y", 0.0) * t + offset.get("dy_per_x", 0.0) * s
         if math.hypot(dx, dy) > POS_OFFSET_LIMIT_MM:
             raise SystemExit(f"이 자리(Y {target['y_mm']:.1f} mm)의 보정 크기 {math.hypot(dx, dy):.1f} mm가 한도 {POS_OFFSET_LIMIT_MM:.0f} mm보다 큽니다. 물체를 작업공간 가운데 쪽에 두세요. 아무 경유점으로도 움직이지 않았습니다.")
         print(f"자리별 보정: Y {target['y_mm']:.1f} mm → dx {dx:+.1f}, dy {dy:+.1f} mm")

@@ -24,12 +24,13 @@ SCENES = (
     ((0, 0, 190, 230), (1, 0, 190, 760), (1, 0, 480, 240), (0, 0, 480, 760)),
     ((0, 0, 300, 520), (1, 0, 200, 200), (1, 50, 260, 830)),
     ((0, 0, 520, 260), (1, 0, 330, 700)),
+    ((1, 0, 400, 420),),  # 마지막은 위치 보정 연습용: 테이프 하나
 )
 RAISED_MM = 3.0  # 빈 작업대보다 이만큼 높으면 물체로 본다
 
 
 def main() -> None:
-    n = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 0
+    n = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].lstrip("-").isdigit() else 0
     color = cv2.imread(str(SRC / "scene_color.jpg"))
     depth = cv2.imread(str(SRC / "scene_depth.tiff"), cv2.IMREAD_UNCHANGED)
     floor = cv2.imread(str(HERE / "captures" / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED)
@@ -43,7 +44,7 @@ def main() -> None:
         empty = color[v - r:v + r, u - 560 - r:u - 560 + r]
         new_color = cv2.seamlessClone(empty, new_color, np.full(empty.shape, 255, np.uint8), (u, v), cv2.NORMAL_CLONE)
         new_depth[v - r:v + r, u - r:u + r] = floor[v - r:v + r, u - r:u + r]
-    for tape, turn, tu, tv in SCENES[n % len(SCENES)]:
+    for tape, turn, tu, tv in SCENES[n if n < 0 else n % (len(SCENES) - 1)]:
         u, v, r = TAPES[tape]
         yy, xx = np.mgrid[-r:r, -r:r]
         disk = xx * xx + yy * yy < r * r

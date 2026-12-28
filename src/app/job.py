@@ -26,7 +26,7 @@ TAPE_MM = 25.0  # 자리 표시와 「사진 안에 다 보이는가」 검사�
 RAISED_MM = 6.0  # 빈 작업대보다 이만큼 높으면 무언가 놓여 있다
 RELEASE_GAP_MM = 3.0  # 바닥에서 이만큼 띄워 놓는다(누르지 않게)
 COLOR_MAX = 18.0  # 등록한 색과의 차이가 이보다 크면 모르는 물체
-# 로봇이 (x, y)에 놓은 테이프가 사진 계산에서는 이만큼 옆에 보인다. 실제 사진의 테이프 두 개로 쟀다: (+9.9, +1.8), (+11.0, +1.4)
+# 위치 보정을 하기 전에만 쓴다. 로봇이 (x, y)에 놓은 테이프가 사진 계산에서는 이만큼 옆에 보인다. 실제 사진의 테이프 두 개로 쟀다: (+9.9, +1.8), (+11.0, +1.4)
 SEEN_MM = (10.5, 1.6)
 STATES = {
     "todo": "옮길 물체", "placed": "놓음", "unknown": "모르는 물체", "off": "안 옮김", "full": "빈자리 없음", "edge": "사진 끝에 걸림",
@@ -44,6 +44,27 @@ class Eye:
         self.k = json.loads((cal / "intrinsics.json").read_text(encoding="utf-8"))
         self.t = np.array(json.loads((cal / "T_base_cam.json").read_text(encoding="utf-8"))["T_base_cam"], dtype=float)
         self.back = np.linalg.inv(self.t)
+        try:
+            self.offset = json.loads((cal / "offset.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.offset = {}
+
+    def seen(self, x: float, y: float) -> tuple[float, float]:
+        """로봇이 (x, y)에 놓은 물체가 사진 계산에서 보이는 X, Y. 위치 보정을 했으면 그 결과를 거꾸로 푼다."""
+        if not self.offset.get("by_placing"):
+            return x + SEEN_MM[0], y + SEEN_MM[1]
+        u, v = x, y
+        for _ in range(8):
+            dx, dy = shift(self.offset, u, v)
+            u, v = x - dx, y - dy
+        return u, v
+
+    def unseen(self, u: float, v: float) -> tuple[float, float]:
+        """사진 계산의 X, Y → 로봇이 그곳에 놓으려면 가야 할 X, Y."""
+        if not self.offset.get("by_placing"):
+            return u - SEEN_MM[0], v - SEEN_MM[1]
+        dx, dy = shift(self.offset, u, v)
+        return u + dx, v + dy
 
     def to_base(self, u: float, v: float, depth: float) -> np.ndarray:
         k = self.k
@@ -66,7 +87,7 @@ class Eye:
         """자리가 사진에서 보이는 (u, v)와 그 자리 작업대의 베이스 Z. 작업대가 보이지 않으면 None."""
         z = 8.0
         for _ in range(2):  # 작업대 높이를 보고 한 번 더 맞춘다
-            u, v = self.to_pixel(spot["x_mm"] + SEEN_MM[0], spot["y_mm"] + SEEN_MM[1], z)
+            u, v = self.to_pixel(*self.seen(spot["x_mm"], spot["y_mm"]), z)
             p = self.on_table(floor, u, v)
             if p is None:
                 return None
@@ -214,7 +235,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         if at is None:
             continue
         row.update(u=round(at[0], 1), v=round(at[1], 1), z_mm=round(at[2], 1))
-        here = [o for o in rows if math.dist((o["x_mm"], o["y_mm"]), (s["x_mm"] + SEEN_MM[0], s["y_mm"] + SEEN_MM[1])) < AT_SPOT_MM]
+        here = [o for o in rows if math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < AT_SPOT_MM]
         for o in here:  # 제자리에 있는 물체만 「놓음」이다. 다른 물체는 자리를 막고 있을 뿐이라 아래에서 따로 판단한다
             if row["item"] and o["item"] == row["item"]:
                 row["holds"], o["spot"], o["state"] = o["n"], s["id"], "placed"
@@ -236,7 +257,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         else:
             o["state"] = "full"
             for s in (s for want in item["spots"] for s in spots if s["id"] == want):
-                near = [x for x in rows if x is not o and x["state"] != "placed" and math.dist((x["x_mm"], x["y_mm"]), (s["x_mm"] + SEEN_MM[0], s["y_mm"] + SEEN_MM[1])) < CLEAR_MM]
+                near = [x for x in rows if x is not o and x["state"] != "placed" and math.dist((x["x_mm"], x["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM]
                 if not s["full"] and s["id"] not in given and not near:
                     o["state"], o["spot"] = "todo", s["id"]
                     given.add(s["id"])
@@ -261,7 +282,60 @@ def spot_from_pixel(u: float, v: float, floor: np.ndarray, root: Path = ROOT) ->
     p = eye.on_table(floor, u, v)
     if p is None:
         raise ValueError("이곳은 작업대 높이를 재지 못했습니다. 조금 옆을 누르세요.")
-    return {"x_mm": round(float(p[0]) - SEEN_MM[0], 1), "y_mm": round(float(p[1]) - SEEN_MM[1], 1)}
+    x, y = eye.unseen(float(p[0]), float(p[1]))
+    return {"x_mm": round(x, 1), "y_mm": round(y, 1)}
+
+
+# ---------- 위치 보정 ----------
+
+
+def shift(offset: dict, x: float, y: float) -> tuple[float, float]:
+    """offset.json이 사진 좌표 (x, y)에 더하는 값. motion/move_path.py의 apply_offset과 같은 식."""
+    t, s = (y - offset["y0_mm"], x - offset.get("x0_mm", x)) if "y0_mm" in offset else (0.0, 0.0)
+    return tuple(offset.get(f"{k}_mm", 0.0) + offset.get(f"{k}_per_y", 0.0) * t + offset.get(f"{k}_per_x", 0.0) * s for k in ("dx", "dy"))
+
+
+def calib_points(floor: np.ndarray, root: Path = ROOT) -> list[dict]:
+    """테이프를 놓아 볼 아홉 곳(사진에서 보일 자리). 가운데를 먼저 재고 둘레를 한 바퀴 돈다."""
+    eye, points = Eye(root), []
+    h, w = floor.shape[:2]
+    m = 1.35 * TAPE_MM * eye.px_per_mm()
+    us, vs = np.linspace(m, w - m, 3), np.linspace(m, h - m, 3)
+    for a, b in ((1, 1), (0, 1), (0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2)):
+        p = eye.on_table(floor, us[a], vs[b])
+        if p is not None:
+            points.append({"seen": [round(float(p[0]), 1), round(float(p[1]), 1)], "z_mm": round(float(p[2]), 1), "u": round(float(us[a])), "v": round(float(vs[b]))})
+    return points
+
+
+def calib_target(point: dict, pairs: list[dict], offset: dict) -> dict:
+    """사진의 point 자리에 보이게 하려면 로봇이 갈 곳. 지금까지 잰 짝이 있으면 그것으로 어림해, 틀린 보정 때문에 사진 밖에 놓는 일을 막는다."""
+    x, y = point["seen"]
+    if len(pairs) >= 5:
+        dx, dy = shift(fit_offset(pairs), x, y)
+    elif pairs:
+        near = min(pairs, key=lambda p: math.dist(p["seen"], (x, y)))
+        dx, dy = near["robot"][0] - near["seen"][0], near["robot"][1] - near["seen"][1]
+    else:
+        dx, dy = shift(offset, x, y)
+    return {"x_mm": round(x + dx, 1), "y_mm": round(y + dy, 1), "z_mm": point["z_mm"]}
+
+
+def fit_offset(pairs: list[dict]) -> dict:
+    """(사진 좌표, 로봇 좌표) 짝들로 보정식을 만든다. error는 한 점씩 빼고 만든 식으로 그 점을 맞혀 본 오차라, 처음 보는 자리에서 날 오차에 가깝다."""
+    seen, true = np.array([p["seen"] for p in pairs], dtype=float), np.array([p["robot"] for p in pairs], dtype=float)
+    mid = seen.mean(axis=0)
+    a, d = np.column_stack([np.ones(len(seen)), seen - mid]), true - seen
+    solve = lambda keep: np.linalg.lstsq(a[keep], d[keep], rcond=None)[0]  # noqa: E731
+    every = np.arange(len(seen))
+    c = solve(every)
+    errors = [float(np.linalg.norm(a[i] @ solve(every != i) - d[i])) for i in every]
+    (x0, y0), k = mid, c
+    return {
+        "dx_mm": round(k[0, 0], 2), "dy_mm": round(k[0, 1], 2), "x0_mm": round(x0, 1), "y0_mm": round(y0, 1),
+        "dx_per_x": round(k[1, 0], 4), "dy_per_x": round(k[1, 1], 4), "dx_per_y": round(k[2, 0], 4), "dy_per_y": round(k[2, 1], 4),
+        "n": len(pairs), "by_placing": True, "practice": False, "error_mm": [round(e, 1) for e in errors],
+    }
 
 
 # ---------- 연습 장면 ----------
@@ -291,7 +365,8 @@ def move_in_scene(folder: Path, region: np.ndarray, spot: dict, root: Path = ROO
     fill = color[y + best[1]:y2 + best[1], x + best[0]:x2 + best[0]] if best else np.full_like(part, np.median(color[wide == 0], axis=0).astype(np.uint8))
     color[y:y2, x:x2] = (fill * cover + part * (1 - cover)).astype(np.uint8)
     depth[wide > 0] = floor[wide > 0]
-    at = Eye(root).spot_pixel(spot, floor)
+    eye, tall = Eye(root), float(np.nanmedian(height[mask[y:y2, x:x2] > 0]))
+    at = eye.to_pixel(*eye.seen(spot["x_mm"], spot["y_mm"]), eye.spot_pixel(spot, floor)[2] + tall)  # 카메라가 비스듬해 윗면은 바닥과 다른 곳에 보인다
     m = cv2.moments(mask, binaryImage=True)
     nx, ny = round(at[0] - (m["m10"] / m["m00"] - x)), round(at[1] - (m["m01"] / m["m00"] - y))
     a, b = max(0, -nx), max(0, -ny)

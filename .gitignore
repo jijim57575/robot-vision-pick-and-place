@@ -14,3 +14,4 @@ src/app/*.csv
 src/app/*.log
 src/app/STOP_REQUEST
 src/app/job*.json
+src/calibration/offset_*.json

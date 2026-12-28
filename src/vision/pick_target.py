@@ -46,6 +46,7 @@ TARGET_PATH = OUT_DIR / "target.json"
 OBJECTS_PATH = OUT_DIR / "objects.csv"
 RUNS_PATH = OUT_DIR / "runs.csv"
 JOB = "job" in sys.argv  # 앱이 부를 때: app/job.json의 물체와 자리로 고른다. 없으면 아래 TARGET 하나로 고른다
+ONLY = "only" in sys.argv  # 위치 보정: 사진에 하나뿐인 물체를 그대로 고른다
 GRAY, ORANGE = (90, 90, 90), (0, 120, 255)  # BGR
 TOP_NEAR_PCT = 5  # 위Z: 마스크 안 depth의 이 백분위. 최솟값 대신 5%를 써서 튀는 픽셀 하나에 끌려가지 않는다
 
@@ -237,7 +238,11 @@ def main() -> None:
     save_objects(objects)
     dest = None
     target = choose(objects) if not JOB else None
-    if JOB:
+    if ONLY:
+        if len(objects) != 1:
+            raise SystemExit(f"사진에 물체가 {len(objects)}개 보입니다. 위치 보정은 테이프를 하나만 놓고 합니다.")
+        target = objects[0]
+    elif JOB:
         target, dest = choose_by_job(objects, color, depth, classes)
     log_run(objects, target)
     cv2.imwrite(str(RESULT_PATH), draw(color, objects, target))
