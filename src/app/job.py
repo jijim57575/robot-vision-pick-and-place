@@ -120,16 +120,13 @@ class Eye:
 
 
 def default_job(root: Path = ROOT) -> dict:
-    """처음 설정. 실제 장비에서 쓰던 두 자리(motion/place.json)와 그 옆 한 자리, 실제 사진에서 잰 두 테이프 색."""
-    by_class = json.loads((root / "motion" / "place.json").read_text(encoding="utf-8")).get("by_class") or {}
-    a, b = by_class.get("타이레놀", {"x_mm": 245.6, "y_mm": -198.1}), by_class.get("테이프", {"x_mm": 158.9, "y_mm": -192.1})
-    spots = [{"id": f"s{n}", "name": f"{n}번", "x_mm": x, "y_mm": y} for n, (x, y) in enumerate(
-        ((a["x_mm"], a["y_mm"]), (b["x_mm"], b["y_mm"]), (a["x_mm"], a["y_mm"] + 92)), 1)]
+    """처음 설정. 오른쪽 세로 3칸과, 실제 사진에서 색을 잰 테이프 세 가지(색마다 어두운 곳과 밝은 곳에서 잰 값)."""
     return {
-        "spots": [{**s, "x_mm": round(s["x_mm"], 1), "y_mm": round(s["y_mm"], 1)} for s in spots],
+        "spots": [{"id": f"c{n}", "name": f"{n}번", "x_mm": x, "y_mm": -213.4} for n, x in enumerate((295.6, 221.6, 147.6), 1)],
         "items": [
-            {"id": "purple", "name": "보라 테이프", "class": 2, "color": "#6d3f9c", "samples": [[24, 14, -6], [22, 10, -3]], "spots": ["s1"], "on": True},
-            {"id": "orange", "name": "주황 테이프", "class": 2, "color": "#e2691e", "samples": [[58, 62, 57], [50, 51, 46]], "spots": ["s2"], "on": True},
+            {"id": "purple", "name": "보라 테이프", "class": 2, "color": "#6d3f9c", "samples": [[24, 14, -6], [22, 10, -3]], "spots": ["c1"], "on": True},
+            {"id": "orange", "name": "주황 테이프", "class": 2, "color": "#e2691e", "samples": [[58, 62, 57], [50, 51, 46], [27.4, 34, 31.1]], "spots": ["c2"], "on": True},
+            {"id": "black", "name": "검정 테이프", "class": 2, "color": "#3a3634", "samples": [[5.4, 0.8, 0.9], [18.7, 2.3, 1.0], [26.4, 4.3, 15.1]], "spots": ["c3"], "on": True},
         ],
     }
 
