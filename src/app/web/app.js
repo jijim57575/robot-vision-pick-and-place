@@ -135,25 +135,6 @@ async function loadCamera() {
   label.textContent = data.error ? `(${data.error})` : data.connected ? "(연결됨)" : data.found ? "(찾음 · 찍을 때만 연결)" : "(카메라 없음)";
 }
 
-// ---------- 회별 시간 기록 표  ----------
-async function loadTiming() {
-  const data = await api("/api/timing");
-  const t = $("#timing-table");
-  if (!t || !data.ok) return;
-  const cell = "border:1px solid #ccc;padding:3px 8px;text-align:right";
-  const head = ["#", "시각", ...data.cols].map((c) => `<th style="${cell};text-align:center">${c}</th>`).join("");
-  const body = data.rows.map((r, i) => `<tr><td style="${cell}">${i + 1}</td><td style="${cell}">${r["시각"]}</td>` +
-    data.cols.map((c) => `<td style="${cell}">${r[c] ? r[c].toFixed(1) : "-"}</td>`).join("") + "</tr>").join("");
-  let avg = "";
-  if (data.rows.length > 1) {
-    avg = `<tr><td style="${cell}" colspan="2"><b>평균</b></td>` + data.cols.map((c) => {
-      const v = data.rows.map((r) => r[c]).filter((x) => x > 0);
-      return `<td style="${cell}"><b>${v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(1) : "-"}</b></td>`;
-    }).join("") + "</tr>";
-  }
-  t.innerHTML = `<tr>${head}</tr>` + (body || `<tr><td style="${cell}" colspan="${data.cols.length + 2}">기록이 없습니다</td></tr>`) + avg;
-}
-
 // ---------- 상태등 ----------
 const LIGHT_TEXT = { ok: "정상", warn: "확인", fail: "문제", run: "실행 중", off: "표시 안 함" };
 

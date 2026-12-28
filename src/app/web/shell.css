@@ -210,3 +210,11 @@ select { font: inherit; min-height: 2.4rem; padding: 0 0.5rem; border: 1.5px sol
 .reg-list svg, .reg-list img { width: 8rem; height: 8rem; object-fit: contain; } .reg-list article > div { display: grid; gap: 0.45rem; } .reg-list article > div label { display: grid; grid-template-columns: 5rem 1fr; align-items: center; font-weight: 600; } .reg-list input:not([type]), .reg-list select { min-height: 2.6rem; padding: 0 0.7rem; font: inherit; font-size: 1.1rem; border: 1px solid #9fb0ba; border-radius: 8px; } .reg-list p { margin: 0; color: #46555f; } .reg-list .use { display: flex; gap: 0.4rem; align-items: center; font-weight: 700; } .reg-list .use input { width: 1.4rem; height: 1.4rem; }
 .op-list li.size { background: #ffe9ab; } .op-list li.aside { background: #eaf4fb; }
 .speed .one-photo { display: flex; gap: 0.35rem; align-items: center; margin-left: 0.8rem; font-weight: 700; white-space: nowrap; } .speed .one-photo input { width: 1.2rem; height: 1.2rem; }
+
+/* 시간 기록 */
+.time-tools { display: flex; gap: 0.5rem; align-items: center; } .time-tools select { min-height: 2.4rem; font: inherit; padding: 0 0.5rem; }
+.time-say { margin: 0.4rem 0 0.8rem; font-size: 1.25rem; font-weight: 700; }
+.time-chart .key { display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; margin: 0 0 0.8rem; } .time-chart .key span { display: inline-flex; align-items: center; gap: 0.4rem; } .time-chart .key i { width: 1rem; height: 1rem; border-radius: 3px; }
+.time-chart ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; } .time-chart li { display: grid; grid-template-columns: 5.2rem minmax(0, 1fr) 4.6rem 5rem; gap: 0.7rem; align-items: center; } .time-chart li strong { text-align: right; } .time-chart li small { color: #51616b; } .time-chart li:first-child { padding-bottom: 0.6rem; border-bottom: 1px solid #cfd8dd; margin-bottom: 0.2rem; }
+.time-chart .tbar { display: flex; gap: 2px; height: 2.1rem; } .time-chart .tbar span { display: grid; place-items: center; color: #fff; font-size: 0.9rem; font-weight: 700; overflow: hidden; min-width: 0; }
+#timing-table { border-collapse: collapse; width: 100%; } #timing-table th, #timing-table td { border-bottom: 1px solid #dfe4e7; padding: 0.35rem 0.6rem; text-align: right; white-space: nowrap; } #timing-wrap { max-height: 60vh; overflow: auto; }
