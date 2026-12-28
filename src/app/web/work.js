@@ -3,7 +3,7 @@
 
 const VIEWS = ["operator", "manager", "engineer"];
 const STEP_NAMES = ["촬영", "찾기", "집기", "옮기기", "놓기", "복귀"];
-const work = { job: null, marks: {}, r: 100, view: {}, photo: 0, done: 0, all: 0, began: 0, ended: 0, step: -1, detail: "", chosen: "", adding: "", newObject: null, moving: null, back: "table" };
+const work = { job: null, marks: {}, r: 100, view: {}, photo: 0, done: 0, all: 0, began: 0, ended: 0, step: -1, detail: "", chosen: "", adding: "", newObject: null, moving: null, back: "table", close: [] };
 
 // ---------- 화면 전환 ----------
 
@@ -62,6 +62,10 @@ function drawMap(svg, edit) {
   if (table) svgAdd(svg, "image", { href: `/api/image/table?t=${work.photo}`, width: w, height: h });
   else if (work.view.objects) svgAdd(svg, "image", { href: `/api/image/scene?t=${work.photo}`, width: w, height: h });
   else svgAdd(svg, "text", { x: w / 2, y: h / 2, class: "void-text", "text-anchor": "middle" }, edit ? "「사진 찍고 물체 찾기」를 누르세요" : "「시작」을 누르면 카메라 사진이 나옵니다");
+  if (edit && work.close.length) {  // 그리퍼가 로봇 몸에 닿을 수 있어 못 쓰는 곳
+    const g = svgAdd(svg, "g", { class: "danger" });
+    work.close.forEach(([x, y]) => svgAdd(g, "rect", { x: x - work.cell / 2 - 1, y: y - work.cell / 2 - 1, width: work.cell + 3, height: work.cell + 3 }));
+  }
   for (const s of work.job.spots) {
     const at = work.marks[s.id], owner = work.job.items.find((i) => i.spots.includes(s.id));
     if (!at || (!edit && !(owner && owner.on))) continue;
@@ -106,7 +110,7 @@ function drawMap(svg, edit) {
 async function loadJob(data) {
   const reply = data || await api("/api/job");
   if (!reply.ok) return reply;
-  Object.assign(work, { job: reply.job, marks: reply.marks, r: reply.r, gap: reply.gap, table: reply.table, view: reply.view || {}, size: reply.size, photo: work.photo + 1 });
+  Object.assign(work, { job: reply.job, marks: reply.marks, r: reply.r, gap: reply.gap, close: reply.close || [], cell: reply.cell, table: reply.table, view: reply.view || {}, size: reply.size, photo: work.photo + 1 });
   if (!itemOf(work.chosen)) work.chosen = work.job.items[0].id;
   paint();
   return reply;
@@ -121,11 +125,11 @@ function paint() {
 
 // ---------- 작업자: 상태, 목록, 단계, 시간 ----------
 
-const STATE_TEXT = { todo: "대기", placed: "놓음", unknown: "모르는 물체", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림" };
-const STATE_HELP = { unknown: "엔지니어 설정에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
+const STATE_TEXT = { todo: "대기", placed: "놓음", unknown: "모르는 물체", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
+const STATE_HELP = { close: "로봇에서 먼 쪽으로 옮기세요", unknown: "엔지니어 설정에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
 
 function drawList() {
-  const rank = (o) => (work.moving === o.n ? 0 : { todo: 1, full: 2, unknown: 2, edge: 2, placed: 3, off: 4 }[o.state]);
+  const rank = (o) => (work.moving === o.n ? 0 : { todo: 1, full: 2, unknown: 2, edge: 2, close: 2, placed: 3, off: 4 }[o.state]);
   const rows = [...(work.view.objects || [])].sort((a, b) => rank(a) - rank(b));
   $("#op-items").replaceChildren(...(rows.length ? rows.map((o) => {
     const item = itemOf(o.item), now = work.moving === o.n, dot = el("span", { className: "dot" });
@@ -218,7 +222,7 @@ function opIdle() {
   const bad = state.lights.filter((l) => l.kind === "fail");
   if (state.readyFailed) opShow("fail", "아직 시작할 수 없습니다", ["엔지니어를 불러 주세요"], `준비 점검 실패 ${state.readyFailed}개. 엔지니어 화면의 「준비 점검」에 고치는 법이 있습니다.`);
   else if (bad.length) opShow("fail", bad.map((l) => `${l.name} ${l.text}`).join(", "), [bad[0].tip]);
-  else opShow("ok", "시작할 수 있습니다", ["작업대에 물체를 놓고 「시작」을 누르세요"]);
+  else opShow("ok", "시작할 수 있습니다", ["물체를 9 cm 넘게 띄워 놓고 「시작」을 누르세요"]);
 }
 
 const HELD = "그리퍼가 물체를 잡고 있으면 엔지니어를 부르세요";
@@ -238,12 +242,12 @@ function opMoving(plan) {
 
 function opPrepared(data) {
   if (data.ok) return state.cont ? undefined : opResult("ok", "물체를 찾았습니다", ["엔지니어 화면에서 한 단계씩 실행하는 중입니다"]);
-  const left = (work.view.objects || []).filter((o) => ["unknown", "full", "edge"].includes(o.state));
+  const left = (work.view.objects || []).filter((o) => ["unknown", "full", "edge", "close"].includes(o.state));
   if (data.done) {
     setStep(work.done ? 6 : -1);
     if (left.length) {
       const kind = left.find((o) => o.state === "unknown") || left[0];
-      const say = { unknown: ["처음 보는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
+      const say = { unknown: ["처음 보는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
       $("#op-start").textContent = "계속하기";
       return opResult("warn", say[0], [say[1]]);
     }
@@ -253,7 +257,7 @@ function opPrepared(data) {
   const detail = [data.stage, data.reason].filter(Boolean).join(": ");
   if (data.need_home) return opResult("warn", "로봇이 시작 자리에 없습니다", [HELD, "엔지니어 화면에서 「촬영 대기 자세로 보내기」를 누르세요"], detail);
   if (data.stage === "촬영") return opResult("fail", "사진을 찍지 못했습니다", ["카메라 전원과 랜선을 확인하세요"], detail);
-  if (data.stage === "경로") return opResult("warn", "이 물체는 집을 수 없습니다", ["물체 사이를 더 벌리세요", "가운데로 옮기고 다시 시작하세요"], detail);
+  if (data.stage === "경로") return opResult("warn", "이 물체는 집을 수 없습니다", ["물체 가운데끼리 9 cm 넘게 벌리세요", "가운데로 옮기고 다시 시작하세요"], detail);
   return opResult("fail", "멈췄습니다", ["엔지니어를 불러 주세요"], detail);
 }
 
@@ -425,7 +429,7 @@ async function look() {
 }
 
 function setupLock(running) {
-  $("#cal-go").disabled = running || state.readyFailed > 0;
+  $("#cal-go").disabled = $("#cal-check").disabled = running || state.readyFailed > 0;
   document.querySelectorAll(".set-side button, .set-side input").forEach((b) => { b.disabled = running; });
 }
 
@@ -437,14 +441,16 @@ async function loadPick() {
 // ---------- 위치 보정 ----------
 
 function drawCalib(data) {
-  const svg = $("#cal-map"), [w, h] = work.size || [1280, 1024];
+  const svg = $("#cal-map"), [w, h] = work.size || [1280, 1024], n = (data.pairs || []).length;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
   svg.replaceChildren();
   svgAdd(svg, "image", { href: `/api/image/scene?t=${Date.now()}`, width: w, height: h });
+  const red = svgAdd(svg, "g", { class: "danger" });
+  (work.close || []).forEach(([x, y]) => svgAdd(red, "rect", { x: x - work.cell / 2 - 1, y: y - work.cell / 2 - 1, width: work.cell + 3, height: work.cell + 3 }));
   (data.points || []).forEach((p, i) => {
-    const done = i < (data.pairs || []).length;
-    svgAdd(svg, "circle", { cx: p.u, cy: p.v, r: 44, fill: done ? "#1d7a43" : "rgba(27,40,48,0.8)", stroke: "#fff", "stroke-width": 5 });
-    svgAdd(svg, "text", { x: p.u, y: p.v + 15, "text-anchor": "middle", class: "void-text", fill: "#fff" }, done ? "✓" : i + 1);
+    const done = i < n, now = i === n && work.calMoving;
+    svgAdd(svg, "circle", { cx: p.u, cy: p.v, r: 62, fill: done ? "#1d7a43" : now ? "#1f7fc4" : "rgba(27,40,48,0.8)", stroke: "#fff", "stroke-width": 5 });
+    svgAdd(svg, "text", { x: p.u, y: p.v + 13, "text-anchor": "middle", class: "cal-num", fill: "#fff" }, done ? `${p.error} mm` : now ? "가는 중" : `${i + 1}번`);
   });
 }
 
@@ -456,28 +462,38 @@ function showCalib(data) {
   if (!data.result) return;
   const now = data.before, next = data.result.error_mm;
   $("#cal-result").replaceChildren(...[["지금 보정", now], ["새 보정", next]].map(([name, e]) => el("p", {}, el("span", { textContent: name }), el("strong", { textContent: `평균 ${mean(e).toFixed(1)} mm` }), el("span", { textContent: `최대 ${Math.max(...e).toFixed(1)} mm` }))));
-  const good = mean(next) < mean(now) && Math.max(...next) < 6;
+  const good = data.result.n >= 6 && mean(next) < mean(now) && Math.max(...next) < 6;
   $("#cal-save").disabled = !good || !state.real || Boolean(data.saved);
   $("#cal-msg").textContent = data.saved ? "새 보정 값을 쓰고 있습니다. 앞 값은 파일로 남겼습니다" : !state.real ? "연습 모드는 순서를 익히는 용도입니다. 그림으로 만든 장면이라 값은 저장하지 않습니다" : !good ? "새 값이 더 낫지 않습니다. 그대로 두고, 테이프가 흔들리지 않았는지 본 뒤 다시 해 보세요" : "새 값이 더 정확합니다. 「새 보정 값 쓰기」를 누르세요";
 }
 
-async function runCalib() {
-  if (!(await confirmDialog("로봇이 약 7분 동안 계속 움직입니다", "테이프 하나를 여러 곳에 옮기며 사진을 찍습니다.", ["비상정지 버튼 옆에 사람이 있습니다", "로봇 주변에 아무도 없습니다", "작업대에 테이프가 하나만 있습니다"], "네, 시작합니다"))) return;
+async function runCalib(check) {
+  if (!(await confirmDialog(`로봇이 약 ${check ? 2 : 7}분 동안 움직입니다`, "테이프 하나를 여러 곳에 옮기며 사진을 찍습니다.", ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "작업대에 테이프가 하나만 있습니다"], "네, 시작합니다"))) return;
+  const say = (text) => { $("#cal-msg").textContent = text; };
   state.cont = true;
   state.stopAsked = false;
   try {
-    for (let i = 0; i < 14; i += 1) {
-      const data = await busy("위치 보정 중", () => api("/api/calib/step", { first: i === 0, confirm: true, estop_ok: true }));
-      if (!data.ok) { $("#cal-msg").textContent = data.reason; return; }
-      $("#cal-msg").textContent = `${data.pairs.length} / ${data.points.length}곳을 쟀습니다`;
-      showCalib(data);
-      if (data.done) return;
-      if (state.stopAsked) { $("#cal-msg").textContent = "정지했습니다. 다시 하려면 처음부터 시작하세요"; return; }
+    for (let i = 0; i < 12; i += 1) {
+      say(i ? "방금 놓은 자리를 재는 중입니다" : "테이프를 찾는 중입니다");
+      const seen = await busy("사진으로 재는 중", () => api("/api/calib/measure", { first: i === 0, check }));
+      if (!seen.ok) return say(seen.reason);
+      work.calMoving = !seen.done;
+      showCalib(seen);
+      if (seen.done && check) return say(`3곳에서 평균 ${mean(seen.pairs.map((p) => p.error)).toFixed(1)} mm, 최대 ${Math.max(...seen.pairs.map((p) => p.error)).toFixed(1)} mm 빗나갑니다. ${Math.max(...seen.pairs.map((p) => p.error)) < 4 ? "지금 보정을 그대로 써도 됩니다" : "처음부터 보정하세요"}`);
+      if (seen.done) return undefined;
+      if (state.stopAsked) return say("정지했습니다. 다시 하려면 처음부터 시작하세요");
+      const last = seen.pairs[seen.pairs.length - 1];
+      say(`${last ? `${seen.pairs.length}번 자리: 지금 보정이면 ${last.error} mm 빗나갑니다. ` : ""}${seen.pairs.length + 1} / ${seen.points.length}번으로 옮기는 중입니다`);
+      const moved = await busy("다음 자리로 옮기는 중", () => api("/api/calib/move", { confirm: true, estop_ok: true }));
+      if (!moved.ok) return say(moved.reason);
+      if (state.stopAsked) return say("정지했습니다. 다시 하려면 처음부터 시작하세요");
     }
   } finally {
     state.cont = false;
+    work.calMoving = false;
     refreshButtons();
   }
+  return undefined;
 }
 
 // ---------- 관리자 ----------
@@ -546,7 +562,8 @@ function wireWork() {
   window.addEventListener("twin-at", (e) => { if (!state.real && state.busy) setStep(e.detail ? stepFrom("", `경유점 ${e.detail}`) : work.step >= 4 ? 5 : 2); });
   $("#full").addEventListener("click", () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()));
   document.addEventListener("fullscreenchange", () => { $("#full").textContent = document.fullscreenElement ? "전체 화면 끝" : "전체 화면"; });
-  $("#cal-go").addEventListener("click", runCalib);
+  $("#cal-go").addEventListener("click", () => runCalib(false));
+  $("#cal-check").addEventListener("click", () => runCalib(true));
   $("#cal-save").addEventListener("click", async () => {
     const data = await api("/api/calib/save", {});
     if (!data.ok) { $("#cal-msg").textContent = data.reason; return; }

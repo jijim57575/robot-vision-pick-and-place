@@ -33,6 +33,7 @@ from urllib.parse import urlparse
 import cv2
 import numpy as np
 
+import clearance
 import grasp_view
 import job
 import lights
@@ -281,7 +282,8 @@ class App:
                     if line.startswith("@@DONE"):
                         code, _, why = line[7:].strip().partition(" ")
                         return int(code), why
-                    sys.stdout.write(line)
+                    if line.strip():  # 상태등이 5초마다 묻는 답의 빈 줄까지 찍으면 터미널이 빈 줄로 가득 찬다
+                        sys.stdout.write(line)
                     if prefix and line.startswith("[시간] ") and ": " in line:
                         label, _, rest = line[5:].rpartition(": ")
                         try:
@@ -526,6 +528,13 @@ class App:
         self._clear_stop()
         _confirmed(body)
         robot_io, limits = self._robot()
+        if self.real:  # 지금 자세에서 곧게 올라가 홈으로 가는 길도 로봇 몸에서 떨어져 있어야 한다
+            pose, joints = robot_io.read_now(True, limits)
+            tip = robot_io.to_tip(limits, pose)
+            up = robot_io.Pose(tip.x_mm, tip.y_mm, max(tip.z_mm, limits.workspace_mm[2][1]), tip.rotation_deg)
+            gap, _ = pick_engine.clearance_checker(self.root, limits).along([tip, up], list(joints), limits.home_joints_deg)
+            if gap < clearance.LIMIT_MM:
+                raise Reply(f"그리퍼가 로봇 몸에서 {gap:.0f} mm밖에 떨어져 있지 않아 스스로 움직이지 않습니다. 펜던트로 로봇 몸에서 먼 쪽으로 옮긴 뒤 다시 누르세요.")
         pick_engine.release_robot()  # 앞 회에서 남겨 둔 연결이 있으면 새 접속이 60 s 기다리다 실패한다
         robot = robot_io.connect(self.real, limits)
         try:
@@ -697,7 +706,7 @@ class App:
         for s in work["spots"]:
             at = eye.spot_pixel(s, floor)
             marks[s["id"]] = None if at is None else [round(at[0]), round(at[1])]
-        return {"ok": True, "job": work, "marks": marks, "r": round(job.DRAW_MM * eye.px_per_mm()), "gap": round(job.SPOT_GAP_MM * eye.px_per_mm()), "table": self.image_path("table").exists(), "view": self._view(), "size": [floor.shape[1], floor.shape[0]]}
+        return {"ok": True, "job": work, "marks": marks, "r": round(job.DRAW_MM * eye.px_per_mm()), "gap": round(job.SPOT_GAP_MM * eye.px_per_mm()), "table": self.image_path("table").exists(), "close": self.close_cells(eye), "cell": round(12 * eye.px_per_mm()), "view": self._view(), "size": [floor.shape[1], floor.shape[0]]}
 
     def save_job(self, body: dict) -> dict:
         try:
@@ -723,6 +732,48 @@ class App:
             poses = [robot_io.Pose(s["x_mm"], s["y_mm"], z, tuple(limits.tool_rotation_deg)) for z in (z1, limits.z_min_mm + 5)]
             if pick_engine.reach(self.root, self.real, limits, poses)[2]:
                 raise Reply(f"「{s['name']}」 자리에는 로봇 팔이 닿지 않습니다. 로봇 쪽으로 옮기세요.")
+            gap = self._gap(limits, s["x_mm"], s["y_mm"])
+            if gap < clearance.LIMIT_MM:
+                raise Reply(f"「{s['name']}」 자리는 로봇 몸에 너무 가깝습니다. 그리퍼가 {gap:.0f} mm까지 다가갑니다(허용 {clearance.LIMIT_MM:.0f} mm). 빨간 구역 밖을 고르세요.")
+
+    def _gap(self, limits, x: float, y: float) -> float:
+        checker = pick_engine.clearance_checker(self.root, limits)
+        return checker.spot(x, y, limits.workspace_mm[2][1], limits.z_min_mm + 5, tuple(limits.tool_rotation_deg), limits.home_joints_deg)
+
+    def make_clear_map(self) -> None:
+        """작업대 어디까지 내려가도 되는지 미리 계산해 captures/clear_map.json에 둔다. 앱을 켤 때 뒤에서 한 번 돈다."""
+        path = self.root / "app" / "captures" / "clear_map.json"
+        try:
+            _, limits = self._robot()
+            (x0, x1), (y0, y1), _ = limits.workspace_mm
+            cells = [[round(float(x), 1), round(float(y), 1), round(self._gap(limits, float(x), float(y)))] for x in np.arange(x0, x1 + 1, 12) for y in np.arange(y0, y1 + 1, 12)]
+        except (SystemExit, OSError, ValueError, TypeError) as e:
+            print(f"충돌 지도를 만들지 못했습니다. 경로마다 따로 검사합니다: {e}", flush=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"cells": cells}), encoding="utf-8")
+        print("충돌 지도를 만들었습니다", flush=True)
+        self._drop_close_spots(limits)
+
+    def _drop_close_spots(self, limits) -> None:
+        """예전에 저장한 자리 가운데 로봇 몸에 너무 가까운 것을 뺀다. 바꾸기 전 설정은 job_날짜.json으로 남긴다."""
+        work = job.load(self.root)
+        bad = {s["id"]: s["name"] for s in work["spots"] if self._gap(limits, s["x_mm"], s["y_mm"]) < clearance.LIMIT_MM}
+        if not bad:
+            return
+        path = self.root / "app" / "job.json"
+        if path.exists():
+            path.with_name(f"job_{datetime.now():%Y%m%d_%H%M%S}.json").write_bytes(path.read_bytes())
+        work["spots"] = [s for s in work["spots"] if s["id"] not in bad]
+        for item in work["items"]:
+            item["spots"] = [s for s in item["spots"] if s not in bad]
+        job.save(work, self.root)
+        print(f"로봇 몸에 너무 가까운 자리를 뺐습니다: {', '.join(bad.values())}", flush=True)
+
+    def close_cells(self, eye) -> list[list[int]]:
+        """화면에 빨갛게 칠할 칸(사진 픽셀): 로봇 몸에 너무 가까운 곳."""
+        cells = (_read_json(self.root / "app" / "captures" / "clear_map.json") or {}).get("cells", [])
+        return [[round(p) for p in eye.to_pixel(*eye.seen(x, y), 8.0)] for x, y, gap in cells if gap < job.CLOSE_MM]
 
     def reset_job(self, _body: dict) -> dict:
         """처음 설정으로. 지금 설정은 이름을 바꿔 남긴다."""
@@ -773,16 +824,18 @@ class App:
 
     def calib_state(self, _body: dict) -> dict:
         now = _read_json(self.root / "calibration" / "offset.json") or {}
-        return {"ok": True, "now": now, **{k: self.cal.get(k) for k in ("points", "pairs", "result", "before", "saved")}}
+        return {"ok": True, "now": now, **{k: self.cal.get(k) for k in ("points", "pairs", "result", "before", "saved", "check")}}
 
-    def calib_step(self, body: dict) -> dict:
-        """한 번 = 사진 찍기 → 앞에 놓은 자리와 비교 → 다음 자리로 옮기기. 로봇이 스스로 놓은 자리라 실제 좌표를 정확히 안다."""
-        _confirmed(body)
-        stop_file = self.root / "app" / "STOP_REQUEST"
-        if body.get("first"):
+    def calib_measure(self, body: dict) -> dict:
+        """사진을 찍고, 앞에서 로봇이 놓은 테이프가 어디에 보이는지 잰다. 로봇은 움직이지 않는다."""
+        first = bool(body.get("first"))
+        if first:
             self._clear_stop()
-            self.cal = {"points": job.calib_points(self._floor(), self.root), "pairs": [], "at": None, "next": 0}
-        if not self.cal.get("points"):
+            if not (self.root / "app" / "captures" / "clear_map.json").exists():
+                raise Reply("충돌 지도를 만드는 중입니다. 20초쯤 뒤에 다시 누르세요.")
+            self.cal = {"points": job.calib_points(self._floor(), self.root, 3 if body.get("check") else 9), "check": bool(body.get("check")), "pairs": [], "at": None, "next": 0}
+        cal = self.cal
+        if not cal.get("points"):
             raise Reply("위치 보정을 처음부터 시작하세요.")
         failed = self._failed_checks()
         if failed:
@@ -791,7 +844,6 @@ class App:
         if problem:
             raise Reply(problem)
         os.environ["AUTO_ENTER"] = "1"
-        cal, first = self.cal, bool(body.get("first"))
         for name, folder, args, outs in self.run_all_stages(skip_capture=not self.real and not first):
             self.stage = name
             if name == "검출":
@@ -802,41 +854,66 @@ class App:
             if reason:
                 raise Reply(reason)
         raw = _read_json(self.root / "calibration" / "base_target.json")
-        if cal["at"]:
+        old = _read_json(self.root / "calibration" / "offset.json") or {}
+        if first:
+            self._calib_choose((raw["x_mm"], raw["y_mm"]), old)
+        else:
             robot = [cal["at"]["x_mm"], cal["at"]["y_mm"]]
             gap = math.dist(robot, (raw["x_mm"], raw["y_mm"]))
             if gap > 45:
+                cal["points"] = None
                 raise Reply(f"놓은 테이프가 {gap:.0f} mm 떨어진 곳에 보입니다. 테이프를 놓쳤거나 누가 옮겼습니다. 처음부터 다시 하세요.")
-            cal["pairs"].append({"seen": [raw["x_mm"], raw["y_mm"]], "robot": robot})
-        if cal["next"] >= len(cal["points"]):
-            old = _read_json(self.root / "calibration" / "offset.json") or {}
-            cal["result"] = job.fit_offset(cal["pairs"])
-            cal["before"] = [round(math.dist([a + b for a, b in zip(p["seen"], job.shift(old, *p["seen"]))], p["robot"]), 1) for p in cal["pairs"]]
-            return {**self.calib_state({}), "done": True}
-        if not cal["at"]:  # 테이프가 놓인 곳에서 60 mm 넘게 떨어진 자리부터 시작한다
-            seen = (raw["x_mm"], raw["y_mm"])
-            far = [q for q in cal["points"] if math.dist(q["seen"], seen) > 60]
-            cal["points"] = [far[0], *(q for q in cal["points"] if q is not far[0])]
+            pair = {"seen": [raw["x_mm"], raw["y_mm"]], "robot": robot}
+            dx, dy = job.shift(old, *pair["seen"])
+            pair["error"] = round(math.dist((pair["seen"][0] + dx, pair["seen"][1] + dy), robot), 1)  # 지금 보정으로 집었다면 빗나갔을 거리
+            cal["pairs"].append(pair)
+            cal["points"][cal["next"] - 1]["error"] = pair["error"]
+        done = cal["next"] >= len(cal["points"])
+        if len(cal["pairs"]) >= 5:
+            cal["result"], cal["before"] = job.fit_offset(cal["pairs"]), [p["error"] for p in cal["pairs"]]
+        return {**self.calib_state({}), "done": done}
+
+    def _calib_choose(self, tape: tuple[float, float], old: dict) -> None:
+        """팔이 닿고 로봇 몸에서 충분히 먼 자리만 남기고, 테이프와 겹치지 않는 자리부터 시작한다."""
+        good = []
+        for p in self.cal["points"]:
+            try:
+                self._check_spots_reach([{**job.calib_target(p, [], old), "name": "보정"}])
+                x, y = job.Eye(self.root).unseen(*p["seen"])  # 보정이 틀려 있어도 안전하도록 두 가지 어림 자리를 모두 본다
+                self._check_spots_reach([{"name": "보정", "x_mm": x, "y_mm": y}])
+                good.append(p)
+            except Reply:
+                continue
+        far = [p for p in good if math.dist(p["seen"], tape) > 60]
+        if len(good) < (3 if self.cal["check"] else 6) or not far:
+            raise Reply(f"안전하게 갈 수 있는 보정 자리가 {len(good)}곳뿐입니다. 촬영 대기 자세를 확인하세요.")
+        self.cal["points"] = [far[0], *(p for p in good if p is not far[0])]
+
+    def calib_move(self, body: dict) -> dict:
+        """테이프를 다음 자리로 옮긴다. 경로마다 도달·충돌 거리 검사를 통과해야 움직인다."""
+        _confirmed(body)
+        cal, raw = self.cal, _read_json(self.root / "calibration" / "base_target.json")
+        if not cal.get("points") or cal["next"] >= len(cal["points"]):
+            raise Reply("위치 보정을 처음부터 시작하세요.")
         to = job.calib_target(cal["points"][cal["next"]], cal["pairs"], _read_json(self.root / "calibration" / "offset.json") or {})
         self._check_spots_reach([{**to, "name": f"보정 {cal['next'] + 1}번"}])
-        dest = {"id": f"c{cal['next']}", "name": f"보정 {cal['next'] + 1}", **{k: to[k] for k in ("x_mm", "y_mm", "z_mm")}, "gap_mm": 2.0}
+        dest = {"id": f"c{cal['next']}", "name": f"보정 {cal['next'] + 1}", **to, "gap_mm": 2.0}
         if cal["at"]:
             dest["from_xy"] = [cal["at"]["x_mm"], cal["at"]["y_mm"]]
         p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest)
         if not p["ok"]:
             raise Reply(p["reason"])
-        if stop_file.exists():
+        if (self.root / "app" / "STOP_REQUEST").exists():
             self._clear_stop()
             raise Reply("「정지」를 눌러 멈췄습니다. 로봇은 움직이지 않았습니다.")
         out = pick_engine.execute(p["token"], self.real, self.root)
         if not out["ok"]:
-            cal["points"] = None  # 물체 자리를 더는 정확히 모른다
+            cal["points"] = None  # 테이프 자리를 더는 정확히 모른다
             raise Reply(out["reason"])
         if not self.real:
-            region = cv2.imread(str(self.image_path("mask")), cv2.IMREAD_GRAYSCALE)
-            job.move_in_scene(self.target_path.parent, region, dest, self.root)
+            job.move_in_scene(self.target_path.parent, cv2.imread(str(self.image_path("mask")), cv2.IMREAD_GRAYSCALE), dest, self.root)
         cal["at"], cal["next"] = to, cal["next"] + 1
-        return {**self.calib_state({}), "done": False}
+        return self.calib_state({})
 
     def run_all_stages(self, skip_capture: bool) -> list[tuple]:
         """위치 보정에 쓰는 촬영·검출·좌표변환. 검출은 사진에 하나뿐인 물체를 고른다. 연습은 테이프 하나짜리 장면을 쓴다."""
@@ -968,7 +1045,7 @@ POST_ROUTES = {
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/step": App.calib_step, "/api/calib/save": App.calib_save,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save,
 }
 
 
@@ -1094,6 +1171,7 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8")
     app = App(ROOT, real, nooffset)
     pick_engine.reset_slots(ROOT)  # 앱을 켤 때 놓을 곳 기록을 비운다(놓을 곳은 비워 두고 시작)
+    threading.Thread(target=app.make_clear_map, daemon=True).start()
     threading.Thread(target=app._get_worker, daemon=True).start()  # 앱을 켜는 동안 검출 모델을 미리 읽어 둔다
     if not real and not app.image_path("table").exists():  # 연습: 빈 작업대 그림과 첫 장면을 만들어 둔다
         name, folder, args, outs = app._stages()[0]

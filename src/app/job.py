@@ -24,13 +24,16 @@ CLEAR_MM = 75.0  # 놓을 때 벌린 턱이 닿지 않도록, 자리에서 이 �
 SPOT_GAP_MM = 85.0  # 자리 사이 거리. 실제로 나란히 놓아 본 두 자리가 약 87 mm다
 TAPE_MM = 25.0  # 자리 표시와 「사진 안에 다 보이는가」 검사에 쓰는 반지름
 DRAW_MM = 24.0  # 화면에 그리는 자리 원의 반지름. 테이프(약 22.5 mm)보다 살짝 크다
+CLOSE_MM = 45.0  # 로봇 몸과 이보다 가까운 물체는 집지 않는다. clearance.LIMIT_MM에 지도 눈금 여유를 더한 값
+CALIB_EDGE_MM = 40.0  # 위치 보정은 사진 끝에서 이만큼 안쪽에서만 한다
+CALIB_GAP_MM = 60.0  # 위치 보정은 로봇 몸에서 이만큼 떨어진 곳에서만 한다
 RAISED_MM = 6.0  # 빈 작업대보다 이만큼 높으면 무언가 놓여 있다
 RELEASE_GAP_MM = 3.0  # 바닥에서 이만큼 띄워 놓는다(누르지 않게)
 COLOR_MAX = 18.0  # 등록한 색과의 차이가 이보다 크면 모르는 물체
 # 위치 보정을 하기 전에만 쓴다. 로봇이 (x, y)에 놓은 테이프가 사진 계산에서는 이만큼 옆에 보인다. 실제 사진의 테이프 두 개로 쟀다: (+9.9, +1.8), (+11.0, +1.4)
 SEEN_MM = (10.5, 1.6)
 STATES = {
-    "todo": "옮길 물체", "placed": "놓음", "unknown": "모르는 물체", "off": "안 옮김", "full": "빈자리 없음", "edge": "사진 끝에 걸림",
+    "todo": "옮길 물체", "placed": "놓음", "unknown": "모르는 물체", "off": "안 옮김", "full": "빈자리 없음", "edge": "사진 끝에 걸림", "close": "로봇 몸에 가까움",
 }
 
 
@@ -103,11 +106,11 @@ class Eye:
 
 
 def default_job(root: Path = ROOT) -> dict:
-    """처음 설정. 실제 장비에서 쓰던 두 자리(motion/place.json)와 그 옆 두 자리, 실제 사진에서 잰 두 테이프 색."""
+    """처음 설정. 실제 장비에서 쓰던 두 자리(motion/place.json)와 그 옆 한 자리, 실제 사진에서 잰 두 테이프 색."""
     by_class = json.loads((root / "motion" / "place.json").read_text(encoding="utf-8")).get("by_class") or {}
     a, b = by_class.get("타이레놀", {"x_mm": 245.6, "y_mm": -198.1}), by_class.get("테이프", {"x_mm": 158.9, "y_mm": -192.1})
     spots = [{"id": f"s{n}", "name": f"{n}번", "x_mm": x, "y_mm": y} for n, (x, y) in enumerate(
-        ((a["x_mm"], a["y_mm"]), (b["x_mm"], b["y_mm"]), (a["x_mm"], a["y_mm"] + 92), (b["x_mm"], b["y_mm"] + 92)), 1)]
+        ((a["x_mm"], a["y_mm"]), (b["x_mm"], b["y_mm"]), (a["x_mm"], a["y_mm"] + 92)), 1)]
     return {
         "spots": [{**s, "x_mm": round(s["x_mm"], 1), "y_mm": round(s["y_mm"], 1)} for s in spots],
         "items": [
@@ -255,6 +258,8 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
             o["state"] = "off"
         elif not o["inside"]:
             o["state"] = "edge"
+        elif gap_at(root, *(a + b for a, b in zip((o["x_mm"], o["y_mm"]), shift(eye.offset, o["x_mm"], o["y_mm"])))) < CLOSE_MM:
+            o["state"] = "close"
         else:
             o["state"] = "full"
             for s in (s for want in item["spots"] for s in spots if s["id"] == want):
@@ -287,6 +292,15 @@ def spot_from_pixel(u: float, v: float, floor: np.ndarray, root: Path = ROOT) ->
     return {"x_mm": round(x, 1), "y_mm": round(y, 1)}
 
 
+def gap_at(root: Path, x: float, y: float) -> float:
+    """미리 계산한 지도(clear_map.json)에서 로봇 좌표 (x, y)로 내려갈 때 로봇 몸과의 거리. 지도가 없으면 무한대(경로를 만들 때 다시 검사한다)."""
+    try:
+        m = json.loads((root / "app" / "captures" / "clear_map.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return math.inf
+    return min(m["cells"], key=lambda c: math.dist(c[:2], (x, y)))[2]
+
+
 # ---------- 위치 보정 ----------
 
 
@@ -296,17 +310,28 @@ def shift(offset: dict, x: float, y: float) -> tuple[float, float]:
     return tuple(offset.get(f"{k}_mm", 0.0) + offset.get(f"{k}_per_y", 0.0) * t + offset.get(f"{k}_per_x", 0.0) * s for k in ("dx", "dy"))
 
 
-def calib_points(floor: np.ndarray, root: Path = ROOT) -> list[dict]:
-    """테이프를 놓아 볼 아홉 곳(사진에서 보일 자리). 가운데를 먼저 재고 둘레를 한 바퀴 돈다."""
-    eye, points = Eye(root), []
+def calib_points(floor: np.ndarray, root: Path = ROOT, count: int = 9) -> list[dict]:
+    """테이프를 놓아 볼 자리(사진에서 보일 곳). 사진 끝에서 CALIB_EDGE_MM 안쪽이고 로봇 몸에서 CALIB_GAP_MM 넘게 떨어진 곳에서 고르게 고른다."""
+    eye, near = Eye(root), []
     h, w = floor.shape[:2]
-    m = 1.35 * TAPE_MM * eye.px_per_mm()
-    us, vs = np.linspace(m, w - m, 3), np.linspace(m, h - m, 3)
-    for a, b in ((1, 1), (0, 1), (0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (1, 2), (0, 2)):
-        p = eye.on_table(floor, us[a], vs[b])
-        if p is not None:
-            points.append({"seen": [round(float(p[0]), 1), round(float(p[1]), 1)], "z_mm": round(float(p[2]), 1), "u": round(float(us[a])), "v": round(float(vs[b]))})
-    return points
+    m = CALIB_EDGE_MM * eye.px_per_mm()
+    for v in np.arange(m, h - m + 1, 35):
+        for u in np.arange(m, w - m + 1, 35):
+            p = eye.on_table(floor, u, v)
+            if p is not None and gap_at(root, *eye.unseen(float(p[0]), float(p[1]))) >= CALIB_GAP_MM:
+                near.append({"seen": [round(float(p[0]), 1), round(float(p[1]), 1)], "z_mm": round(float(p[2]), 1), "u": round(float(u)), "v": round(float(v))})
+    if not near:
+        return []
+    mid = np.mean([p["seen"] for p in near], axis=0)
+    chosen = [min(near, key=lambda p: math.dist(p["seen"], mid))]
+    while len(chosen) < min(count, len(near)):  # 이미 고른 자리에서 가장 먼 곳을 차례로 더한다
+        chosen.append(max(near, key=lambda p: min(math.dist(p["seen"], c["seen"]) for c in chosen)))
+    order = [chosen.pop(0)]
+    while chosen:  # 다음 자리는 60 mm 넘게 떨어진 것 가운데 가까운 곳. 같은 자리로 보고 멈추지 않게
+        far = [p for p in chosen if math.dist(p["seen"], order[-1]["seen"]) > 60] or chosen
+        order.append(min(far, key=lambda p: math.dist(p["seen"], order[-1]["seen"])))
+        chosen.remove(order[-1])
+    return order
 
 
 def calib_target(point: dict, pairs: list[dict], offset: dict) -> dict:

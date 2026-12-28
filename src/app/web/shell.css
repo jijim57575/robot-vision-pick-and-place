@@ -158,3 +158,4 @@ select { font: inherit; min-height: 2.4rem; padding: 0 0.5rem; border: 1.5px sol
 .set-back button { font: inherit; font-size: 0.95rem; font-weight: 700; padding: 0.25rem 0.8rem; border: 0; border-radius: 6px; background: rgba(255, 255, 255, 0.2); color: #fff; cursor: pointer; white-space: nowrap; }
 .set-back button[aria-pressed="true"] { background: #fff; color: #14507c; } .set-back button:disabled { opacity: 0.4; }
 .spot { touch-action: none; } #set-map .spot.close circle { stroke: #ff3b2f; stroke-width: 14; fill: rgba(255, 59, 47, 0.35); }
+.danger rect { fill: rgba(220, 38, 30, 0.42); } #set-map .danger { pointer-events: none; } .cal-num { font: 700 30px var(--font); }

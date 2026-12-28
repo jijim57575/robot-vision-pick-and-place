@@ -195,6 +195,34 @@ def reach(root: Path | None, real: bool, limits, poses: list) -> tuple[list | No
     return (None if home is None else home.round(2).tolist()), joints, ""
 
 
+def clearance_checker(root: Path | None, limits):
+    """충돌 거리 계산기. 로봇 모델이나 홈 자세가 없으면 SystemExit(검사하지 못하면 실제 로봇을 움직이지 않는다)."""
+    import clearance
+    key = Path(str(_dirs(root)[0].resolve()) + "#clearance")
+    if key not in _modules:
+        view, jaw = _load_robot_view(root), _load_gripper_io(root)
+        if view is None or limits.home_joints_deg is None or limits.home_pose is None:
+            raise SystemExit("로봇 모양이나 촬영 대기 자세가 없어 충돌 거리를 계산하지 못합니다.")
+        to_flange, _ = _flange_from_tip(view, view.load_dh(), True, limits)
+        offset = read_settings(root).get("JAW_OFFSET_FROM_TOOL_X_DEG") or _load_move_path(root).JAW_OFFSET_FROM_TOOL_X_DEG
+        _modules[key] = clearance.Checker(_dirs(root)[0], view, limits, to_flange, float(offset), jaw)
+    return _modules[key]
+
+
+def _check_clearance(root: Path | None, move_path: ModuleType, limits, path: list[tuple]) -> float:
+    """경유점 여섯 개와 홈 복귀까지, 그리퍼·카메라가 로봇 몸에 가까워지지 않는지 본다. 가까우면 SystemExit."""
+    import clearance
+    poses = [pose for _, pose, _ in path]
+    last, z_top = poses[-1], limits.workspace_mm[2][1]
+    if last.z_mm < z_top:
+        poses.append(move_path.robot_io.Pose(last.x_mm, last.y_mm, z_top, last.rotation_deg))
+    gap, n = clearance_checker(root, limits).along(poses, limits.home_joints_deg, limits.home_joints_deg)
+    if gap < clearance.LIMIT_MM:
+        what = "집을 물체" if n <= 3 else "놓을 자리"
+        raise SystemExit(f"충돌 검사: {what} 쪽에서 그리퍼가 로봇 몸에 {gap:.0f} mm까지 가까워집니다(허용 {clearance.LIMIT_MM:.0f} mm). {what}를 로봇에서 더 먼 곳으로 옮기세요. 로봇은 움직이지 않았습니다.")
+    return gap
+
+
 def load_robot_io(root: Path | None = None) -> ModuleType:
     """motion move_path.py가 쓰는 calibration robot_io 모듈. 앱의 촬영 대기 자세 확인·장비 테스트가 같은 모듈을 쓴다."""
     return _load_move_path(root).robot_io
@@ -505,6 +533,11 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         _lap("경로 안전 검사")
         _check_reach(root, real, move_path, limits, path)
         _lap("팔 도달 검사")
+        if limits.home_joints_deg is not None:
+            used["CLEARANCE_MM"] = round(_check_clearance(root, move_path, limits, path))
+            _lap("충돌 거리 검사")
+        elif real:
+            raise SystemExit("촬영 대기 자세가 없어 충돌 거리를 계산하지 못합니다.")
         if real:
             _grasp_check(root, move_path, check_raw, path)
             _lap("집기 전 검사(턱 자리)")
