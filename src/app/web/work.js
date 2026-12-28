@@ -496,9 +496,29 @@ function showCalib(data) {
   $("#cal-msg").textContent = data.saved ? "새 보정 값을 쓰고 있습니다. 맞는지 보려면 「지금 보정 확인」으로 3곳에 실제로 놓아 보세요" : !state.real ? "연습 모드는 순서를 익히는 용도입니다. 그림으로 만든 장면이라 값은 저장하지 않습니다" : !good ? "새 값이 더 낫지 않습니다. 그대로 두고, 테이프가 흔들리지 않았는지 본 뒤 다시 해 보세요" : "새 값이 더 정확합니다. 「새 보정 값 쓰기」를 누르세요";
 }
 
+const DOING = ["테이프 위로 가는 중", "집으러 내려가는 중", "집어서 들어 올리는 중", "새 자리 위로 옮기는 중", "내려놓는 중", "놓고 올라오는 중"];
+
+/** 로봇이 지금 하는 일 한마디. 서버의 stage와 where에서 만든다. */
+function doing(s, moving) {
+  if (!moving) return { 촬영: "사진 찍는 중", 검출: "사진에서 테이프를 찾는 중" }[s.stage] || "위치를 계산하는 중";
+  const m = /^경유점 (\d)/.exec(s.where || "");
+  if (m) return DOING[m[1] - 1];
+  if (/^홈 포즈로/.test(s.where || "")) return "사진 찍는 자리로 돌아가는 중";
+  return s.where === "로봇 연결" || s.where === "그리퍼 연결" ? "로봇에 연결하는 중" : "안전한 길을 확인하는 중";
+}
+
 async function runCalib(check) {
   if (!(await confirmDialog(`로봇이 약 ${check ? 2 : 7}분 동안 움직입니다`, "테이프 하나를 여러 곳에 옮기며 사진을 찍습니다.", ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "작업대에 테이프가 하나만 있습니다"], "네, 시작합니다"))) return;
+  const began = Date.now();
+  let step = "", ended = false, moving = false;
+  const tick = setInterval(async () => {
+    const s = await api("/api/state");
+    if (ended || !s.ok || !s.busy) return;
+    const sec = Math.round((Date.now() - began) / 1000);
+    $("#cal-now").textContent = `${step ? `${step} · ` : ""}${doing(s, moving)} · ${Math.floor(sec / 60)}분 ${sec % 60}초째`;
+  }, 700);
   const say = (text, bad = false) => {  // 큰 제목에도 같이 적어, 멈췄는데 가는 중으로 보이지 않게 한다
+    ended = ended || bad;
     $("#cal-msg").textContent = $("#cal-now").textContent = text;
     $("#cal-now").classList.toggle("stopped", bad);
     if (bad) document.querySelectorAll("#cal-map text").forEach((t) => { if (t.textContent === "가는 중") t.textContent = "멈춤"; });
@@ -508,6 +528,7 @@ async function runCalib(check) {
   try {
     for (let i = 0; i < 12; i += 1) {
       say(i ? "방금 놓은 자리를 재는 중입니다" : "테이프를 찾는 중입니다");
+      moving = false;
       const seen = await busy("사진으로 재는 중", () => api("/api/calib/measure", { first: i === 0, check }));
       if (!seen.ok) return say(`멈췄습니다: ${seen.reason}`, true);
       work.calMoving = !seen.done;
@@ -516,12 +537,16 @@ async function runCalib(check) {
       if (seen.done) { $("#cal-now").textContent = `${seen.pairs.length}곳을 모두 쟀습니다. 오른쪽 결과를 보세요`; return undefined; }
       if (state.stopAsked) return say("정지했습니다. 다시 하려면 처음부터 시작하세요");
       const last = seen.pairs[seen.pairs.length - 1];
+      step = `${seen.pairs.length + 1} / ${seen.points.length}번`;
       say(`${last ? `${seen.pairs.length}번 자리: 지금 보정이면 ${last.error} mm 빗나갑니다. ` : ""}${seen.pairs.length + 1} / ${seen.points.length}번으로 옮기는 중입니다`);
+      moving = true;
       const moved = await busy("다음 자리로 옮기는 중", () => api("/api/calib/move", { confirm: true, estop_ok: true }));
       if (!moved.ok) return say(`멈췄습니다: ${moved.reason}`, true);
       if (state.stopAsked) return say("정지했습니다. 다시 하려면 처음부터 시작하세요");
     }
   } finally {
+    ended = true;
+    clearInterval(tick);
     state.cont = false;
     work.calMoving = false;
     refreshButtons();
