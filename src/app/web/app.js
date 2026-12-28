@@ -6,9 +6,11 @@ const STATUS_TEXT = { ok: "통과", fail: "실패", warn: "경고" };
 const STATUS_ICON = { ok: "i-ok", fail: "i-fail", warn: "i-warn", info: "i-wait" };
 const STAGE_NAMES = ["촬영", "검출", "좌표변환", "경로", "동작"];
 
-const state = { real: false, busy: false, plan: null, readyFailed: 0 };
+const state = { real: false, busy: false, cont: false, plan: null, readyFailed: 0, lights: [], opResult: false };
 const SVG_NS = "http://www.w3.org/2000/svg";
-const CLASS_COLORS = ["#0f6c80", "#7a4fb3", "#9a5b00", "#2f7d32"];
+const CLASS_COLORS = ["#0f6c80", "#2f7d32", "#9a5b00", "#7a4fb3"];
+/** 놓을 곳 표시 색. 이름에 색이 들어 있으면 실제 테이프 색을 쓴다. */
+const placeColor = (p, i) => (p.name.includes("보라") ? "#6d3f9c" : p.name.includes("주황") ? "#d9601a" : CLASS_COLORS[i % CLASS_COLORS.length]);
 
 // ---------- 공통 ----------
 
@@ -134,19 +136,142 @@ async function loadTiming() {
   t.innerHTML = `<tr>${head}</tr>` + (body || `<tr><td style="${cell}" colspan="${data.cols.length + 2}">기록이 없습니다</td></tr>`) + avg;
 }
 
+// ---------- 쓰는 사람별 화면 ----------
+const VIEWS = ["operator", "manager", "engineer"];
+
+/** 탭을 바꾼다. 주소 뒤 #manager처럼 적어 두면 그 화면으로 열린다. */
+function showView(name) {
+  const view = VIEWS.includes(name) ? name : VIEWS[0];
+  for (const v of VIEWS) {
+    $(`#view-${v}`).hidden = v !== view;
+    $(`#tab-${v}`).setAttribute("aria-selected", String(v === view));
+    $(`#tab-${v}`).tabIndex = v === view ? 0 : -1;
+  }
+  $("#summary").hidden = view !== "engineer";
+  history.replaceState(null, "", `#${view}`);
+  window.dispatchEvent(new Event("resize"));  // 숨어 있던 디지털 트윈의 크기를 다시 맞춘다
+}
+
+/** 작업자 화면의 지금 상태. 할 일을 먼저 보이고 오류 원문은 접어 둔다. */
+function opShow(kind, title, todo = [], detail = "") {
+  $("#op-state").className = `op-state ${kind}`;
+  $("#op-title").textContent = title;
+  $("#op-icon").setAttribute("href", `#${{ ...STATUS_ICON, run: "i-run" }[kind]}`);
+  document.body.dataset.op = kind;  // 화면 위아래 색도 상태를 따른다
+  $("#op-todo").replaceChildren(...todo.map((t) => el("li", { textContent: t })));
+  $("#op-detail").hidden = !detail;
+  $("#op-detail pre").textContent = detail;
+}
+
+function opResult(...args) {
+  state.opResult = true;  // 결과는 다음에 시작할 때까지 남긴다
+  opShow(...args);
+}
+
+/** 진행 표시: n번째 칸이 지금 하는 일이다. 0이면 모두 비운다. */
+function opStep(n) {
+  [...$("#op-steps").children].forEach((li, i) => { li.className = i + 1 < n || n === 3 ? "done" : i + 1 === n ? "now" : ""; });
+}
+
+/** 쉬고 있을 때의 상태. 실행 중이거나 지난 결과를 보이는 중이면 그대로 둔다. */
+function opIdle() {
+  if (state.busy || state.cont || state.opResult) return;
+  const bad = state.lights.filter((l) => l.kind === "fail");
+  if (state.readyFailed) opShow("fail", "아직 시작할 수 없습니다", ["엔지니어를 불러 주세요."], `준비 점검 실패 ${state.readyFailed}개`);
+  else if (bad.length) opShow("fail", bad.map((l) => `${l.name}: ${l.text}`).join(", "), bad.map((l) => l.tip).filter(Boolean));
+  else opShow("ok", "시작할 수 있습니다", ["테이프를 서로 떨어뜨려 놓으세요.", "놓을 자리를 비우세요.", "아래를 체크하고 「시작」을 누르세요."]);
+}
+
+const HELD = "그리퍼가 물체를 잡고 있으면 손대지 말고 엔지니어를 부르세요.";
+
+function opStopped(detail = "") {
+  opResult("warn", "정지했습니다", ["로봇이 선 것을 확인하세요.", HELD, "잡은 물체가 없으면 확인란을 체크하고 「시작」을 누르세요."], detail);
+}
+
+function opPrepared(data) {
+  $("#op-caption").textContent = "주황 상자가 이번에 집을 물체입니다.";
+  if (data.ok) return state.cont ? undefined : opResult("ok", "물체를 찾았습니다", ["엔지니어 화면에서 한 단계씩 실행하는 중입니다."]);
+  if (data.done) {
+    opStep(3);
+    $("#op-caption").textContent = "옮길 물체가 남아 있지 않습니다.";
+    return opResult("ok", "끝났습니다", ["놓은 물체를 치우세요.", "새 물체를 놓고 다시 시작하세요."]);
+  }
+  const detail = [data.stage, data.reason].filter(Boolean).join(": ");
+  if (data.need_home) return opResult("warn", "로봇이 시작 자리에 없습니다", [HELD, "엔지니어 화면의 「촬영 대기 자세로 보내기」가 필요합니다."], detail);
+  if (data.stage === "촬영") return opResult("fail", "사진을 찍지 못했습니다", ["카메라 불빛이 초록인지 보세요.", "빨강이면 카메라 전원과 랜선을 확인하세요."], detail);
+  if (data.stage === "경로") return opResult("warn", "이 물체는 집을 수 없습니다", ["물체 사이를 더 벌리세요.", "작업대 가운데 쪽에 놓고 다시 시작하세요."], detail);
+  return opResult("fail", "멈췄습니다", ["엔지니어를 불러 주세요."], detail);
+}
+
+function opExecuted(data) {
+  if (data.ok) return opResult("ok", `${data.slot.name.replace(/ 자리$/, "")} 옮김`, state.cont ? ["다음 물체를 찾습니다."] : ["제자리에 놓였는지 눈으로 확인하세요."]);
+  if (state.stopAsked) return opStopped(data.reason || "");
+  return opResult("fail", "로봇이 멈췄습니다", ["로봇에 가까이 가지 마세요.", "엔지니어를 불러 주세요."], data.reason || "");
+}
+
+/** 「정지」: 다음 경유점부터 멈춘다. 연속 옮기기도 다음 촬영으로 가지 않는다. */
+async function stop() {
+  const running = state.busy || state.cont;
+  state.stopAsked = true;
+  const data = await api("/api/stop", {});
+  if (!data.ok) opResult("fail", "정지 요청을 보내지 못했습니다", ["펜던트 비상정지를 누르세요."], data.reason || "");
+  else if (running && (state.busy || state.cont)) opShow("warn", "정지하는 중", ["지금 하던 이동이 끝나면 멈춥니다.", "바로 세우려면 펜던트 비상정지를 누르세요."]);
+  notice($("#notice"), data.ok ? "warn" : "fail", data.ok ? "정지를 요청했습니다" : "정지 요청을 보내지 못했습니다. 펜던트 비상정지를 누르세요", data.reason || "");
+}
+
+/** 작업자 화면의 색별 개수와 관리자 화면. */
+async function loadRuns() {
+  const data = await api("/api/runs");
+  if (!data.ok) return;
+  const names = Object.keys(data.counts);
+  const card = (label, value, color = "") => {
+    const box = el("div", { className: "count" }, el("span", { textContent: label }), el("strong", { textContent: value }));
+    if (color) box.style.setProperty("--mark", color);
+    return box;
+  };
+  const cards = () => names.map((n, i) => card(n.replace(/ 자리$/, ""), `${data.counts[n]}개`, placeColor({ name: n }, i)));
+  $("#op-counts").replaceChildren(...cards());
+  $("#mg-cards").replaceChildren(card("완료", `${data.done}개`), ...cards(), card("멈춤", `${data.stopped}번`), card("한 개 평균", data.average_s === null ? "—" : `${data.average_s}초`));
+  $("#mg-runs").replaceChildren(...(data.runs.length ? [...data.runs].reverse().map((r) => el("tr", {},
+    el("td", { textContent: r.time }), el("td", { textContent: r.slot || "—" }),
+    el("td", {}, el("span", { className: `status ${r.ok ? "ok" : "fail"}` }, icon(r.ok ? "i-ok" : "i-fail"), r.ok ? "완료" : "멈춤")),
+    el("td", { className: "num", textContent: `${r.seconds.toFixed(1)}초` }), el("td", { className: "why", textContent: r.reason.split("\n")[0] })))
+    : [el("tr", {}, el("td", { colSpan: 5, className: "empty", textContent: "아직 옮긴 물체가 없습니다." }))]));
+}
+
+// ---------- 상태등 ----------
+const LIGHT_TEXT = { ok: "정상", warn: "확인", fail: "문제", run: "실행 중", off: "표시 안 함" };
+
+/** 5초마다 장비 상태를 읽어 맨 위 불빛을 바꾼다. 앞 요청이 끝난 뒤에 다음 요청을 보낸다. */
+async function loadLights() {
+  const data = await api("/api/lights");
+  state.lights = data.ok ? data.lights : [];
+  opIdle();
+  const list = data.ok ? data.lights : [{ name: "앱 서버", kind: "fail", text: "끊김", tip: data.reason }];
+  $("#lights").replaceChildren(...list.map((l) => {
+    const li = el("li", { className: `light ${l.kind}`, title: l.tip },
+      el("span", { className: "lamp" }), el("span", { className: "light-name", textContent: l.name }), el("span", { className: "light-text", textContent: l.text }));
+    li.setAttribute("aria-label", `${l.name}: ${l.text} (${LIGHT_TEXT[l.kind]})`);
+    return li;
+  }));
+  setTimeout(loadLights, 5000);
+}
+
 // ---------- 연속 모드  ----------
-// 촬영 → (확인 창) 동작 → 다시 촬영 … 을 목표 물체가 없을 때까지 되풀이한다. 매 회 「동작」 확인 창은 그대로 뜬다.
+// 촬영 → 동작 → 다시 촬영 … 을 목표 물체가 없을 때까지 되풀이한다. 확인 창은 시작할 때 한 번만 뜬다.
 async function continuous() {
-  if (!$("#estop").checked) { window.alert("먼저 「비상정지 버튼 옆에 사람이 있고…」 칸에 체크하세요."); return; }
+  if (state.cont || state.busy) return;  // 실행 중에 또 시작하지 않는다
+  if (!$("#estop").checked) { notice($("#notice"), "warn", "먼저 확인란을 체크하세요", "「비상정지 버튼 옆에 사람이 있고…」 칸에 체크하면 시작할 수 있습니다."); return; }
   const ok = await confirmDialog("연속으로 옮깁니다", "확인을 누르면 목표 물체가 없을 때까지 촬영 → 동작을 묻지 않고 되풀이합니다.",
     ["놓을 곳 두 자리를 비워 두었습니다 (시작할 때 놓을 곳 기록을 비웁니다)", "로봇 주변에 아무도 없습니다", "멈추려면 펜던트 비상정지 또는 「정지」"], "연속 시작");
   if (!ok) return;
-  await api("/api/slots/reset", {});
   state.cont = true;
   state.stopAsked = false;
+  refreshButtons();
+  await api("/api/slots/reset", {});
   try {
     for (let i = 0; i < 10; i++) {
-      if (state.stopAsked) break;  // 「정지」를 누르면 다음 촬영으로도 가지 않는다
+      if (state.stopAsked) { opStopped(); break; }  // 「정지」를 누르면 다음 촬영으로도 가지 않는다
       state.plan = null;
       await prepare();
       if (!state.plan || !state.plan.ok) break;  // 목표 물체 없음이나 경로 실패면 멈춘다(이유는 알림 상자)
@@ -154,10 +279,12 @@ async function continuous() {
       state.lastOk = false;
       await go(true);  // 연속 모드는 회마다 묻지 않는다
       if (!state.lastOk) break;
+      if (i === 9) opResult("warn", "한 번에 10개까지만 옮깁니다", ["남은 물체가 있으면 다시 시작하세요."]);
     }
   } finally {
     state.cont = false;
     refreshButtons();
+    opIdle();
   }
 }
 
@@ -182,7 +309,7 @@ async function loadState() {
   state.real = data.real;
   document.body.classList.toggle("real", data.real);
   const mode = $("#mode");
-  mode.textContent = data.real ? "실제 장비 모드 · 실제 로봇이 움직입니다" : "연습 모드 · 로봇은 움직이지 않습니다";
+  mode.textContent = data.real ? "실제 장비 모드" : "연습 모드";
   mode.classList.toggle("real", data.real);
   $("#moved").textContent = data.moved;
 }
@@ -205,6 +332,7 @@ async function loadReadiness() {
   }
   const warned = data.items.filter((i) => i.status === "warn").length;
   state.readyFailed = data.failed;
+  opIdle();
   if (data.failed) state.plan = null; // 점검이 실패가 되기 전에 만든 경로로는 움직이지 않는다. 고친 뒤 경로를 다시 만든다
   $("#check-list").replaceChildren(...data.items.map(checkItem));
   $("#summary").textContent = data.failed
@@ -275,6 +403,8 @@ function showShot() {
   const img = $("#shot");
   img.onload = () => {
     img.hidden = false;
+    $("#op-shot").src = img.src;
+    $("#op-shot").hidden = false;
     $("#shot-caption").textContent = "검출 결과. 주황 상자가 목표 물체, 회색은 다른 물체, 흰 사각형은 작업대 영역입니다.";
   };
   img.onerror = () => { img.hidden = true; };
@@ -290,6 +420,7 @@ function showOverrides(used) {
 
 function prepared(data) {
   loadTiming();
+  opPrepared(data);
   const box = $("#notice");
   showStages(data.stages || []);
   if (data.stages && data.stages.some((s) => s.name === "검출")) showShot();
@@ -321,34 +452,40 @@ function twinChanged() {
 }
 
 async function prepare() {
+  if (!state.cont) state.stopAsked = false;
   state.plan = null;
   showPath([]);
   showTarget({});
   resetStages();
-  setStage("촬영", "run", state.real ? "터미널에서 Enter" : "도는 중");
-  const data = await busy(state.real ? (state.cont ? "연속 모드: 바로 찍습니다. 이어서 검출 → 좌표 → 경로" : "앱을 띄운 터미널에서 Enter를 누르면 찍습니다. 이어서 검출 → 좌표 → 경로") : "촬영 → 검출 → 좌표 → 경로를 차례로 하는 중", () => api("/api/prepare", { auto: Boolean(state.cont) }));
+  opStep(1);
+  opShow("run", "물체를 찾는 중", ["로봇에 가까이 가지 마세요."]);
+  setStage("촬영", "run", state.real ? "찍는 중" : "도는 중");
+  const data = await busy(state.real ? (state.cont ? "연속 모드: 바로 찍습니다. 이어서 검출 → 좌표 → 경로" : "사진을 찍습니다. 이어서 검출 → 좌표 → 경로") : "촬영 → 검출 → 좌표 → 경로를 차례로 하는 중", () => api("/api/prepare", { auto: Boolean(state.cont) }));
   prepared(data);
   twinChanged();
 }
 
 async function go(skipConfirm = false) {
   const p = state.plan;
+  if (!state.cont) state.stopAsked = false;
   const total = p.path.reduce((sum, r) => sum + (r.expected_s || 0), 0);
   const yes = (skipConfirm === true) || await confirmDialog(
     state.real ? "로봇을 움직입니다" : "연습 로봇으로 실행합니다",
-    state.real ? "확인을 누르면 로봇이 바로 움직입니다. 이 화면으로는 멈출 수 없습니다." : "연습 모드라 실제 로봇은 움직이지 않습니다.",
+    state.real ? "확인을 누르면 로봇이 바로 움직입니다. 앱의 「정지」는 지금 하던 이동이 끝난 뒤에 멈춥니다." : "연습 모드라 실제 로봇은 움직이지 않습니다.",
     [
       `물체: ${p.base.name} (X ${fmt(p.base.x_mm)}, Y ${fmt(p.base.y_mm)}, 가장 높은 곳 Z ${fmt(p.base.z_mm)} mm)`,
       `놓을 곳: ${p.slot.name} (X ${fmt(p.slot.x_mm)}, Y ${fmt(p.slot.y_mm)} mm)`,
       `경유점 6개, 예상 ${total.toFixed(1)} s · 2번에서 그리퍼 닫기, 5번에서 열기`,
       "끝나면 촬영 대기 자세로 돌아옵니다",
-      "멈추려면 펜던트 비상정지를 누릅니다",
+      "바로 세우려면 펜던트 비상정지를 누릅니다",
     ],
     "동작",
   );
   if (!yes) return;
   state.plan = null;
   $("#estop").checked = false;
+  opStep(2);
+  opShow("run", `${p.slot.name.replace(/ 자리$/, "")} 옮기는 중`, ["로봇에 가까이 가지 마세요."]);
   setStage("동작", "run", "움직이는 중");
   $("#moving").hidden = !state.real;
   const data = await busy("로봇이 움직이는 중 — 멈추려면 펜던트 비상정지", () => api("/api/execute", { token: p.token, confirm: true, estop_ok: true, cont: skipConfirm === true }));
@@ -359,6 +496,8 @@ async function go(skipConfirm = false) {
 function executed(data) {
   state.lastOk = Boolean(data.ok);  // 연속 모드가 읽는다
   loadTiming();
+  loadRuns();
+  opExecuted(data);
   const box = $("#notice");
   if (data.ok) {
     setStage("동작", "ok", "완주");
@@ -379,24 +518,34 @@ async function goHome() {
   const data = await busy("촬영 대기 자세로 가는 중", () => api("/api/home/go", { confirm: true, estop_ok: $("#estop").checked }));
   $("#moving").hidden = true;
   $("#go-home").hidden = data.ok;
+  if (data.ok) state.opResult = false;
+  opIdle();
   notice($("#notice"), data.ok ? "ok" : "fail", data.ok ? "촬영 대기 자세에 도착했습니다" : "보내지 못했습니다", data.reason || "", data.detail || "");
 }
 
 function refreshButtons() {
-  const blocked = state.busy || state.readyFailed > 0;
-  $("#prepare").disabled = blocked;
+  const running = state.busy || state.cont;  // 연속 옮기기는 단계 사이에도 실행 중이다
+  const blocked = running || state.readyFailed > 0;
+  $("#prepare").disabled = $("#continuous").disabled = blocked;
+  for (const id of ["#target-class", "#pick-how", "#cam-keep", "#timing-reset", "#estop", "#op-estop"]) $(id).disabled = running;
+  $("#op-estop").checked = $("#estop").checked;
+  $("#op-start").hidden = running;
+  $("#op-stop").hidden = !running;
+  $(".op-estop").hidden = running;
+  $(".op-estop").classList.toggle("checked", $("#estop").checked);
+  $("#op-start").disabled = blocked || !$("#estop").checked;
   const estop = $("#estop").checked;
   const ready = Boolean(state.plan && state.plan.ok) && !state.readyFailed;
-  $("#go").disabled = state.busy || !ready || !estop;
-  $("#go-home").disabled = state.busy || !estop;
+  $("#go").disabled = running || !ready || !estop;
+  $("#go-home").disabled = running || !estop;
   $("#go-box").classList.toggle("ready", ready && estop && !state.busy);
   $("#go-why").textContent = goWhy(ready, estop);
-  document.querySelectorAll("#panel-grid .btn, #panel-test .btn").forEach((b) => { b.disabled = state.busy; });
-  $("#recheck").disabled = state.busy;
+  document.querySelectorAll("#panel-grid .btn, #panel-test .btn").forEach((b) => { b.disabled = running; });
+  $("#recheck").disabled = running;
 }
 
 function goWhy(ready, estop) {
-  if (state.busy) return "실행 중입니다. 끝날 때까지 기다리세요.";
+  if (state.busy || state.cont) return "실행 중입니다. 끝날 때까지 기다리세요.";
   if (state.readyFailed) return `준비 점검 실패 ${state.readyFailed}개를 먼저 고칩니다. 왼쪽 빨간 항목을 보세요.`;
   if (!ready) return "「촬영」으로 만든 경로가 검사를 통과해야 「동작」이 켜집니다.";
   if (!estop) return "비상정지 확인란을 체크하면 「동작」이 켜집니다. 물체마다 다시 체크합니다.";
@@ -426,7 +575,7 @@ function drawPlaces(box, places) {
   svg.append(svgEl("rect", { x: px(box[1][1]), y: py(box[0][1]), width: (box[1][1] - box[1][0]) * scale, height: (box[0][1] - box[0][0]) * scale, class: "ws" }));
   svg.append(svgEl("circle", { cx: px(0), cy: py(0), r: 9, class: "base" }), svgEl("text", { x: px(0) + 14, y: py(0) + 5, class: "lbl" }, "로봇 베이스"));
   places.forEach((p, i) => {
-    const color = CLASS_COLORS[i % CLASS_COLORS.length];
+    const color = placeColor(p, i);
     svg.append(svgEl("rect", { x: px(p.y_mm) - size / 2, y: py(p.x_mm) - size / 2, width: size, height: size, rx: 4, fill: p.used ? color : "#ffffff", stroke: color, "stroke-width": 3 }));
     svg.append(svgEl("text", { x: px(p.y_mm), y: py(p.x_mm) + 5, class: "num", fill: p.used ? "#fff" : color }, p.name));
   });
@@ -434,7 +583,7 @@ function drawPlaces(box, places) {
 
 function placeItem(p, i) {
   const swatch = el("span", { className: "swatch" });
-  swatch.style.background = CLASS_COLORS[i % CLASS_COLORS.length];
+  swatch.style.background = placeColor(p, i);
   const kind = p.problem ? "fail" : p.outside ? "warn" : "ok";
   const text = p.problem || (p.outside ? "작업 범위 X, Y 밖입니다. 그 자리의 높이와 주변이 비었는지 눈으로 확인하세요." : p.used ? "물체를 놓았습니다" : "비어 있습니다");
   return el("li", {}, el("strong", {}, swatch, p.name),
@@ -505,11 +654,20 @@ function wire() {
     const data = await api("/api/pick/set", { pick: e.target.value });
     if (!data.ok) { window.alert(data.reason); loadTarget(); }
   });
-  $("#app-stop").addEventListener("click", async () => {  // 다음 경유점부터 멈춘다
-    state.stopAsked = true;
-    const data = await api("/api/stop", {});
-    window.alert(data.reason || "정지 요청을 보내지 못했습니다. 펜던트 비상정지를 누르세요.");
+  for (const id of ["#app-stop", "#op-stop"]) $(id).addEventListener("click", stop);
+  $("#op-start").addEventListener("click", continuous);
+  $("#op-estop").addEventListener("change", (e) => { $("#estop").checked = e.target.checked; refreshButtons(); });
+  document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
+  $(".tabs").addEventListener("keydown", (e) => {  // 좌우 화살표로 탭 이동
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    const next = VIEWS[(VIEWS.indexOf(document.activeElement.dataset.view) + step + VIEWS.length) % VIEWS.length];
+    showView(next);
+    $(`#tab-${next}`).focus();
   });
+  window.addEventListener("hashchange", () => showView(location.hash.slice(1)));
+  showView(location.hash.slice(1));
+  loadRuns();
   $("#target-class").addEventListener("change", async (e) => {
     const data = await api("/api/target/set", { target: Number(e.target.value) });
     if (!data.ok) { alertBox(data.reason); loadTarget(); return; }
@@ -521,4 +679,5 @@ function wire() {
 }
 
 wire();
+loadLights();
 loadState().then(loadReadiness).then(loadPlaces);

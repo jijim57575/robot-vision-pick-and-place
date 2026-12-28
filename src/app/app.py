@@ -34,6 +34,7 @@ import cv2
 import numpy as np
 
 import grasp_view
+import lights
 import pick_engine
 import readiness
 
@@ -164,6 +165,8 @@ class App:
         self.demo = datetime.now().strftime("%Y-%m-%d %H:%M")  # 앱을 켠 시각이 시연 하나의 이름이다
         self.demo_runs = 0
         self.stage_s: dict[str, float] = {}
+        self.camera_light, self.camera_last = lights.CameraLight(), None  # 상태등: 카메라 응답 기록, 마지막으로 읽은 카메라 상태
+        self.runs: list[dict] = []  # 앱을 켠 뒤 「동작」 한 번마다 한 줄. 작업자·관리자 화면이 쓴다
 
     # ---------- 경로·파일 ----------
 
@@ -336,6 +339,44 @@ class App:
             return {"ok": False, "reason": res[1]}
         return self.camera({})
 
+    # ---------- 상태등 ----------
+    def lights(self, _body: dict) -> dict:
+        """화면 맨 위 상태등. 다른 일을 기다리게 하지 않도록 잠금 없이 답하고, 실행 중에는 로봇에 새로 접속하지 않는다."""
+        light, busy, w = lights.light, self.lock.locked(), App._worker
+        alive = w is not None and w.poll() is None
+        if alive:
+            ai = light("AI 모델", "ok", "준비됨", "모델을 메모리에 읽어 두었습니다.")
+        elif App._worker_lock.locked():
+            ai = light("AI 모델", "warn", "읽는 중", "앱을 켠 뒤 처음 한 번만 기다립니다.")
+        elif App._worker_error:
+            ai = light("AI 모델", "fail", "안 켜짐", App._worker_error)
+        else:
+            ai = light("AI 모델", "warn", "꺼짐", "다음 「촬영」 때 다시 켭니다.")
+        gripper = light("그리퍼", "off", "눈으로 확인", "앱은 그리퍼 완료 신호를 읽지 않습니다. 열림과 집힘은 눈으로 확인하세요.")
+        if not self.real:
+            rest = [light(n, "off", "연습", "연습 모드라 실제 장비에 연결하지 않습니다.") for n in ("카메라", "로봇", "펜던트", "그리퍼")]
+            return {"ok": True, "lights": [*rest, ai]}
+        if alive and not App._io_lock.locked():  # 촬영·검출 중이면 끝나기를 기다리지 않고 마지막 값을 쓴다
+            data = self.camera({})
+            self.camera_last = data if data.get("ok") else None
+        if not alive:
+            camera = light("카메라", ai["kind"], ai["text"], "AI 모델과 함께 켜집니다. " + ai["tip"])
+        elif self.camera_last is None:
+            camera = light("카메라", "warn", "확인 중", "카메라 상태를 아직 읽지 못했습니다.")
+        else:
+            camera = self.camera_light.read(self.camera_last)
+        if busy:
+            robot = light("로봇", "run", "실행 중", "이번 동작이 끝나면 상태를 다시 읽습니다.")
+        else:
+            robot = lights.robot_light(*self._robot())
+        if busy:
+            pendant = light("펜던트", "run", "실행 중")
+        elif pick_engine.robot_kept() and robot["text"] not in ("연결 안 됨", "상태 못 읽음"):  # 로봇이 꺼졌으면 남은 연결도 못 믿는다
+            pendant = light("펜던트", "ok", "연결됨", "앞 회의 연결을 그대로 씁니다.")
+        else:
+            pendant = light("펜던트", "off", "동작할 때 연결", "펜던트에서 브리지 스크립트를 실행해 두세요. 「동작」할 때 연결합니다.")
+        return {"ok": True, "lights": [camera, robot, pendant, gripper, ai]}
+
     def _failed_checks(self) -> str:
         """준비 점검에서 실패한 항목 번호들. 없으면 빈 문자열."""
         return ", ".join(r["id"] for r in readiness.run_all(self.root, self.real, self.nooffset) if r["status"] == "fail")
@@ -414,6 +455,11 @@ class App:
         out = pick_engine.execute(str(body.get("token") or ""), self.real, self.root)
         if self.log_demo and out["reason"] != pick_engine.MISMATCH:  # 확인 번호가 틀려 거절된 요청은 회가 아니다
             self._log_demo(out)
+        if out["reason"] != pick_engine.MISMATCH:
+            self.runs.append({
+                "time": datetime.now().strftime("%H:%M:%S"), "ok": bool(out["ok"]), "slot": (out.get("slot") or {}).get("name", ""),
+                "seconds": round(sum(self.stage_s.values()) + time.monotonic() - t0, 1), "reason": "" if out["ok"] else out["reason"],
+            })
         if out["ok"]:
             self.moved += 1
             if not self.real:
@@ -422,6 +468,14 @@ class App:
                     erase_target(self.target_path.parent, found["u"], found["v"])
                     self.reuse_scene = True
         return {**out, "moved": self.moved}
+
+    def get_runs(self, _body: dict) -> dict:
+        """앱을 켠 뒤의 결과. 완료는 프로그램이 끝까지 간 것이고, 물체가 실제로 놓였는지는 재지 않는다."""
+        names = [pick_engine.place_name(c["key"]) for c in readiness.place_spots(self.root)["classes"]]
+        done = [r for r in self.runs if r["ok"]]
+        counts = {n: sum(r["slot"] == n for r in done) for n in [*names, *(r["slot"] for r in done)]}
+        average = round(sum(r["seconds"] for r in done) / len(done), 1) if done else None
+        return {"ok": True, "runs": self.runs[-50:], "counts": counts, "done": len(done), "stopped": len(self.runs) - len(done), "average_s": average}
 
     def _log_demo(self, out: dict) -> None:
         """「동작」 한 번을 demo_log.csv 한 줄로 남긴다. 열은 2_summarize_log.py, 5_failure_cases.py가 그대로 읽는 모양이다."""
@@ -689,7 +743,7 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs,
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,

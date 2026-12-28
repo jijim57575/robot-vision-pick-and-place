@@ -24,9 +24,54 @@
     <p id="busy" class="bar-busy" hidden>
       <svg class="ic"><use href="#i-run"/></svg><span id="busy-text">실행 중</span>
     </p>
+    <button type="button" id="app-stop" class="btn btn-stop">정지</button>
+    <div class="bar-row">
+      <nav class="tabs" role="tablist" aria-label="쓰는 사람">
+        <button type="button" role="tab" id="tab-operator" data-view="operator" aria-controls="view-operator">작업자</button>
+        <button type="button" role="tab" id="tab-manager" data-view="manager" aria-controls="view-manager">관리자</button>
+        <button type="button" role="tab" id="tab-engineer" data-view="engineer" aria-controls="view-engineer">엔지니어</button>
+      </nav>
+      <ul id="lights" class="lights" aria-label="장비 상태"></ul>
+    </div>
   </header>
 
-  <div class="layout">
+  <!-- 작업자: 시작과 정지, 지금 상태, 멈추면 할 일 -->
+  <main id="view-operator" class="view op" role="tabpanel" aria-labelledby="tab-operator">
+    <section class="op-main">
+      <div id="op-state" class="op-state" role="status">
+        <p class="op-head"><svg class="ic op-icon" aria-hidden="true"><use id="op-icon" href="#i-wait"/></svg><span id="op-title" class="op-title">준비를 확인하는 중입니다</span></p>
+        <ol id="op-todo" class="op-todo"></ol>
+        <details id="op-detail" hidden><summary>엔지니어에게 보여 줄 내용</summary><pre></pre></details>
+      </div>
+      <ol id="op-steps" class="op-steps" aria-label="진행"><li>찾기</li><li>옮기기</li><li>끝</li></ol>
+      <div id="op-counts" class="op-counts" aria-label="놓은 개수"></div>
+      <label class="estop op-estop"><input type="checkbox" id="op-estop"><span>비상정지 옆에 사람이 있고, 로봇 주변은 비어 있습니다</span></label>
+      <div class="op-buttons">
+        <button type="button" id="op-start" class="op-btn start" disabled>시작</button>
+        <button type="button" id="op-stop" class="op-btn stop" hidden>정지</button>
+      </div>
+      <p class="op-note">위험하면 바로 <strong>펜던트 비상정지</strong>를 누르세요. 앱의 「정지」는 지금 하던 이동이 끝난 뒤에 멈춥니다.</p>
+    </section>
+    <figure class="shot op-shot">
+      <img id="op-shot" alt="로봇이 본 사진. 이번에 집을 물체가 주황 상자로 표시됩니다." hidden>
+      <figcaption id="op-caption">「시작」을 누르면 로봇이 본 사진이 여기에 나옵니다.</figcaption>
+    </figure>
+  </main>
+
+  <!-- 관리자: 결과만 본다. 로봇을 움직이는 버튼이 없다 -->
+  <main id="view-manager" class="view" role="tabpanel" aria-labelledby="tab-manager" hidden>
+    <section class="panel">
+      <h2>오늘 결과</h2>
+      <p class="hint">앱을 켠 뒤의 기록입니다. 앱을 다시 켜면 0부터 셉니다.</p>
+      <div id="mg-cards" class="mg-cards"></div>
+      <h3>옮긴 기록</h3>
+      <div class="table-wrap"><table class="mg-table"><thead><tr><th scope="col">시각</th><th scope="col">놓은 자리</th><th scope="col">결과</th><th scope="col" class="num">걸린 시간</th><th scope="col">멈춘 이유</th></tr></thead><tbody id="mg-runs"></tbody></table></div>
+      <p class="hint">「완료」는 로봇이 끝까지 움직였다는 뜻입니다. 물체가 제자리에 놓였는지는 앱이 재지 않으니 눈으로 확인하세요.</p>
+    </section>
+  </main>
+
+  <!-- 엔지니어: 준비 점검, 한 단계씩 실행, 디지털 트윈, 놓을 곳, 장비 시험 -->
+  <div id="view-engineer" class="layout view" role="tabpanel" aria-labelledby="tab-engineer" hidden>
     <aside class="checks" aria-labelledby="checks-title">
       <div class="checks-head">
         <h2 id="checks-title">준비 점검</h2>
@@ -36,7 +81,7 @@
       <ol id="check-list" class="check-list"></ol>
     </aside>
 
-    <main class="work">
+    <div class="work">
       <section id="panel-run" aria-labelledby="run-title" class="panel">
         <h2 id="run-title">집어 옮기기</h2>
         <ol class="stages" id="stages" aria-label="실행 단계">
@@ -50,18 +95,11 @@
         <div class="run-controls">
           <label class="hint" style="white-space:nowrap">목표 <select id="target-class"></select></label>
           <label class="hint" style="white-space:nowrap">여럿이면 <select id="pick-how"><option value="score">점수 높은 것</option><option value="left">사진 왼쪽</option><option value="right">사진 오른쪽</option><option value="top">사진 위</option><option value="bottom">사진 아래</option></select></label>
-          <button type="button" id="prepare" class="btn btn-primary">촬영</button>
+          <button type="button" id="prepare" class="btn btn-primary" title="검출, 좌표, 경로 만들기까지 이어서 합니다. 로봇은 움직이지 않습니다.">촬영 (움직이지 않음)</button>
+          <button type="button" id="continuous" class="btn" title="촬영부터 동작까지 목표 물체가 없을 때까지 되풀이합니다. 처음 한 번만 확인합니다.">연속 옮기기 (로봇이 움직임)</button>
           <label class="hint" style="white-space:nowrap"><input type="checkbox" id="cam-keep"> 카메라 연결 유지 <span id="cam-state">확인 중</span></label>
-          <button type="button" id="continuous" class="btn btn-quiet" title="촬영→동작을 목표 물체가 없을 때까지 되풀이(매 회 확인 창)">연속 옮기기</button>
-          <p class="hint">검출, 좌표, 경로 만들기까지 이어서 합니다. 로봇은 움직이지 않습니다.</p>
           <p class="moved">옮긴 물체 <strong id="moved">0</strong>개</p>
         </div>
-        <div id="timing-box" style="margin:12px 0;overflow-x:auto">
-          <div style="display:flex;align-items:center;gap:12px"><strong>회별 시간 기록 (s)</strong>
-            <button type="button" id="timing-reset" class="btn btn-quiet">시간 기록 초기화</button></div>
-          <table id="timing-table" style="border-collapse:collapse;font-size:13px;margin-top:6px"></table>
-        </div>
-
         <div id="notice" class="notice" role="status" hidden></div>
 
         <div class="run-grid">
@@ -84,13 +122,18 @@
           </div>
         </div>
 
+        <details id="timing-box" class="timing">
+          <summary>회별 시간 기록 (초)</summary>
+          <div class="table-wrap"><table id="timing-table"></table></div>
+          <button type="button" id="timing-reset" class="btn btn-quiet">시간 기록 초기화</button>
+        </details>
+
         <div class="go" id="go-box">
           <label class="estop">
             <input type="checkbox" id="estop">
             <span>비상정지 버튼 옆에 사람이 있고, 로봇 주변에 아무도 없습니다.</span>
           </label>
           <button type="button" id="go" class="btn btn-go" disabled>동작</button>
-          <button type="button" id="app-stop" class="btn" style="background:#b42318;color:#fff;border-color:#b42318">정지</button>
           <button type="button" id="go-home" class="btn btn-quiet" hidden>촬영 대기 자세로 보내기</button>
           <p id="go-why" class="hint">경로 검사를 통과하고 위 확인란을 체크하면 「동작」이 켜집니다.</p>
         </div>
@@ -148,7 +191,7 @@
         </ul>
         <div id="test-notice" class="notice" role="status" hidden></div>
       </section>
-    </main>
+    </div>
   </div>
 
   <dialog id="confirm" aria-labelledby="confirm-title">
@@ -165,7 +208,7 @@
 
   <div id="moving" class="moving" role="alert" hidden>
     <svg class="ic"><use href="#i-warn"/></svg>
-    <p><strong>로봇이 움직이는 중입니다.</strong> 이 화면으로는 멈출 수 없습니다. 멈추려면 <strong>펜던트 비상정지</strong>를 누르세요.</p>
+    <p><strong>로봇이 움직이는 중입니다.</strong> 바로 세우려면 <strong>펜던트 비상정지</strong>를 누르세요. 앱의 「정지」는 지금 하던 이동이 끝난 뒤에 멈춥니다.</p>
   </div>
 
   <script src="app.js"></script>

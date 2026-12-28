@@ -256,7 +256,7 @@ for line in sys.stdin:
     code, reason = 0, ""
     try:
         if cmd == "status":
-            reason = json.dumps({"found": cam["info"] is not None, "connected": cam["connected"], "keep": cam["keep"], "error": cam["error"]}, ensure_ascii=False)
+            reason = json.dumps({"found": cam["info"] is not None, "connected": cam["connected"], "keep": cam["keep"], "error": cam["error"], "ip": str(getattr(cam["info"], "ip_address", "") or "")}, ensure_ascii=False)
         elif cmd == "keep":
             cam["keep"] = args[:1] == ["on"]
             why = connect() if cam["keep"] else ""

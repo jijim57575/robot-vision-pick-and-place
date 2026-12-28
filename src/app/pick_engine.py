@@ -276,6 +276,11 @@ USE_SLOTS = False  # 「놓을 곳 비우기」 없이 쓰기 위해 놓은 자�
 _ROBOT: dict = {}  # 다음 회에 다시 쓸 실제 로봇 연결
 
 
+def robot_kept() -> bool:
+    """앞 회의 브리지 연결을 갖고 있는가(상태등용). 연결을 새로 열거나 명령을 보내지 않는다."""
+    return "r" in _ROBOT
+
+
 def release_robot() -> None:
     """남겨 둔 로봇 연결을 닫는다. 브리지는 한 번에 한 곳만 받으므로 다른 기능이 새로 접속하기 전에 부른다."""
     robot = _ROBOT.pop("r", None)

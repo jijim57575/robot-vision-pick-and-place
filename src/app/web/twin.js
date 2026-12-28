@@ -49,6 +49,7 @@ function render() {
 }
 
 function resize() {
+  if (!view.clientWidth) return;  // 다른 탭을 보는 동안에는 숨어 있다. 다시 보이면 ResizeObserver가 부른다
   const w = view.clientWidth, h = Math.round(Math.min(620, Math.max(380, w * 0.62)));
   renderer.setSize(w, h);
   eye.aspect = w / h;
