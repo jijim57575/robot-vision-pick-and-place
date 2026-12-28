@@ -267,6 +267,8 @@ def m7(root: Path, real: bool) -> dict:
     size = math.hypot(data["dx_mm"], data["dy_mm"])
     if size > limit:
         return _result("M7", day, title, "fail", f"보정 크기 {size:.1f} mm가 한도 {limit:g} mm보다 큽니다. 단위나 부호를 확인하세요.", fix)
+    if real and data.get("center") != "top":
+        return _result("M7", day, title, "warn", "물체 중심을 윗면 기준으로 재도록 바뀌었습니다. 예전 방식으로 잰 보정이라 2 mm쯤 어긋날 수 있습니다.", "「설정」의 「위치 보정」을 한 번 다시 한다")
     return _ok("M7", day, title, f"보정 크기 {size:.1f} mm")
 
 

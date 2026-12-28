@@ -51,6 +51,51 @@ GRAY, ORANGE = (90, 90, 90), (0, 120, 255)  # BGR
 TOP_NEAR_PCT = 5  # 위Z: 마스크 안 depth의 이 백분위. 최솟값 대신 5%를 써서 튀는 픽셀 하나에 끌려가지 않는다
 
 
+TOP_BAND_MM = 5.0  # 위Z에서 이 안에 있는 픽셀을 윗면으로 본다
+CIRCLE_TOL_PX, CIRCLE_MIN = 2.0, 0.45  # 윗면 테두리의 이 비율 이상이 한 원에서 이만큼 안에 있으면 둥근 물체로 본다
+
+
+def fit_circle(edge: np.ndarray, size_px: float) -> tuple[float, float] | None:
+    """테두리 점에 가장 많이 맞는 원의 중심. 테이프 끝이 튀어나왔거나 depth가 조금 비어도 끌려가지 않는다. 둥글지 않으면 None."""
+    rng = np.random.default_rng(0)  # 같은 사진이면 늘 같은 답이 나온다
+    trio = edge[rng.integers(0, len(edge), (400, 3))]
+    a, b, c = trio[:, 0], trio[:, 1], trio[:, 2]
+    d = 2 * ((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
+    good = np.abs(d) > size_px  # 세 점이 거의 한 줄이면 원을 정할 수 없다
+    a, b, c, d = a[good], b[good], c[good], d[good]
+    if not len(d):
+        return None
+    p, q = ((b - a) ** 2).sum(1), ((c - a) ** 2).sum(1)
+    x = a[:, 0] + ((c[:, 1] - a[:, 1]) * p - (b[:, 1] - a[:, 1]) * q) / d
+    y = a[:, 1] + ((b[:, 0] - a[:, 0]) * q - (c[:, 0] - a[:, 0]) * p) / d
+    r = np.hypot(a[:, 0] - x, a[:, 1] - y)
+    fit = np.abs(np.hypot(edge[:, 0, None] - x, edge[:, 1, None] - y) - r) < CIRCLE_TOL_PX
+    count = np.where((r > 0.3 * size_px) & (r < 0.7 * size_px), fit.sum(0), 0)
+    if count.max() < CIRCLE_MIN * len(edge):
+        return None
+    on = edge[fit[:, count.argmax()]]
+    s = np.linalg.lstsq(np.column_stack([2 * on, np.ones(len(on))]), (on ** 2).sum(1), rcond=None)[0]
+    return float(s[0]), float(s[1])
+
+
+def top_center(region: np.ndarray, depth: np.ndarray, z_top: float, size_px: float) -> tuple[float, float] | None:
+    """윗면의 중심(px). 카메라가 비스듬히 보면 마스크에 옆면이 섞여 마스크 중심은 카메라 쪽으로 밀리므로, 높이가 윗면인 곳만 본다. 못 구하면 None."""
+    near = cv2.dilate(region, np.ones((15, 15), np.uint8)) > 0  # 마스크가 조금 작게 나와도 윗면 끝까지 본다
+    with np.errstate(invalid="ignore"):
+        top = (near & (depth > 0) & (np.abs(depth - z_top) < TOP_BAND_MM)).astype(np.uint8)
+    top = cv2.morphologyEx(top, cv2.MORPH_CLOSE, np.ones((13, 13), np.uint8))
+    outlines, _ = cv2.findContours(top, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not outlines:
+        return None
+    edge = max(outlines, key=cv2.contourArea)
+    if cv2.contourArea(edge) < 0.3 * region.sum():
+        return None
+    circle = fit_circle(edge.reshape(-1, 2).astype(float), size_px)
+    if circle is not None:
+        return circle
+    return cv2.minAreaRect(edge)[0] if cv2.contourArea(edge) > 0.7 * region.sum() else None
+
+
 def measure(mask: np.ndarray, depth: np.ndarray) -> dict | None:
     """모델 마스크 하나에서 (u, v, Z, 각도, 면적)을 구한다. 마스크 안에 depth 값이 하나도 없으면 None."""
     contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -66,11 +111,13 @@ def measure(mask: np.ndarray, depth: np.ndarray) -> dict | None:
     inside = (region > 0) & valid
     if not inside.any():
         return None
+    z_top = float(np.percentile(depth[inside], TOP_NEAR_PCT))
+    u, v = top_center(region, depth, z_top, (w + h) / 2) or (u, v)
     return {
         "u": u,
         "v": v,
         "z": float(np.median(depth[inside])),  # 중심 한 점 대신 마스크 안 중앙값
-        "z_top": float(np.percentile(depth[inside], TOP_NEAR_PCT)),  # 카메라에서 가장 가까운 쪽 = 가장 높은 곳 근처
+        "z_top": z_top,  # 카메라에서 가장 가까운 쪽 = 가장 높은 곳 근처
         "angle": long_side_angle(w, h, angle),
         "area": cv2.contourArea(contour),
         "nan_pct": 100 * (1 - float(inside.sum()) / float(region.sum())),  # 조각 안에서 depth가 빈 픽셀 비율(%). 옆면·번들거리는 면이 크면 커진다
@@ -78,6 +125,35 @@ def measure(mask: np.ndarray, depth: np.ndarray) -> dict | None:
         "rect": rect,
         "region": region,
     }
+
+
+NEW_LABEL, NEW_NAME = 9, "물건"  # 모델이 배우지 않은 물건. 빈 작업대보다 솟은 곳으로 찾는다
+LEFT_PX = 90  # 떠난 자리에서 이 안에 잡힌 것은 흔적으로 본다
+NEW_RAISED_MM = 8.0  # 이보다 낮으면 타공판 구멍이나 잡음으로 본다
+NEW_SIZE_PX = (75, 700)  # 짧은 변의 최소, 긴 변의 최대(px). 1 mm는 약 5 px
+
+
+def raised_objects(depth: np.ndarray, floor: np.ndarray, known: list[dict]) -> list[dict]:
+    """모델이 찾지 못한 물건. 학습 없이, 빈 작업대 depth보다 NEW_RAISED_MM 넘게 솟은 덩어리를 물건 하나로 본다."""
+    with np.errstate(invalid="ignore"):
+        up = ((depth > 0) & (floor - depth > NEW_RAISED_MM)).astype(np.uint8)
+    up = cv2.morphologyEx(up, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    for o in known:  # 이미 찾은 물체와 그 옆면
+        cv2.drawContours(up, [cv2.convexHull(o["contour"])], -1, 0, cv2.FILLED)
+        cv2.drawContours(up, [cv2.convexHull(o["contour"])], -1, 0, 50)
+    up = cv2.morphologyEx(up, cv2.MORPH_OPEN, np.ones((25, 25), np.uint8))
+    found = []
+    for blob in cv2.findContours(up, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        short, long = sorted(cv2.minAreaRect(blob)[1])
+        if short < NEW_SIZE_PX[0] or long > NEW_SIZE_PX[1]:
+            continue
+        mask = np.zeros(depth.shape, np.uint8)
+        cv2.drawContours(mask, [blob], -1, 1, cv2.FILLED)
+        o = measure(mask, depth)
+        if o:
+            o["label"], o["score"] = NEW_LABEL, 1.0
+            found.append(o)
+    return found
 
 
 def choose(objects: list[dict]) -> dict | None:
@@ -228,6 +304,17 @@ def main() -> None:
             continue
         o["label"], o["score"] = int(label), float(score)
         objects.append(o)
+
+    floor = cv2.imread(str(CAP / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED) if JOB else None
+    if floor is not None and floor.shape == depth.shape:
+        objects += raised_objects(depth, floor, objects)
+        classes = {**classes, NEW_LABEL: NEW_NAME}
+    if JOB:  # 같은 사진으로 이어서 옮길 때: 물건이 떠난 자리에 남은 그림 흔적은 물건이 아니다
+        try:
+            left = json.loads((CAP / "left_uv.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            left = []
+        objects = [o for o in objects if all(np.hypot(o["u"] - u, o["v"] - v) > LEFT_PX for u, v in left)]
 
     print(f"찾은 물체: {len(objects)}개  (SCORE_MIN={SCORE_MIN}, 클래스 {classes})")
     print(" #  클래스  점수       u       v   Z(mm)  위Z(mm)  각도(°)  면적(px)  빈칸(%)")

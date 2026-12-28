@@ -1,5 +1,5 @@
 "use strict";
-// 작업자·작업 설정·관리자 화면. app.js가 단계마다 이 파일의 함수를 부른다. 서버에는 /api/만 부른다.
+// 작업자·작업 설정·「작업 기록」 화면. app.js가 단계마다 이 파일의 함수를 부른다. 서버에는 /api/만 부른다.
 
 const VIEWS = ["order", "operator", "manager", "engineer"];
 const STEP_NAMES = ["촬영", "찾기", "집기", "옮기기", "놓기", "복귀"];
@@ -32,7 +32,7 @@ function showSub(name) {
 
 const itemOf = (id) => work.job && work.job.items.find((i) => i.id === id);
 const spotOf = (id) => work.job && work.job.spots.find((s) => s.id === id);
-const spotName = (id) => (spotOf(id) || {}).name || "";
+const spotName = (id) => (id === "aside" ? "빈 곳" : (spotOf(id) || {}).name || "");
 
 function svgAdd(parent, tag, attrs, text) {
   const node = document.createElementNS(SVG_NS, tag);
@@ -125,11 +125,11 @@ function paint() {
 
 // ---------- 작업자: 상태, 목록, 단계, 시간 ----------
 
-const STATE_TEXT = { todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
-const STATE_HELP = { close: "로봇에서 먼 쪽으로 옮기세요", unknown: "엔지니어 설정에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
+const STATE_TEXT = { todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", aside: "비켜 놓기", size: "크기 안 맞음", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
+const STATE_HELP = { close: "로봇에서 먼 쪽으로 옮기세요", aside: "→ 빈 곳에 잠깐", size: "지금 그리퍼로 잡을 수 없어요", unknown: "「물건 등록」에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
 
 function drawList() {
-  const rank = (o) => (work.moving === o.n ? 0 : { todo: 1, full: 2, unknown: 2, edge: 2, close: 2, placed: 3, off: 4 }[o.state]);
+  const rank = (o) => (work.moving === o.n ? 0 : { todo: 1, aside: 1, extra: 4, size: 2, full: 2, unknown: 2, edge: 2, close: 2, placed: 3, off: 4 }[o.state]);
   const rows = [...(work.view.objects || [])].sort((a, b) => rank(a) - rank(b));
   $("#op-items").replaceChildren(...(rows.length ? rows.map((o) => {
     const item = itemOf(o.item), now = work.moving === o.n, dot = el("span", { className: "dot" });
@@ -219,7 +219,7 @@ function opResult(...args) {
 function opIdle() {
   if (state.busy || state.cont || state.opResult) return;
   const bad = state.lights.filter((l) => l.kind === "fail");
-  if (state.readyFailed) opShow("fail", "아직 시작할 수 없습니다", ["엔지니어를 불러 주세요"], `준비 점검 실패 ${state.readyFailed}개. 엔지니어 화면의 「준비 점검」에 고치는 법이 있습니다.`);
+  if (state.readyFailed) opShow("fail", "아직 시작할 수 없습니다", ["담당자를 불러 주세요"], `준비 점검 실패 ${state.readyFailed}개. 「설정」의 「준비 점검」에 고치는 법이 있습니다.`);
   else if (bad.length) opShow("fail", bad.map((l) => `${l.name} ${l.text}`).join(", "), [bad[0].tip]);
   else if (ordersNow() || ordersWait().length) {
     const o = ordersNow() || ordersWait()[0];
@@ -228,7 +228,7 @@ function opIdle() {
   startLabel();
 }
 
-const HELD = "그리퍼가 물체를 잡고 있으면 엔지니어를 부르세요";
+const HELD = "그리퍼가 물체를 잡고 있으면 담당자를 부르세요";
 
 function opStopped(detail = "") {
   opResult("warn", "정지했습니다", ["로봇이 선 것을 확인하세요", HELD], detail);
@@ -252,13 +252,13 @@ function opPrepared(data) {
     setStep(work.done ? 6 : -1);
     return closeOrder();
   }
-  if (data.ok) return state.cont ? undefined : opResult("ok", "물체를 찾았습니다", ["엔지니어 화면에서 한 단계씩 실행하는 중입니다"]);
-  const left = (work.view.objects || []).filter((o) => ["unknown", "full", "edge", "close"].includes(o.state));
+  if (data.ok) return state.cont ? undefined : opResult("ok", "물체를 찾았습니다", ["「설정」 화면에서 한 단계씩 실행하는 중입니다"]);
+  const left = (work.view.objects || []).filter((o) => ["unknown", "size", "full", "edge", "close"].includes(o.state));
   if (data.done) {
     setStep(work.done ? 6 : -1);
     if (left.length) {
       const kind = left.find((o) => o.state === "unknown") || left[0];
-      const say = { unknown: ["처음 보는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
+      const say = { unknown: ["처음 보는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
       startLabel("계속하기");
       return opResult("warn", say[0], [say[1]]);
     }
@@ -266,22 +266,22 @@ function opPrepared(data) {
   }
   setStep(-1);
   const detail = [data.stage, data.reason].filter(Boolean).join(": ");
-  if (data.need_home) return opResult("warn", "로봇이 시작 자리에 없습니다", [HELD, "엔지니어 화면에서 「촬영 대기 자세로 보내기」를 누르세요"], detail);
+  if (data.need_home) return opResult("warn", "로봇이 시작 자리에 없습니다", [HELD, "「설정」 화면에서 「촬영 대기 자세로 보내기」를 누르세요"], detail);
   if (data.stage === "촬영") return opResult("fail", "사진을 찍지 못했습니다", ["카메라 전원과 랜선을 확인하세요"], detail);
   if (data.stage === "경로") return opResult("warn", "이 물체는 집을 수 없습니다", ["물체 가운데끼리 9 cm 넘게 벌리세요", "가운데로 옮기고 다시 시작하세요"], detail);
-  return opResult("fail", "멈췄습니다", ["엔지니어를 불러 주세요"], detail);
+  return opResult("fail", "멈췄습니다", ["담당자를 불러 주세요"], detail);
 }
 
 function opExecuted(data) {
   const o = (work.view.objects || []).find((x) => x.n === work.moving);
   work.moving = null;
   if (data.ok) {
-    if (!ordersNow()) work.done += 1;
+    if (!ordersNow() && !(o && o.state === "aside")) work.done += 1;
     if (o) [o.state, o.gone] = ["placed", true];  // 다음 사진이 올 때까지 옮긴 자리에 표시한다
     work.photo += 1;
     opResult("ok", `${o ? o.name : "물체"} 옮김`, [state.cont ? "다음 물체를 찾습니다" : "제자리에 놓였는지 보세요"]);
   } else if (state.stopAsked) opStopped(data.reason || "");
-  else opResult("fail", "로봇이 멈췄습니다", ["가까이 가지 말고 엔지니어를 불러 주세요"], data.reason || "");
+  else opResult("fail", "로봇이 멈췄습니다", ["가까이 가지 말고 담당자를 불러 주세요"], data.reason || "");
   paint();
 }
 
@@ -433,15 +433,18 @@ function drawNew() {
 
 /** 새 물건을 등록하고, 비어 있는 자리를 앞에서부터 하나씩 준다. */
 async function addNew(list) {
-  const made = list.map((o, k) => ({ id: `i${Date.now()}${k}`, name: document.querySelector(`[data-new="${o.n}"]`).value, class: o.class, color: o.shown, samples: [o.sample], spots: [], on: true }));
+  if (state.busy || state.cont) return setSay("로봇이 일하는 중에는 바꿀 수 없습니다", "fail");
+  const made = list.map((o) => ({ n: o.n, name: document.querySelector(`[data-new="${o.n}"]`).value, spot: "auto" }));
   $("#set-new").dataset.shown = "";
-  const ok = await saveJob((j) => {
-    const taken = j.items.flatMap((i) => i.spots), free = j.spots.map((s) => s.id).filter((s) => !taken.includes(s));
-    made.forEach((m) => { if (free.length) m.spots.push(free.shift()); });
-    j.items.push(...made);
-  }, `${made.map((m) => m.name).join(", ")} 추가 완료`);
-  if (ok) work.chosen = made[0].id;
-  paint();
+  const reply = await api("/api/job/add", { new: made });
+  if (!reply.ok) return setSay(reply.reason, "fail");
+  state.plan = null;
+  work.chosen = reply.job.items.at(-1).id;
+  await loadJob(reply);
+  setSay(`${made.map((m) => m.name).join(", ")} 추가 완료`, "ok");
+  loadOrders();
+  refreshButtons();
+  return undefined;
 }
 
 /** 물건을 자리에 넣거나 뺀다. 다른 물건이 쓰던 자리면 옮겨 온다. */

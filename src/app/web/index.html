@@ -21,10 +21,10 @@
     <h1>주문 담기 로봇</h1>
     <span id="mode" class="mode">모드 확인 중</span>
     <nav class="tabs" role="tablist" aria-label="화면">
-      <button type="button" role="tab" id="tab-order" data-view="order" aria-controls="view-order">주문</button>
-      <button type="button" role="tab" id="tab-operator" data-view="operator" aria-controls="view-operator">작업자</button>
-      <button type="button" role="tab" id="tab-manager" data-view="manager" aria-controls="view-manager">관리자</button>
-      <button type="button" role="tab" id="tab-engineer" data-view="engineer" aria-controls="view-engineer">엔지니어</button>
+      <button type="button" role="tab" id="tab-order" data-view="order" aria-controls="view-order">주문하기</button>
+      <button type="button" role="tab" id="tab-operator" data-view="operator" aria-controls="view-operator">로봇 작업</button>
+      <button type="button" role="tab" id="tab-manager" data-view="manager" aria-controls="view-manager">작업 기록</button>
+      <button type="button" role="tab" id="tab-engineer" data-view="engineer" aria-controls="view-engineer">설정</button>
     </nav>
     <ul id="lights" class="lights" aria-label="장비 상태"></ul>
     <button type="button" id="full" class="btn btn-ghost" title="화면 전체로 보기">전체 화면</button>
@@ -74,7 +74,7 @@
       <div id="twin-home-operator" class="twin-home"></div>
     </figure>
     <section class="pane op-list">
-      <h2 id="op-list-title">작업 목록</h2>
+      <header><h2 id="op-list-title">작업 목록</h2><button type="button" id="reg-open" class="btn">물건 등록</button></header>
       <ol id="op-items"></ol>
       <div id="op-counts" class="op-counts"></div>
     </section>
@@ -84,6 +84,15 @@
       <button type="button" id="op-stop" class="op-btn stop" hidden>정지</button>
     </div>
   </main>
+
+  <!-- 작업자: 물건 등록. 놓고 찍고 이름과 칸을 고르면 「주문하기」 화면에 바로 나온다 -->
+  <dialog id="reg" class="reg" aria-labelledby="reg-title">
+    <header><h2 id="reg-title">물건 등록</h2><button type="button" id="reg-close" class="btn btn-quiet">닫기</button></header>
+    <ol id="reg-steps" class="reg-steps"><li>놓고 찍기</li><li>이름과 칸</li><li>완료</li></ol>
+    <p id="reg-say" class="reg-say" role="status"></p>
+    <div id="reg-list" class="reg-list"></div>
+    <footer><button type="button" id="reg-shoot" class="btn">사진 찍기</button><button type="button" id="reg-save" class="btn btn-primary" hidden>등록</button></footer>
+  </dialog>
 
   <!-- 관리자: 결과만 본다. 로봇을 움직이는 버튼이 없다 -->
   <main id="view-manager" class="view mg" role="tabpanel" aria-labelledby="tab-manager" hidden>
@@ -112,7 +121,7 @@
       <p id="summary" class="hint" aria-live="polite"></p>
       <form id="speed" class="speed" aria-label="로봇 이동 속도">
         <span>속도</span><button type="button" data-add="-10">−10</button><button type="button" data-add="-1">−1</button><input id="speed-in" type="number" min="10" max="100" step="1" inputmode="numeric" aria-label="속도 mm/s"><button type="button" data-add="1">+1</button><button type="button" data-add="10">+10</button><span>mm/s</span>
-      </form>
+      <label class="one-photo" title="켜면 사진 한 장으로 보이는 물건을 연달아 옮기고, 마지막에 돌아와 한 번 찍어 확인합니다"><input id="one-photo" type="checkbox"> 한 번 찍고 연달아</label></form>
     </nav>
   <!-- 작업 설정: 물체 추가, 물체마다 놓을 자리 -->
   <section id="sub-set" class="sub setup">
@@ -132,7 +141,7 @@
         <button type="button" id="set-move" class="btn">옮기기</button>
         <button type="button" id="set-unspot" class="btn">지우기</button>
         <button type="button" id="set-reset" class="btn btn-quiet">처음 설정으로</button>
-        <button type="button" id="set-done" class="op-btn start">설정 끝, 작업자 화면으로</button>
+        <button type="button" id="set-done" class="op-btn start">설정 끝, 로봇 작업으로</button>
       </div>
     </section>
   </section>
@@ -282,6 +291,7 @@
   <script src="work.js"></script>
   <script src="order.js"></script>
   <script src="app.js"></script>
+  <script src="register.js"></script>
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
   <script type="module" src="twin.js"></script>
 </body>

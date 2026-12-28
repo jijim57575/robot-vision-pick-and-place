@@ -183,6 +183,7 @@ import cv2  # noqa: E402
 _cache: dict = {}
 _writes: "queue.Queue" = queue.Queue()
 _real_imwrite, _real_imread = cv2.imwrite, cv2.imread
+_saved: dict = {}  # 우리가 쓴 파일의 수정 시각. 앱이 그 뒤에 파일을 고쳤으면(옮긴 물건을 사진에 반영) 메모리 대신 파일을 읽는다
 
 
 def _key(path) -> str:
@@ -194,18 +195,22 @@ def _writer() -> None:
         path, img, params = _writes.get()
         try:
             _real_imwrite(path, img, params) if params is not None else _real_imwrite(path, img)
+            _saved[_key(path)] = Path(path).stat().st_mtime_ns
         finally:
             _writes.task_done()
 
 
 def _imwrite(path, img, params=None):
+    _saved.pop(_key(path), None)
     _cache[_key(path)] = img.copy()
     _writes.put((str(Path(path).resolve()), _cache[_key(path)], params))  # 지금 폴더 기준 절대 경로로(뒤에서 쓸 때는 폴더가 바뀌어 있을 수 있음)
     return True
 
 
 def _imread(path, flags=cv2.IMREAD_COLOR):
-    img = _cache.get(_key(path))
+    img, wrote = _cache.get(_key(path)), _saved.get(_key(path))
+    if wrote is not None and Path(path).exists() and Path(path).stat().st_mtime_ns != wrote:
+        img = None
     if img is None:
         return _real_imread(str(path), flags)
     img = img.copy()  # 받은 쪽이 고쳐도 메모리에 둔 원본(아직 파일로 쓰는 중일 수 있음)은 그대로 둔다

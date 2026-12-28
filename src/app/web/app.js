@@ -175,7 +175,7 @@ async function loadLights() {
 
 // ---------- 연속 모드  ----------
 // 촬영 → 동작 → 다시 촬영 … 을 목표 물체가 없을 때까지 되풀이한다. 확인 창은 시작할 때 한 번만 뜬다.
-/** ask: 확인 창에 보일 말. 작업자 화면은 확인란 대신 이 창에서 안전을 확인한다. */
+/** ask: 확인 창에 보일 말. 「로봇 작업」 화면은 확인란 대신 이 창에서 안전을 확인한다. */
 async function continuous(ask) {
   if (state.cont || state.busy) return;  // 실행 중에 또 시작하지 않는다
   if (typeof ask !== "string" && !$("#estop").checked) { notice($("#notice"), "warn", "먼저 확인란을 체크하세요", "「비상정지 버튼 옆에 사람이 있고…」 칸에 체크하면 시작할 수 있습니다."); return; }
@@ -184,18 +184,19 @@ async function continuous(ask) {
   if (!ok) return;
   state.cont = true;
   runBegin();
-  state.stopAsked = false;
+  state.stopAsked = state.stay = false;
   refreshButtons();
   await api("/api/slots/reset", {});
   try {
     for (let i = 0; i < 10; i++) {
       if (state.stopAsked) { opStopped(); break; }  // 「정지」를 누르면 다음 촬영으로도 가지 않는다
       state.plan = null;
-      await prepare();
+      await prepare(state.stay);
+      if (state.stay && !(state.plan && state.plan.ok) && !state.stopAsked) await prepare();  // 앞 사진으로 더 옮길 것이 없으면 돌아가 다시 찍는다
       if (!state.plan || !state.plan.ok) break;  // 목표 물체 없음이나 경로 실패면 멈춘다(이유는 알림 상자)
       const last = (work.runs || []).slice(-2);
       if (work.done >= 2 && last.length === 2 && last.every((r) => r.seen === false)) {  // 계속 되풀이하지 않는다
-        opResult("fail", "두 번 이어서 놓쳤어요", ["집는 자리와 그리퍼를 확인하도록 엔지니어를 불러 주세요"], last[1].reason);
+        opResult("fail", "두 번 이어서 놓쳤어요", ["집는 자리와 그리퍼를 확인하도록 담당자를 불러 주세요"], last[1].reason);
         break;
       }
       $("#estop").checked = true;
@@ -363,15 +364,15 @@ function twinChanged() {
   window.dispatchEvent(new Event("twin-changed"));
 }
 
-async function prepare() {
+async function prepare(same = false) {
   if (!state.cont) state.stopAsked = false;
   state.plan = null;
   showPath([]);
   showTarget({});
   resetStages();
-  opShow("run", "물체를 찾는 중", ["사진을 찍고 있습니다."]);
+  opShow("run", "물체를 찾는 중", [same ? "앞 사진으로 다음 물건을 봅니다" : "사진을 찍고 있습니다."]);
   setStage("촬영", "run", state.real ? "찍는 중" : "도는 중");
-  const data = await busy(state.real ? (state.cont ? "연속 모드: 바로 찍습니다. 이어서 검출 → 좌표 → 경로" : "사진을 찍습니다. 이어서 검출 → 좌표 → 경로") : "촬영 → 검출 → 좌표 → 경로를 차례로 하는 중", () => api("/api/prepare", { auto: Boolean(state.cont) }));
+  const data = await busy(state.real ? (state.cont ? "연속 모드: 바로 찍습니다. 이어서 검출 → 좌표 → 경로" : "사진을 찍습니다. 이어서 검출 → 좌표 → 경로") : "촬영 → 검출 → 좌표 → 경로를 차례로 하는 중", () => api("/api/prepare", { auto: Boolean(state.cont), same }));
   await loadJob();
   await loadRuns();
   prepared(data);
@@ -397,11 +398,15 @@ async function go(skipConfirm = false) {
   if (!yes) return;
   state.plan = null;
   $("#estop").checked = false;
+  const more = (work.view.objects || []).filter((o) => ["todo", "aside", "full"].includes(o.state)).length > 1;
+  const stay = skipConfirm === true && $("#one-photo").checked && more;  // 같은 사진에 옮길 물건이 더 있으면 홈으로 돌아가지 않는다
+  state.stay = false;
   opMoving(p);
   setStage("동작", "run", "움직이는 중");
   $("#moving").hidden = !state.real || currentView() === "operator";
-  const data = await busy("로봇이 움직이는 중 — 멈추려면 펜던트 비상정지", () => withTwin(api("/api/execute", { token: p.token, confirm: true, estop_ok: true, cont: skipConfirm === true })));
+  const data = await busy("로봇이 움직이는 중 — 멈추려면 펜던트 비상정지", () => withTwin(api("/api/execute", { token: p.token, confirm: true, estop_ok: true, cont: skipConfirm === true, stay })));
   $("#moving").hidden = true;
+  state.stay = stay && Boolean(data.ok);
   executed(data);
 }
 
@@ -486,8 +491,10 @@ async function runTest(name) {
 
 function wire() {
   $("#recheck").addEventListener("click", loadReadiness);
-  $("#prepare").addEventListener("click", prepare);
+  $("#prepare").addEventListener("click", () => prepare());
   loadPick();
+  try { $("#one-photo").checked = localStorage.getItem("one-photo") === "1"; } catch { /* 저장소를 못 쓰면 꺼진 채로 시작한다 */ }
+  $("#one-photo").addEventListener("change", (e) => { try { localStorage.setItem("one-photo", e.target.checked ? "1" : "0"); } catch { /* 이번에만 쓴다 */ } });
   $("#continuous").addEventListener("click", continuous);  // 연속 모드
   loadTiming();
   loadCamera();  // 카메라 연결 유지

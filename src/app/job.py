@@ -7,9 +7,11 @@
 실행: 단독 실행 없음. vision/pick_target.py job과 앱(app.py)이 쓴다
 """
 
+import base64
 import json
 import math
 import re
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -33,13 +35,16 @@ CALIB_STEP_MM = 62.0  # 위치 보정에서 이어지는 두 자리의 최소 �
 CALIB_GAP_MM = 60.0  # 위치 보정은 로봇 몸에서 이만큼 떨어진 곳에서만 한다
 RAISED_MM = 6.0  # 빈 작업대보다 이만큼 높으면 무언가 놓여 있다
 RELEASE_GAP_MM = 3.0  # 바닥에서 이만큼 띄워 놓는다(누르지 않게)
+NEW_CLASS = 9  # 모델이 배우지 않은 물건(vision/pick_target.py의 NEW_LABEL). 색에 크기와 높이까지 맞아야 같은 물건으로 본다
+SIZE_TOL_MM = 8.0
+GRIP_MM = (36.0, 100.0)  # 이 그리퍼로 잡을 수 있는 짧은 변의 최소, 긴 변의 최대. 턱은 지름 35~111 mm로 움직인다
 COLOR_MAX = 13.0  # 밝기를 맞춘 뒤에도 등록한 색과의 차이가 이보다 크면 모르는 물체
 LIGHT_L = 50.0  # 색을 비교할 때 맞추는 밝기
 LIGHT_FREE = 30.0  # 밝기가 이만큼 다른 것까지는 조명 차이로 본다. 같은 주황 테이프가 작업대 왼쪽에서 27, 오른쪽에서 52로 찍혔다
 # 위치 보정을 하기 전에만 쓴다. 로봇이 (x, y)에 놓은 테이프가 사진 계산에서는 이만큼 옆에 보인다. 실제 사진의 테이프 두 개로 쟀다: (+9.9, +1.8), (+11.0, +1.4)
 SEEN_MM = (10.5, 1.6)
 STATES = {
-    "extra": "이번 주문에 없음",
+    "aside": "잠깐 비켜 놓기", "extra": "이번 주문에 없음", "size": "그리퍼에 안 맞는 크기",
     "todo": "옮길 물체", "placed": "놓음", "unknown": "모르는 물체", "off": "안 옮김", "full": "빈자리 없음", "edge": "사진 끝에 걸림", "close": "로봇 몸에 가까움",
 }
 
@@ -196,7 +201,7 @@ def clean(data: dict, root: Path = ROOT) -> dict:
         if name in [x["name"] for x in items]:
             raise ValueError(f"「{name}」이 이미 있습니다. 다른 이름을 쓰세요.")
         samples = [[round(float(c), 1) for c in s] for s in (it.get("samples") or [])[-8:] if len(s) == 3 and all(_num(c) for c in s)]
-        if it.get("class") not in (1, 2, 3) or not samples:
+        if it.get("class") not in (1, 2, 3, NEW_CLASS) or not samples:
             raise ValueError(f"「{name}」의 모양이나 색이 없습니다. 사진에서 물체를 눌러 다시 추가하세요.")
         mine = [s for s in dict.fromkeys(it.get("spots") or []) if s in ids]
         for s in mine:
@@ -204,7 +209,14 @@ def clean(data: dict, root: Path = ROOT) -> dict:
                 raise ValueError(f"자리 하나를 「{taken[s]}」과 「{name}」이 같이 쓸 수 없습니다.")
             taken[s] = name
         color = it.get("color") if re.fullmatch(r"#[0-9a-fA-F]{6}", str(it.get("color"))) else "#5b6b75"
-        items.append({"id": str(it["id"])[:20], "name": name, "class": it["class"], "color": color, "samples": samples, "spots": mine, "on": bool(it.get("on", True))})
+        made = {"id": str(it["id"])[:20], "name": name, "class": it["class"], "color": color, "samples": samples, "spots": mine, "on": bool(it.get("on", True))}
+        if len(it.get("size") or []) == 3 and all(_num(v) for v in it["size"]):
+            made["size"] = [round(float(v), 1) for v in it["size"]]
+        elif it["class"] == NEW_CLASS:
+            raise ValueError(f"「{name}」의 크기가 없습니다. 사진을 다시 찍고 추가하세요.")
+        if re.fullmatch(r"data:image/jpeg;base64,[A-Za-z0-9+/=]{1,60000}", str(it.get("photo") or "")):
+            made["photo"] = it["photo"]
+        items.append(made)
     if not items:
         raise ValueError("물체가 하나는 있어야 합니다.")
     return {"spots": spots, "items": items}
@@ -243,11 +255,13 @@ def color_gap(one: list[float], two: list[float]) -> float:
     return math.dist(same_light(one), same_light(two)) + max(0.0, abs(one[0] - two[0]) - LIGHT_FREE)
 
 
-def match(job: dict, label: int, color: list[float]) -> dict | None:
+def match(job: dict, label: int, color: list[float], size: list[float] | None = None) -> dict | None:
     """모양이 같고 색이 가장 가까운 물체. 가까운 것도 COLOR_MAX보다 다르면 None(모르는 물체)."""
     best, best_d = None, COLOR_MAX
     for item in job["items"]:
         if item["class"] != label:
+            continue
+        if label == NEW_CLASS and not (size and all(abs(a - b) <= SIZE_TOL_MM for a, b in zip(size, item["size"]))):
             continue
         d = min(color_gap(color, s) for s in item["samples"])
         if d <= best_d:
@@ -266,10 +280,13 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
     for n, o in enumerate(objects):
         sample, shown = band_color(lab, o["region"], min(o["rect"][1]))
         p = eye.to_base(o["u"], o["v"], o["z_top"])
+        seen_floor = floor[(o["region"] > 0) & (floor > 0)]
+        high = float(np.median(seen_floor)) - o["z_top"] if seen_floor.size else 0.0
+        size = [round(side * o["z_top"] / eye.k["fx"], 1) for side in sorted(o["rect"][1])] + [round(high, 1)]
         outline = cv2.approxPolyDP(o["contour"], 3, True).reshape(-1, 2)
         rows.append({
             "n": n, "class": o["label"], "class_name": names.get(o["label"], str(o["label"])), "score": round(o["score"], 2), "u": round(o["u"], 1), "v": round(o["v"], 1),
-            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "shown": shown, "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])),
+            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "shown": shown, "size": size, "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])),
         })
     view, dest = assign(rows, depth, floor, how, root)
     return view, objects[view["chosen"]] if dest else None, dest
@@ -284,7 +301,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         items = {k: {**i, "on": True, "spots": [s for s, x in want.items() if x == k]} for k, i in items.items()}
     owner = {s: i for i in items.values() for s in i["spots"]}
     for o in rows:
-        item = match(job, o["class"], o["sample"]) or match(job, o["class"], o.get("wide", o["sample"]))  # 예전에 등록한 색은 더 안쪽까지 본 색이다
+        item = match(job, o["class"], o["sample"], o.get("size")) or match(job, o["class"], o.get("wide", o["sample"]), o.get("size"))  # 예전에 등록한 색은 더 안쪽까지 본 색이다
         o.update(item=item and item["id"], name=item["name"] if item else f"모르는 {o['class_name']}", state="", spot=None)
     px = eye.px_per_mm()
     spots = []
@@ -314,6 +331,8 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
             o["state"] = "extra"
         elif not item["on"]:
             o["state"] = "off"
+        elif o["class"] == NEW_CLASS and not (GRIP_MM[0] <= o["size"][0] and o["size"][1] <= GRIP_MM[1]):
+            o["state"] = "size"
         elif not o["inside"]:
             o["state"] = "edge"
         elif gap_at(root, *(a + b for a, b in zip((o["x_mm"], o["y_mm"]), shift(eye.offset, o["x_mm"], o["y_mm"])))) < CLOSE_MM:
@@ -326,10 +345,34 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
                     o["state"], o["spot"] = "todo", s["id"]
                     given.add(s["id"])
                     break
-    chosen = next((o for o in order if o["state"] == "todo"), None)
-    dest = next(({k: s[k] for k in ("id", "name", "x_mm", "y_mm", "z_mm")} for s in spots if chosen and s["id"] == chosen["spot"]), None)
+    sits = lambda o: any(math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM for s in job["spots"])  # noqa: E731
+    ready = sorted((o for o in order if o["state"] == "todo"), key=lambda o: not sits(o))  # 남의 자리를 막고 있는 물건부터 옮기면 뒤 물건이 들어갈 자리가 생긴다
+    chosen, away = (ready[0], None) if ready else step_aside(order, spots, items, floor, depth, eye, root)
+    dest = away or next(({k: s[k] for k in ("id", "name", "x_mm", "y_mm", "z_mm")} for s in spots if chosen and s["id"] == chosen["spot"]), None)
     view = {"size": [depth.shape[1], depth.shape[0]], "objects": rows, "spots": spots, "chosen": chosen and chosen["n"], "states": STATES}
     return view, dest
+
+
+def step_aside(order: list[dict], spots: list[dict], items: dict, floor: np.ndarray, depth: np.ndarray, eye: Eye, root: Path) -> tuple[dict | None, dict | None]:
+    """서로 자리를 막아 옮길 것이 없을 때, 막고 있는 물건 하나를 빈 곳에 잠깐 비켜 놓는다. (옮길 물건, 놓을 곳). 비켜 놓을 수 없으면 (None, None)."""
+    at = lambda s: eye.seen(s["x_mm"], s["y_mm"])  # noqa: E731
+    waiting = {s for o in order if o["state"] == "full" for s in items[o["item"]]["spots"]}
+    for s in (s for s in spots if s["id"] in waiting):
+        for o in order:
+            if o["state"] not in ("full", "extra") or not o["inside"] or math.dist((o["x_mm"], o["y_mm"]), at(s)) >= CLEAR_MM or s["id"] in items[o["item"]]["spots"]:
+                continue
+            for p in sorted(open_points(eye, floor, root), key=lambda p: math.dist(p["seen"], (o["x_mm"], o["y_mm"]))):
+                if any(math.dist(p["seen"], (x["x_mm"], x["y_mm"])) < CLEAR_MM + 10 for x in order) or any(math.dist(p["seen"], at(x)) < CLEAR_MM + 10 for x in spots):
+                    continue
+                disk = np.zeros(depth.shape, np.uint8)
+                cv2.circle(disk, (p["u"], p["v"]), round(TAPE_MM * eye.px_per_mm()), 1, -1)
+                with np.errstate(invalid="ignore"):
+                    if ((floor - depth)[disk > 0] > RAISED_MM).mean() > 0.05:
+                        continue
+                x, y = eye.unseen(*p["seen"])
+                o["state"], o["spot"] = "aside", "aside"
+                return o, {"id": "aside", "name": "빈 곳", "x_mm": round(x, 1), "y_mm": round(y, 1), "z_mm": p["z_mm"]}
+    return None, None
 
 
 def view_path(root: Path, real: bool) -> Path:
@@ -370,14 +413,7 @@ def shift(offset: dict, x: float, y: float) -> tuple[float, float]:
 
 def calib_points(floor: np.ndarray, root: Path = ROOT, count: int = 9) -> list[dict]:
     """테이프를 놓아 볼 자리(사진에서 보일 곳). 사진 끝에서 CALIB_EDGE_MM 안쪽이고 로봇 몸에서 CALIB_GAP_MM 넘게 떨어진 곳에서 고르게 고른다."""
-    eye, near = Eye(root), []
-    h, w = floor.shape[:2]
-    m = CALIB_EDGE_MM * eye.px_per_mm()
-    for v in np.arange(m, h - m + 1, 35):
-        for u in np.arange(m, w - m + 1, 35):
-            p = eye.on_table(floor, u, v)
-            if p is not None and gap_at(root, *eye.unseen(float(p[0]), float(p[1]))) >= CALIB_GAP_MM:
-                near.append({"seen": [round(float(p[0]), 1), round(float(p[1]), 1)], "z_mm": round(float(p[2]), 1), "u": round(float(u)), "v": round(float(v))})
+    near = open_points(Eye(root), floor, root)
     if not near:
         return []
     mid = np.mean([p["seen"] for p in near], axis=0)
@@ -385,6 +421,19 @@ def calib_points(floor: np.ndarray, root: Path = ROOT, count: int = 9) -> list[d
     while len(chosen) < min(count, len(near)):  # 이미 고른 자리에서 가장 먼 곳을 차례로 더한다
         chosen.append(max(near, key=lambda p: min(math.dist(p["seen"], c["seen"]) for c in chosen)))
     return chosen
+
+
+def open_points(eye: Eye, floor: np.ndarray, root: Path) -> list[dict]:
+    """사진 안쪽이고 로봇 몸과 부딪히지 않아 물건을 놓을 수 있는 점들."""
+    near = []
+    h, w = floor.shape[:2]
+    m = CALIB_EDGE_MM * eye.px_per_mm()
+    for v in np.arange(m, h - m + 1, 35):
+        for u in np.arange(m, w - m + 1, 35):
+            p = eye.on_table(floor, u, v)
+            if p is not None and gap_at(root, *eye.unseen(float(p[0]), float(p[1]))) >= CALIB_GAP_MM:
+                near.append({"seen": [round(float(p[0]), 1), round(float(p[1]), 1)], "z_mm": round(float(p[2]), 1), "u": round(float(u)), "v": round(float(v))})
+    return near
 
 
 def order_points(points: list[dict], start: tuple[float, float], apart: float = CALIB_STEP_MM) -> list[dict]:
@@ -432,8 +481,36 @@ def fit_offset(pairs: list[dict]) -> dict:
     return {
         "dx_mm": round(k[0, 0], 2), "dy_mm": round(k[0, 1], 2), "x0_mm": round(x0, 1), "y0_mm": round(y0, 1),
         "dx_per_x": round(k[1, 0], 4), "dy_per_x": round(k[1, 1], 4), "dx_per_y": round(k[2, 0], 4), "dy_per_y": round(k[2, 1], 4),
-        "n": len(pairs), "by_placing": True, "practice": False, "error_mm": [round(e, 1) for e in errors],
+        "n": len(pairs), "by_placing": True, "center": "top", "practice": False, "error_mm": [round(e, 1) for e in errors],
     }
+
+
+# ---------- 물건 등록 ----------
+
+
+def photo(color: np.ndarray, outline: list) -> str:
+    """등록 화면과 「주문하기」 화면에 쓸 물건 사진(JPEG data URI). 물건만 남기고 배경은 희게, 어두운 사진은 밝게 한다."""
+    points = np.array(outline, np.int32)
+    x, y, w, h = cv2.boundingRect(points)
+    side = round(max(w, h) * 1.08)
+    mask = np.zeros(color.shape[:2], np.uint8)
+    cv2.fillPoly(mask, [points], 255)
+    gain = min(4.0, 190.0 / max(1.0, float(np.percentile(color[mask > 0].max(axis=1), 90))))
+    cut = np.full((side, side, 3), 255, np.uint8)
+    soft = cv2.GaussianBlur(mask, (0, 0), 1.5)[y:y + h, x:x + w, None] / 255.0
+    top, left = (side - h) // 2, (side - w) // 2
+    cut[top:top + h, left:left + w] = (np.clip(color[y:y + h, x:x + w] * gain, 0, 255) * soft + 255 * (1 - soft)).astype(np.uint8)
+    ok, data = cv2.imencode(".jpg", cv2.resize(cut, (240, 240), interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 82])
+    return "data:image/jpeg;base64," + base64.b64encode(data.tobytes()).decode() if ok else ""
+
+
+def keep_lesson(color: np.ndarray, o: dict, name: str, root: Path = ROOT) -> None:
+    """나중에 AI 모델을 다시 학습시킬 때 쓰도록 사진과 물건 외곽선을 남긴다. 사람이 외곽선을 그리지 않아도 된다."""
+    folder = root / "app" / "lessons"
+    folder.mkdir(exist_ok=True)
+    stem = f"{datetime.now():%Y%m%d_%H%M%S}_{o['n']}"
+    cv2.imwrite(str(folder / f"{stem}.png"), color)
+    (folder / f"{stem}.json").write_text(json.dumps({"image": f"{stem}.png", "name": name, "outline": o["outline"]}, ensure_ascii=False), encoding="utf-8")
 
 
 # ---------- 연습 장면 ----------

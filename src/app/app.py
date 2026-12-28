@@ -174,7 +174,7 @@ class App:
         self.camera_light, self.camera_last = lights.CameraLight(), None  # 상태등: 카메라 응답 기록, 마지막으로 읽은 카메라 상태
         self.stage = ""  # 지금 도는 비전 단계 이름. 화면의 진행 표시가 읽는다
         self.cal: dict = {}  # 위치 보정 진행 상태
-        self.runs: list[dict] = []  # 앱을 켠 뒤 「동작」 한 번마다 한 줄. 작업자·관리자 화면이 쓴다
+        self.runs: list[dict] = []  # 앱을 켠 뒤 「동작」 한 번마다 한 줄. 작업자·「작업 기록」 화면이 쓴다
 
     # ---------- 경로·파일 ----------
 
@@ -424,13 +424,22 @@ class App:
         t0 = time.monotonic()
         if failed:
             raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 왼쪽 점검 목록에서 고칠 날을 확인하세요.")
-        problem = self._wait_pose_problem()
+        same = bool(body.get("same")) and pick_engine.away()  # 앞에서 찍은 사진으로 다음 물건을 이어서 옮긴다
+        if not same and pick_engine.away() and body.get("auto"):  # 연속 옮기기는 시작할 때 사람이 움직임을 확인했다
+            self.stage = "복귀"
+            back = pick_engine.return_home(self.root, self.real)
+            if back:
+                return {"ok": False, "stage": "촬영 대기 자세", "reason": back, "need_home": True, "stages": []}
+        problem = "" if same else self._wait_pose_problem()
         if problem:
             return {"ok": False, "stage": "촬영 대기 자세", "reason": problem, "need_home": True, "stages": []}
         print(f"[시간] 촬영 대기 자세 확인: {time.monotonic() - t0:.2f} s", flush=True)
-        stages, stopped = self._run_stages()
+        if not same:
+            (self.image_path("scene").parent / "left_uv.json").unlink(missing_ok=True)
+        stages, stopped = self._run_stages(skip_capture=same)
         self.stage_s = {s["name"]: s["seconds"] for s in stages}
-        self._confirm_last()
+        if not same or not self.real:
+            self._confirm_last()
         left = self._left_over()
         if left:
             pick_engine.discard()
@@ -492,7 +501,8 @@ class App:
             raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}. 고친 뒤 경로를 다시 만드세요. 로봇은 움직이지 않았습니다.")
         print(f"[시간] 동작 전 준비 점검: {time.monotonic() - t0:.2f} s", flush=True)
         pick_engine.timing_log("동작 전 준비 점검", time.monotonic() - t0)
-        out = pick_engine.execute(str(body.get("token") or ""), self.real, self.root)
+        stay = bool(body.get("stay"))
+        out = pick_engine.execute(str(body.get("token") or ""), self.real, self.root, stay)
         if self.log_demo and out["reason"] != pick_engine.MISMATCH:  # 확인 번호가 틀려 거절된 요청은 회가 아니다
             self._log_demo(out)
         if out["reason"] != pick_engine.MISMATCH:
@@ -502,29 +512,32 @@ class App:
             })
         if out["ok"]:
             self.moved += 1
-            if not self.real:
+            if not self.real or stay:  # 연습이거나 다음 물건을 이어서 옮길 때: 사진 속 물건도 놓은 자리로 옮긴다
                 found = _read_json(self.target_path) if self.target_path else None
                 if found:
                     region = cv2.imread(str(self.image_path("mask")), cv2.IMREAD_GRAYSCALE)
                     if found.get("dest") and region is not None:
-                        job.move_in_scene(self.target_path.parent, region, found["dest"], self.root)
+                        folder = self.image_path("scene").parent
+                        job.move_in_scene(folder, region, found["dest"], self.root)
+                        if self.real:
+                            gone = _read_json(folder / "left_uv.json") or []
+                            (folder / "left_uv.json").write_text(json.dumps([*gone, [found["u"], found["v"]]]), encoding="utf-8")
                     else:
                         erase_target(self.target_path.parent, found["u"], found["v"])
-                    self.reuse_scene = True
+                    self.reuse_scene = not self.real
         return {**out, "moved": self.moved}
 
     def _confirm_last(self) -> None:
         """새로 찍은 사진으로 바로 앞에 옮긴 물체가 정한 자리에 있는지 본다. 정확도는 이 확인 결과로 센다."""
-        last = self.runs[-1] if self.runs else None
-        if not last or not last["ok"] or last["seen"] is not None:
-            return
         view = self._view()
-        spot = next((s for s in view.get("spots", []) if s["id"] == last["spot"]), None)
-        if spot is None or spot["u"] is None:
-            return
-        held = next((o for o in view["objects"] if o["n"] == spot["holds"]), None)
-        last["seen"] = bool(held and held["name"] == last["item"])
-        if not last["seen"]:
+        for last in self.runs:  # 한 번 찍고 여러 개를 옮겼으면 모두 이 사진으로 본다
+            spot = next((s for s in view.get("spots", []) if s["id"] == last["spot"]), None)
+            if not last["ok"] or last["seen"] is not None or spot is None or spot["u"] is None:
+                continue
+            held = next((o for o in view["objects"] if o["n"] == spot["holds"]), None)
+            last["seen"] = bool(held and held["name"] == last["item"])
+            if last["seen"]:
+                continue
             last["reason"] = "다른 물건이 놓임" if spot["full"] else "놓침: 자리에 물건이 없음"
 
     def get_runs(self, _body: dict) -> dict:
@@ -751,6 +764,31 @@ class App:
             job.view_path(self.root, self.real).write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
         return self.get_job({})
 
+    def add_items(self, body: dict) -> dict:
+        """마지막 사진에서 고른 물건을 등록한다. new = [{n, name, spot}]. spot이 "auto"면 빈 칸을 앞에서부터, 없으면 칸 없이."""
+        work, view = job.load(self.root), self._view()
+        color = cv2.imread(str(self.image_path("scene")))
+        seen = {o["n"]: o for o in view.get("objects", [])}
+        asked = body.get("new") or []
+        if color is None or not asked or any(a.get("n") not in seen for a in asked):
+            raise Reply("사진이 바뀌었습니다. 다시 찍고 등록하세요.")
+        for k, a in enumerate(asked):
+            o, spot = seen[a["n"]], a.get("spot")
+            if o["class"] == job.NEW_CLASS and not (job.GRIP_MM[0] <= o["size"][0] and o["size"][1] <= job.GRIP_MM[1]):
+                raise Reply(f"크기가 {o['size'][0]:.0f} × {o['size'][1]:.0f} mm라 지금 그리퍼로 잡을 수 없습니다. {job.GRIP_MM[0]:.0f}~{job.GRIP_MM[1]:.0f} mm인 물건만 됩니다.")
+            if spot == "auto":
+                spot = next((s["id"] for s in work["spots"] if not any(s["id"] in i["spots"] for i in work["items"])), None)
+            for i in work["items"]:
+                i["spots"] = [s for s in i["spots"] if s != spot]
+            work["items"].append({
+                "id": f"i{time.time_ns() // 1_000_000}{k}", "name": a.get("name"), "class": o["class"], "color": o["shown"], "samples": [o["sample"]],
+                "size": o["size"], "photo": job.photo(color, o["outline"]), "spots": [spot] if spot else [], "on": True,
+            })
+        reply = self.save_job({"job": work})
+        for a in asked:
+            job.keep_lesson(color, seen[a["n"]], str(a.get("name")).strip(), self.root)
+        return reply
+
     def column(self, _body: dict) -> dict:
         """사진 오른쪽에 세로 세 칸을 만들고, 등록한 물건을 위에서부터 한 칸씩 배정한다. 앞 설정은 날짜를 붙여 남긴다."""
         work, path = job.load(self.root), self.root / "app" / "job.json"
@@ -840,6 +878,7 @@ class App:
                 raise Reply(problem)
             if self.reuse_scene:  # 연습: 다시 찍으면 다음 장면을 보여 준다
                 self.scene, self.reuse_scene = self.scene + 1, False
+            (self.image_path("scene").parent / "left_uv.json").unlink(missing_ok=True)
         for name, folder, args, outs in self._stages()[:3]:
             if name not in ("촬영", "검출") or (keep and name == "촬영"):
                 continue
@@ -881,7 +920,7 @@ class App:
         work, now = job.load(self.root), job.order_now(self.root)
         held = {s["id"]: s.get("holds") is not None for s in self._view().get("spots", [])}
         filled = [s["name"] for s in work["spots"] if s["id"] in (now.get("want") or {}) and held.get(s["id"])]
-        return {"ok": True, "orders": self._orders(lambda: orders.listing(self.root)), "now": now.get("id"), "filled": filled, "spots": [s["name"] for s in work["spots"]], "items": [{"name": i["name"], "color": i["color"]} for i in work["items"] if i["on"]]}
+        return {"ok": True, "orders": self._orders(lambda: orders.listing(self.root)), "now": now.get("id"), "filled": filled, "spots": [s["name"] for s in work["spots"]], "items": [{"name": i["name"], "color": i["color"], "photo": i.get("photo", "")} for i in work["items"] if i["on"]]}
 
     def add_order(self, body: dict) -> dict:
         work = job.load(self.root)
@@ -1358,7 +1397,7 @@ POST_ROUTES = {
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
 }
 
 

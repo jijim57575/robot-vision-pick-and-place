@@ -1,5 +1,5 @@
 "use strict";
-// 주문 화면과 주문 진행. 고른 물건은 서버가 주문서(orders/orders.csv)에 적고, 작업자 화면의 「시작」이 그 주문서를 읽어 로봇을 움직인다.
+// 「주문하기」 화면과 주문 진행. 고른 물건은 서버가 주문서(orders/orders.csv)에 적고, 「로봇 작업」 화면의 「시작」이 그 주문서를 읽어 로봇을 움직인다.
 
 const cart = {};  // 물건 이름 → 개수
 
@@ -34,10 +34,10 @@ function drawShop() {
       b.addEventListener("click", (e) => { e.stopPropagation(); cart[i.name] = n + d; drawShop(); });
       return b;
     };
-    const card = el("article", { className: n ? "chosen" : "" }, tapeIcon(i.color), el("h3", { textContent: i.name }), el("div", { className: "step" }, step(-1, "빼기", !n), el("strong", { textContent: n }), step(1, "더하기", full)));
+    const card = el("article", { className: n ? "chosen" : "" }, i.photo ? el("img", { src: i.photo, alt: "" }) : tapeIcon(i.color), el("h3", { textContent: i.name }), el("div", { className: "step" }, step(-1, "빼기", !n), el("strong", { textContent: n }), step(1, "더하기", full)));
     card.addEventListener("click", () => { if (!full) { cart[i.name] = n + 1; drawShop(); } });
     return card;
-  }) : [el("p", { className: "none", textContent: "등록한 물건이 없습니다. 엔지니어 화면의 「물건·칸 설정」에서 추가하세요." })]));
+  }) : [el("p", { className: "none", textContent: "등록한 물건이 없습니다. 「로봇 작업」의 「물건 등록」에서 추가하세요." })]));
   $("#od-lines").replaceChildren(...spots.map((s, k) => {
     const dot = el("span", { className: "dot" });
     dot.style.background = names[k] ? colorBy(names[k]) : "transparent";
@@ -80,6 +80,16 @@ async function loadOrders() {
   const data = await api("/api/orders");
   if (data.ok) await gotOrders(data);
 }
+
+/** 「주문하기」 화면을 보고 있으면 3초마다 새로 읽어, 작업자가 방금 등록한 물건과 로봇의 진행을 바로 보여 준다. */
+let shopShown = "";
+setInterval(async () => {
+  if ($("#view-order").hidden || document.hidden) return;
+  const data = await fetch("/api/orders").then((r) => r.json()).catch(() => null), now = JSON.stringify(data);
+  if (!data || !data.ok || now === shopShown) return;
+  shopShown = now;
+  await gotOrders(data);
+}, 3000);
 
 /** 「시작」 버튼에 다음에 할 일을 적는다. */
 function startLabel(text = "") {
@@ -127,7 +137,7 @@ async function closeOrder() {
   state.opResult = true;  // 답을 기다리는 동안 대기 문구로 바뀌지 않게
   const now = ordersNow(), t = work.began ? (Date.now() - work.began) / 1000 : null;
   const data = await api("/api/orders/finish", { seconds: t });
-  if (!data.ok) return opResult("fail", "주문을 마치지 못했습니다", ["엔지니어를 불러 주세요"], data.reason);
+  if (!data.ok) return opResult("fail", "주문을 마치지 못했습니다", ["담당자를 불러 주세요"], data.reason);
   if (data.done) {
     work.finished = now;
     work.startText = "";

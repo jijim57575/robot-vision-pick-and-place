@@ -1,4 +1,4 @@
-"""주문서: 주문 화면에서 받은 주문을 orders/orders.csv에 적고, 그 파일을 읽어 로봇이 할 일(order_now.json)을 만든다.
+"""주문서: 「주문하기」 화면에서 받은 주문을 orders/orders.csv에 적고, 그 파일을 읽어 로봇이 할 일(order_now.json)을 만든다.
 
 - 한 줄이 물건 하나다. 엑셀로 열어 고치거나 줄을 더한 뒤 저장하면 다음에 읽을 때 그대로 반영한다
 - 상태: 대기 → 작업 중 → 완료. 취소한 주문도 지우지 않고 「취소」로 남긴다
@@ -92,7 +92,7 @@ def add(root: Path, who: str, names: list[str], spots: list[str], known: list[st
     if not names:
         raise OrderError("물건을 하나 넘게 고르세요.")
     if strange:
-        raise OrderError(f"등록하지 않은 물건입니다: {', '.join(strange)}. 엔지니어 화면에서 먼저 추가하세요.")
+        raise OrderError(f"등록하지 않은 물건입니다: {', '.join(strange)}. 「설정」 화면에서 먼저 추가하세요.")
     if len(names) > len(spots):
         raise OrderError(f"한 번에 {len(spots)}개까지 주문할 수 있습니다(놓을 칸이 {len(spots)}개).")
     rows, now = read(root), datetime.now()
