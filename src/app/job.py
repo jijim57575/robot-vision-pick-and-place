@@ -21,6 +21,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 JOB_PATH = HERE / "job.json"
 
+IN_SPOT_MM = 10.0  # 칸 가운데에서 이 안이면 바르게 놓인 것으로 본다
+LEARN_MAX = 32.0  # 방금 그 칸에 놓은 물건이면 색이 이만큼 달라 보여도 같은 물건으로 보고, 그 색을 기억한다
 AT_SPOT_MM = 45.0  # 자리에서 이 안에 있는 물체는 그 자리에 놓인 것으로 본다
 CLEAR_MM = 75.0  # 놓을 때 벌린 턱이 닿지 않도록, 자리에서 이 안에 다른 물체가 있으면 쓰지 않는다
 SPOT_GAP_MM = 85.0  # 자리 사이 거리. 실제로 나란히 놓아 본 두 자리가 약 87 mm다
@@ -321,6 +323,11 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         with np.errstate(invalid="ignore"):
             raised = (floor - depth) > RAISED_MM  # 모델이 모르는 물건이 놓여 있어도 알아챈다
         row["full"] = bool(here) or float(raised[disk > 0].mean()) > 0.1
+
+    def in_next(x: dict, s: dict) -> bool:
+        """x가 옆 칸 안에 바르게 놓인 테이프 크기 물건인가. 칸 사이 거리는 저장할 때 턱이 닿지 않는지 검사했으므로 옆 칸 물건은 막는 것으로 보지 않는다."""
+        return x.get("size", [0, 0])[1] <= 2 * TAPE_R_MM + 5 and any(t["id"] != s["id"] and math.dist((x["x_mm"], x["y_mm"]), eye.seen(t["x_mm"], t["y_mm"])) < IN_SPOT_MM for t in job["spots"])
+
     order = sorted((o for o in rows if not o["state"]), key=ORDERS.get(how, ORDERS["score"]))
     given: set[str] = set()
     for o in order:
@@ -340,7 +347,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         else:
             o["state"] = "full" if not want else "extra"
             for s in (s for want in item["spots"] for s in spots if s["id"] == want):
-                near = [x for x in rows if x is not o and x["state"] != "placed" and math.dist((x["x_mm"], x["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM]
+                near = [x for x in rows if x is not o and x["state"] != "placed" and not in_next(x, s) and math.dist((x["x_mm"], x["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM]
                 if not s["full"] and s["id"] not in given and not near:
                     o["state"], o["spot"] = "todo", s["id"]
                     given.add(s["id"])

@@ -493,7 +493,7 @@ function wire() {
   $("#recheck").addEventListener("click", loadReadiness);
   $("#prepare").addEventListener("click", () => prepare());
   loadPick();
-  try { $("#one-photo").checked = localStorage.getItem("one-photo") === "1"; } catch { /* 저장소를 못 쓰면 꺼진 채로 시작한다 */ }
+  try { $("#one-photo").checked = localStorage.getItem("one-photo") !== "0"; } catch { /* 저장소를 못 쓰면 켜진 채로 시작한다 */ }
   $("#one-photo").addEventListener("change", (e) => { try { localStorage.setItem("one-photo", e.target.checked ? "1" : "0"); } catch { /* 이번에만 쓴다 */ } });
   $("#continuous").addEventListener("click", continuous);  // 연속 모드
   loadTiming();

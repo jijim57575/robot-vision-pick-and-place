@@ -439,6 +439,9 @@ class App:
         stages, stopped = self._run_stages(skip_capture=same)
         self.stage_s = {s["name"]: s["seconds"] for s in stages}
         if not same or not self.real:
+            if self._learn_placed():  # 방금 놓은 물건의 색을 새로 기억했으면 같은 사진으로 다시 판단한다
+                again, stopped = self._run_stages(skip_capture=True)
+                stages = [s for s in stages if s["name"] == "촬영"] + again
             self._confirm_last()
         left = self._left_over()
         if left:
@@ -526,6 +529,26 @@ class App:
                         erase_target(self.target_path.parent, found["u"], found["v"])
                     self.reuse_scene = not self.real
         return {**out, "moved": self.moved}
+
+    def _learn_placed(self) -> bool:
+        """로봇이 방금 놓은 칸에 「모르는 물건」이 있으면, 조명 때문에 색이 달라 보인 그 물건이다. 색을 등록에 더한다."""
+        view, work, learned = self._view(), job.load(self.root), False
+        for last in self.runs:
+            if not last["ok"] or last["seen"] is not None:
+                continue
+            spot = next((s for s in view.get("spots", []) if s["id"] == last["spot"]), None)
+            item = next((i for i in work["items"] if i["name"] == last["item"]), None)
+            if not spot or not item or spot["holds"] is not None:
+                continue
+            x, y = job.Eye(self.root).seen(spot["x_mm"], spot["y_mm"])
+            o = next((o for o in view["objects"] if o["state"] == "unknown" and o["class"] == item["class"] and math.dist((o["x_mm"], o["y_mm"]), (x, y)) < job.IN_SPOT_MM), None)
+            if o and min(job.color_gap(o["sample"], s) for s in item["samples"]) <= job.LEARN_MAX:
+                item["samples"] = [*item["samples"], o["sample"]][-8:]
+                learned = True
+                print(f"「{item['name']}」의 색을 놓은 자리의 밝기에서도 기억합니다: {o['sample']}", flush=True)
+        if learned:
+            job.save(job.clean(work, self.root), self.root)
+        return learned
 
     def _confirm_last(self) -> None:
         """새로 찍은 사진으로 바로 앞에 옮긴 물체가 정한 자리에 있는지 본다. 정확도는 이 확인 결과로 센다."""

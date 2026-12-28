@@ -88,9 +88,14 @@ def top_center(region: np.ndarray, depth: np.ndarray, z_top: float, size_px: flo
     if not outlines:
         return None
     edge = max(outlines, key=cv2.contourArea)
-    if cv2.contourArea(edge) < 0.3 * region.sum():
+    if cv2.contourArea(edge) < 0.12 * region.sum():
         return None
-    circle = fit_circle(edge.reshape(-1, 2).astype(float), size_px)
+    hull = cv2.convexHull(edge)
+    line = np.array([p for p in edge.reshape(-1, 2).astype(float) if cv2.pointPolygonTest(hull, p.tolist(), True) < 4])  # 사진 끝에 걸려 반달로 보일 때 가운데 구멍 쪽 테두리는 뺀다
+    seen = np.isfinite(depth) & (depth > 0)
+    us, vs = np.flatnonzero(seen.mean(0) > 0.05), np.flatnonzero(seen.mean(1) > 0.05)  # depth는 사진보다 좁게 나온다
+    line = line[(line[:, 0] > us[0] + 8) & (line[:, 0] < us[-1] - 8) & (line[:, 1] > vs[0] + 8) & (line[:, 1] < vs[-1] - 8)]  # depth가 끊긴 곳은 테두리가 아니다
+    circle = fit_circle(line, size_px) if len(line) > 50 else None
     if circle is not None:
         return circle
     return cv2.minAreaRect(edge)[0] if cv2.contourArea(edge) > 0.7 * region.sum() else None
