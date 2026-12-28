@@ -22,3 +22,5 @@ src/vision/captures/table.png
 src/vision/captures/job_view.json
 src/vision/captures/scene_*
 src/vision/captures/target*
+src/app/orders/
+src/app/order_now.json

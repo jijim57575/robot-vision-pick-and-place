@@ -36,6 +36,7 @@ import numpy as np
 import clearance
 import grasp_view
 import job
+import orders
 import lights
 import pick_engine
 import readiness
@@ -430,6 +431,10 @@ class App:
         stages, stopped = self._run_stages()
         self.stage_s = {s["name"]: s["seconds"] for s in stages}
         self._confirm_last()
+        left = self._left_over()
+        if left:
+            pick_engine.discard()
+            return {"ok": False, "stage": "칸", "reason": f"{', '.join(left)} 칸에 물건이 남아 있습니다.", "left": left, "stages": stages}
         if stopped:
             finished = stopped["name"] == "검출" and "목표 물체(" in stopped["reason"] and "없습니다" in stopped["reason"]
             moved = self.moved
@@ -734,7 +739,7 @@ class App:
 
     def save_job(self, body: dict) -> dict:
         try:
-            work = job.clean(body.get("job") or {})
+            work = job.clean(body.get("job") or {}, self.root)
         except (ValueError, KeyError, TypeError) as e:
             raise Reply(str(e) if isinstance(e, ValueError) else "설정 모양이 맞지 않습니다. 화면을 새로 고치세요.") from None
         self._check_spots_reach(work["spots"])
@@ -745,6 +750,18 @@ class App:
             view, _ = job.assign(view["objects"], depth, self._floor(), "score", self.root)
             job.view_path(self.root, self.real).write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
         return self.get_job({})
+
+    def column(self, _body: dict) -> dict:
+        """사진 오른쪽에 세로 세 칸을 만들고, 등록한 물건을 위에서부터 한 칸씩 배정한다. 앞 설정은 날짜를 붙여 남긴다."""
+        work, path = job.load(self.root), self.root / "app" / "job.json"
+        spots = job.column_spots(self._floor(), self.root)
+        self._check_spots_reach(spots)
+        if path.exists():
+            path.with_name(f"job_{datetime.now():%Y%m%d_%H%M%S}.json").write_bytes(path.read_bytes())
+        on = [i["id"] for i in work["items"] if i["on"]]
+        for item in work["items"]:
+            item["spots"] = [spots[on.index(item["id"])]["id"]] if item["id"] in on[: len(spots)] else []
+        return self.save_job({"job": {**work, "spots": spots}})
 
     def _check_spots_reach(self, spots: list[dict]) -> None:
         """자리마다 팔이 닿고 작업 범위 안인지 움직이기 전에 본다."""
@@ -842,6 +859,92 @@ class App:
                 raise Reply(f"물체 {seen}개가 보입니다. 작업대를 비우고 다시 누르세요.")
             self.image_path("table").write_bytes(self.image_path("scene").read_bytes())
         return self.get_job({})
+
+    # ---------- 주문 ----------
+
+    def _reassign(self) -> None:
+        """주문이 바뀌면 마지막 사진을 새 주문으로 다시 판단한다. 사진은 다시 찍지 않는다."""
+        pick_engine.discard()
+        view, depth = self._view(), cv2.imread(str(self.image_path("scene").with_name("scene_depth.tiff")), cv2.IMREAD_UNCHANGED)
+        if view.get("objects") and depth is not None:
+            view, _ = job.assign(view["objects"], depth, self._floor(), "score", self.root)
+            job.view_path(self.root, self.real).write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
+
+    def _orders(self, func):
+        try:
+            return func()
+        except orders.OrderError as e:
+            raise Reply(str(e)) from None
+
+    def get_orders(self, _body: dict) -> dict:
+        """주문 목록, 지금 하는 주문, 칸마다 맞는 물건이 놓였는지(마지막 사진 기준)."""
+        work, now = job.load(self.root), job.order_now(self.root)
+        held = {s["id"]: s.get("holds") is not None for s in self._view().get("spots", [])}
+        filled = [s["name"] for s in work["spots"] if s["id"] in (now.get("want") or {}) and held.get(s["id"])]
+        return {"ok": True, "orders": self._orders(lambda: orders.listing(self.root)), "now": now.get("id"), "filled": filled, "spots": [s["name"] for s in work["spots"]], "items": [{"name": i["name"], "color": i["color"]} for i in work["items"] if i["on"]]}
+
+    def add_order(self, body: dict) -> dict:
+        work = job.load(self.root)
+        made = self._orders(lambda: orders.add(self.root, str(body.get("who") or ""), list(body.get("names") or []), [s["name"] for s in work["spots"]], [i["name"] for i in work["items"] if i["on"]]))
+        return {**self.get_orders({}), "made": made}
+
+    def import_orders(self, body: dict) -> dict:
+        work = job.load(self.root)
+        count = self._orders(lambda: orders.take_in(self.root, str(body.get("text") or "")[:200000], [s["name"] for s in work["spots"]], [i["name"] for i in work["items"] if i["on"]]))
+        return {**self.get_orders({}), "count": count}
+
+    def start_order(self, body: dict) -> dict:
+        """주문 하나를 로봇이 할 일로 건다. 번호가 없으면 가장 오래된 대기 주문. 로봇은 움직이지 않는다."""
+        rows = self._orders(lambda: orders.listing(self.root))
+        number = body.get("id") or next((o["id"] for o in rows if o["state"] == orders.DOING), None) or next((o["id"] for o in rows if o["state"] == orders.WAIT), None)
+        order = next((o for o in rows if o["id"] == number), None)
+        if order is None:
+            raise Reply("기다리는 주문이 없습니다.")
+        now = job.order_now(self.root)
+        self._orders(lambda: orders.set_now(self.root, order, job.load(self.root), now.get("fresh", True) if now.get("id") == number else True))
+        if now.get("id") not in (None, number) and any(o["id"] == now["id"] and o["state"] == orders.DOING for o in rows):
+            self._orders(lambda: orders.mark(self.root, now["id"], orders.WAIT))
+        self._orders(lambda: orders.mark(self.root, number, orders.DOING))
+        self._reassign()
+        return self.get_orders({})
+
+    def _left_over(self) -> list[str]:
+        """새 주문의 첫 사진이면, 앞 주문 물건이 남아 있는 칸 이름. 다 비었으면 표시를 지우고 주문을 시작한다."""
+        path, now = self.root / "app" / "order_now.json", job.order_now(self.root)
+        if not now.get("fresh"):
+            return []
+        left = [s["name"] for s in self._view().get("spots", []) if s["id"] in now["want"] and s["full"]]
+        if not left:
+            path.write_text(json.dumps({**now, "fresh": False}, ensure_ascii=False), encoding="utf-8")
+        return left
+
+    def orders_file(self, _body: dict) -> dict:
+        return {"ok": True, "text": orders.dump(self._orders(lambda: orders.read(self.root)))}
+
+    def finish_order(self, body: dict) -> dict:
+        """마지막 사진에서 주문한 칸이 모두 맞게 찼으면 「완료」로 적는다. 모자라면 무엇이 없는지 알려 준다."""
+        now, work = job.order_now(self.root), job.load(self.root)
+        want = now.get("want")
+        if not want or now.get("fresh"):
+            raise Reply("지금 하는 주문이 없습니다.")
+        held = {s["id"]: s.get("holds") is not None for s in self._view().get("spots", [])}
+        names = {i["id"]: i["name"] for i in work["items"]}
+        short = [names.get(item, "물건") for spot, item in want.items() if not held.get(spot)]
+        if short:
+            return {**self.get_orders({}), "done": False, "short": short}
+        seconds = body.get("seconds")
+        self._orders(lambda: orders.mark(self.root, now["id"], orders.DONE, float(seconds) if isinstance(seconds, (int, float)) else None))
+        self._orders(lambda: orders.set_now(self.root, None, work))
+        self._reassign()
+        return {**self.get_orders({}), "done": True, "finished": now["id"]}
+
+    def cancel_order(self, body: dict) -> dict:
+        number = str(body.get("id") or "")
+        self._orders(lambda: orders.mark(self.root, number, orders.CANCEL))
+        if job.order_now(self.root).get("id") == number:
+            orders.set_now(self.root, None, {})
+            self._reassign()
+        return self.get_orders({})
 
     # ---------- 촬영 자세 옮기기 ----------
 
@@ -1248,14 +1351,14 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/calib": App.calib_state,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state,
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
 }
 
 
@@ -1365,7 +1468,7 @@ class Handler(SimpleHTTPRequestHandler):
         if body is None:
             self._send(400, {"ok": False, "reason": "요청 내용이 JSON 객체가 아닙니다."})
             return
-        self._call(func, body, locked=True)
+        self._call(func, body, locked=func not in (App.add_order, App.import_orders))  # 주문은 로봇이 움직이는 동안에도 받는다
 
 
 def make_server(app: App, port: int = PORT) -> ThreadingHTTPServer:

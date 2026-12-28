@@ -21,7 +21,7 @@ from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 from torchvision.models.detection.mask_rcnn import MaskRCNNPredictor
 
 MODEL_PATH = Path("model.pt")
-SCORE_MIN = 0.9  # 이 점수보다 낮은 검출은 버린다 (0~1)
+SCORE_MIN = 0.7  # 이 점수보다 낮은 검출은 버린다 (0~1). 검정 테이프가 어두운 쪽에서 0.87로 나와 0.9에서는 빠졌다. 헛검출은 0.05까지 낮춰도 없었다(작업대 사진 2장)
 # 두 마스크가 작은 쪽 넓이의 이 비율 이상 겹치면 같은 물체로 보고 점수 낮은 쪽을 버린다 (0~1).
 # 모델은 클래스마다 따로 겹침을 걸러서, 한 물체를 두 클래스로 찾으면 둘 다 남는다. 붙어 놓인 다른 물체끼리는
 # 마스크가 거의 겹치지 않으므로 절반을 경계로 잡았다.

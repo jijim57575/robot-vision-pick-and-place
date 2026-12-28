@@ -1,7 +1,7 @@
 "use strict";
 // 작업자·작업 설정·관리자 화면. app.js가 단계마다 이 파일의 함수를 부른다. 서버에는 /api/만 부른다.
 
-const VIEWS = ["operator", "manager", "engineer"];
+const VIEWS = ["order", "operator", "manager", "engineer"];
 const STEP_NAMES = ["촬영", "찾기", "집기", "옮기기", "놓기", "복귀"];
 const work = { job: null, marks: {}, r: 100, view: {}, photo: 0, done: 0, all: 0, began: 0, ended: 0, step: -1, detail: "", chosen: "", adding: "", newObject: null, moving: null, back: "table", close: [] };
 
@@ -10,7 +10,7 @@ const work = { job: null, marks: {}, r: 100, view: {}, photo: 0, done: 0, all: 0
 const currentView = () => VIEWS.find((v) => !$(`#view-${v}`).hidden);
 
 function showView(name) {
-  const view = VIEWS.includes(name) ? name : VIEWS[0];
+  const view = VIEWS.includes(name) ? name : "operator";
   for (const v of VIEWS) {
     $(`#view-${v}`).hidden = v !== view;
     $(`#tab-${v}`).setAttribute("aria-selected", String(v === view));
@@ -67,11 +67,11 @@ function drawMap(svg, edit) {
     work.close.forEach(([x, y]) => svgAdd(g, "rect", { x: x - work.cell / 2 - 1, y: y - work.cell / 2 - 1, width: work.cell + 3, height: work.cell + 3 }));
   }
   for (const s of work.job.spots) {
-    const at = work.marks[s.id], owner = work.job.items.find((i) => i.spots.includes(s.id));
+    const at = work.marks[s.id], view = (work.view.spots || []).find((x) => x.id === s.id) || {}, owner = !edit && ordersNow() ? itemOf(view.item) : work.job.items.find((i) => i.spots.includes(s.id));
     if (!at || (!edit && !(owner && owner.on))) continue;
     const g = svgAdd(svg, "g", { class: `spot${owner ? "" : " free"}${edit && owner && owner.id === work.chosen ? " mine" : ""}` });
     svgAdd(g, "circle", { cx: at[0], cy: at[1], r: work.r, stroke: owner ? owner.color : "#ffffff" });
-    tag(g, at[0], at[1] + work.r + 62 > h - 8 ? at[1] - work.r - 32 : at[1] + work.r + 62, owner ? `${s.name} ${owner.name}` : `${s.name} 비어 있음`, owner ? owner.color : "#44525c");
+    if (view.holds == null) tag(g, at[0], at[1] + 14, s.name, owner ? owner.color : "#44525c");
     if (edit) {
       g.setAttribute("tabindex", "0");
       g.setAttribute("role", "button");
@@ -97,7 +97,7 @@ function drawMap(svg, edit) {
       if (d > 2 * k) svgAdd(svg, "line", { x1: o.u + ((x - o.u) * k) / d, y1: o.v + ((y - o.v) * k) / d, x2: x - ((x - o.u) * k) / d, y2: y - ((y - o.v) * k) / d, class: "way", "marker-end": "url(#arrow)" });
     }
     if (edit) {
-      if (o.state !== "placed") tag(g, o.u, o.v + 14, item ? item.name : "? 누르면 추가", item ? item.color : "#b45309");
+      if (o.state !== "placed") tag(g, o.u, o.v + 14, item ? item.name : "새 물건", item ? item.color : "#b45309");
       g.addEventListener("click", (e) => { e.stopPropagation(); clickObject(o); });
     } else if (o.state === "placed") tag(g, o.u, o.v + 14, "✓", "#1d6b3a");
     else if (o.state !== "todo") tag(g, o.u, o.v + 14, STATE_TEXT[o.state], "#8a5a00");
@@ -125,7 +125,7 @@ function paint() {
 
 // ---------- 작업자: 상태, 목록, 단계, 시간 ----------
 
-const STATE_TEXT = { todo: "대기", placed: "놓음", unknown: "모르는 물체", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
+const STATE_TEXT = { todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
 const STATE_HELP = { close: "로봇에서 먼 쪽으로 옮기세요", unknown: "엔지니어 설정에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
 
 function drawList() {
@@ -139,7 +139,7 @@ function drawList() {
       el("span", { className: "st", textContent: now ? "옮기는 중" : STATE_TEXT[o.state] }));
   }) : [el("li", { className: "none", textContent: "사진을 찍으면 옮길 물체가 여기에 나옵니다." })]));
   const todo = rows.filter((o) => o.state === "todo").length;
-  work.all = work.began ? Math.max(work.all, work.done + todo) : todo;
+  if (!drawOrderList()) work.all = work.began ? Math.max(work.all, work.done + todo) : todo;
   $("#op-done").textContent = work.done;
   $("#op-all").textContent = work.all;
   $("#op-bar").max = work.all || 1;
@@ -192,7 +192,6 @@ function withTwin(request) {
 }
 
 function runBegin() {
-  $("#op-start").textContent = "시작";
   Object.assign(work, { done: 0, all: 0, began: Date.now(), ended: 0 });
   drawList();
 }
@@ -222,7 +221,11 @@ function opIdle() {
   const bad = state.lights.filter((l) => l.kind === "fail");
   if (state.readyFailed) opShow("fail", "아직 시작할 수 없습니다", ["엔지니어를 불러 주세요"], `준비 점검 실패 ${state.readyFailed}개. 엔지니어 화면의 「준비 점검」에 고치는 법이 있습니다.`);
   else if (bad.length) opShow("fail", bad.map((l) => `${l.name} ${l.text}`).join(", "), [bad[0].tip]);
-  else opShow("ok", "시작할 수 있습니다", ["물체를 9 cm 넘게 띄워 놓고 「시작」을 누르세요"]);
+  else if (ordersNow() || ordersWait().length) {
+    const o = ordersNow() || ordersWait()[0];
+    opShow("ok", `주문 ${o.id} 준비`, [`${o.lines.map((l) => l.item).join(", ")}를 왼쪽에 9 cm 넘게 띄워 놓고 시작하세요`]);
+  } else opShow("ok", "시작할 수 있습니다", ["물건을 9 cm 넘게 띄워 놓고 「시작」을 누르세요"]);
+  startLabel();
 }
 
 const HELD = "그리퍼가 물체를 잡고 있으면 엔지니어를 부르세요";
@@ -241,6 +244,14 @@ function opMoving(plan) {
 }
 
 function opPrepared(data) {
+  if (data.stage === "칸") {
+    startLabel("계속하기");
+    return opResult("warn", `${data.left.join(", ")} 칸에 물건이 남아 있어요`, ["꺼내고 「계속하기」를 누르세요"]);
+  }
+  if (data.done && ordersNow()) {
+    setStep(work.done ? 6 : -1);
+    return closeOrder();
+  }
   if (data.ok) return state.cont ? undefined : opResult("ok", "물체를 찾았습니다", ["엔지니어 화면에서 한 단계씩 실행하는 중입니다"]);
   const left = (work.view.objects || []).filter((o) => ["unknown", "full", "edge", "close"].includes(o.state));
   if (data.done) {
@@ -248,7 +259,7 @@ function opPrepared(data) {
     if (left.length) {
       const kind = left.find((o) => o.state === "unknown") || left[0];
       const say = { unknown: ["처음 보는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
-      $("#op-start").textContent = "계속하기";
+      startLabel("계속하기");
       return opResult("warn", say[0], [say[1]]);
     }
     return work.done ? opResult("ok", `${work.done}개 모두 옮겼습니다`, ["놓은 물체를 치우고 새 물체를 놓으세요"]) : opResult("warn", "옮길 물체가 없습니다", ["작업대에 물체를 놓고 다시 시작하세요"]);
@@ -265,7 +276,7 @@ function opExecuted(data) {
   const o = (work.view.objects || []).find((x) => x.n === work.moving);
   work.moving = null;
   if (data.ok) {
-    work.done += 1;
+    if (!ordersNow()) work.done += 1;
     if (o) [o.state, o.gone] = ["placed", true];  // 다음 사진이 올 때까지 옮긴 자리에 표시한다
     work.photo += 1;
     opResult("ok", `${o ? o.name : "물체"} 옮김`, [state.cont ? "다음 물체를 찾습니다" : "제자리에 놓였는지 보세요"]);
@@ -290,8 +301,9 @@ async function stop() {
 function whyNot(x, y, id = "") {
   const [w, h] = work.size || [1280, 1024];
   if (x < work.r || y < work.r || x > w - work.r || y > h - work.r) return "사진 끝에 걸립니다";
+  const span = (s) => { const [a, b] = work.marks[s.id]; return Math.hypot(a - x, b - y) < work.gap * (Math.abs(a - x) < 0.2 * Math.abs(b - y) ? 0.86 : 1); };  // 세로로는 턱이 비켜 가서 더 붙일 수 있다
   if (work.close.some(([a, b]) => Math.max(Math.abs(a - x), Math.abs(b - y)) <= work.cell / 2 + 1)) return "로봇 몸에 가까워 쓸 수 없습니다";
-  if (work.job.spots.some((s) => s.id !== id && work.marks[s.id] && Math.hypot(work.marks[s.id][0] - x, work.marks[s.id][1] - y) < work.gap)) return "다른 자리와 너무 가깝습니다";
+  if (work.job.spots.some((s) => s.id !== id && work.marks[s.id] && span(s))) return "다른 자리와 너무 가깝습니다";
   return "";
 }
 
@@ -370,7 +382,7 @@ function dragSpot(down, id, g) {
 
 function setMode(mode) {
   work.adding = work.adding === mode ? "" : mode;
-  if (work.adding && work.table) work.back = "table";
+  setSay({ add: "사진에서 놓을 곳을 누르세요. 여러 개를 이어서 누를 수 있고, 다시 누르면 끝납니다", move: "자리를 끌어서 옮기세요", remove: "지울 자리를 누르세요" }[work.adding] || "");
   paint();
 }
 
@@ -378,37 +390,72 @@ function clickSpot(id) {
   if (work.adding === "move") return undefined;
   const s = spotOf(id);
   if (work.adding === "remove") {
-    work.adding = "";
     return saveJob((j) => {
       j.spots = j.spots.filter((x) => x.id !== id);
       j.items.forEach((i) => { i.spots = i.spots.filter((x) => x !== id); });
     }, `「${s.name}」 자리를 지웠습니다`);
   }
-  const item = itemOf(work.chosen);
-  if (!item) return setSay("먼저 오른쪽에서 물체를 고르세요", "fail");
-  const has = item.spots.includes(id);
-  return saveJob((j) => j.items.forEach((i) => {
-    i.spots = i.spots.filter((x) => x !== id);
-    if (i.id === item.id && !has) i.spots.push(id);
-  }), has ? `${s.name} 자리를 뺐습니다` : `${item.name} → ${s.name} 자리`);
+  if (!itemOf(work.chosen)) return setSay("먼저 오른쪽에서 물건을 고르세요", "fail");
+  return toggleSpot(work.chosen, id);
 }
 
 function clickObject(o) {
   if (o.item) {
     work.chosen = o.item;
-    $("#set-new").hidden = true;
-    setSay(`「${o.name}」 선택. 놓을 자리를 누르세요`);
     return paint();
   }
-  work.newObject = o;
-  $("#set-new").hidden = false;
-  $("#set-new-color").style.background = o.shown;
-  $("#set-new-name").value = `${colorName(o.sample)} ${o.class_name}`;
-  $("#set-new-name").select();
-  return setSay("이름을 확인하고 「추가」를 누르세요");
+  const input = document.querySelector(`[data-new="${o.n}"]`);
+  if (input) input.select();
+  return undefined;
+}
+
+/** 처음 보는 물건을 한꺼번에 보여 준다. 이름만 고치고 「모두 추가」를 누르면 된다. */
+function drawNew() {
+  const list = (work.view.objects || []).filter((o) => o.state === "unknown"), box = $("#set-new");
+  box.hidden = !list.length;
+  if (!list.length || list.map((o) => o.n).join() === box.dataset.shown) return;
+  box.dataset.shown = list.map((o) => o.n).join();
+  const used = work.job.items.map((i) => i.name);
+  const all = el("button", { type: "button", className: "btn btn-primary", textContent: list.length > 1 ? `${list.length}개 모두 추가` : "추가" });
+  all.addEventListener("click", () => addNew(list));
+  box.replaceChildren(el("p", {}, el("strong", { textContent: `처음 보는 물건 ${list.length}개` }), all), ...list.map((o) => {
+    const chip = el("span", { className: "chip" }), base = `${colorName(o.sample)} ${o.class_name}`;
+    chip.style.background = o.shown;
+    let name = base;
+    for (let k = 2; used.includes(name); k += 1) name = `${base} ${k}`;
+    used.push(name);
+    const input = el("input", { value: name, maxLength: 16 });
+    input.dataset.new = o.n;
+    input.setAttribute("aria-label", "새 물건 이름");
+    return el("label", {}, chip, input);
+  }));
+}
+
+/** 새 물건을 등록하고, 비어 있는 자리를 앞에서부터 하나씩 준다. */
+async function addNew(list) {
+  const made = list.map((o, k) => ({ id: `i${Date.now()}${k}`, name: document.querySelector(`[data-new="${o.n}"]`).value, class: o.class, color: o.shown, samples: [o.sample], spots: [], on: true }));
+  $("#set-new").dataset.shown = "";
+  const ok = await saveJob((j) => {
+    const taken = j.items.flatMap((i) => i.spots), free = j.spots.map((s) => s.id).filter((s) => !taken.includes(s));
+    made.forEach((m) => { if (free.length) m.spots.push(free.shift()); });
+    j.items.push(...made);
+  }, `${made.map((m) => m.name).join(", ")} 추가 완료`);
+  if (ok) work.chosen = made[0].id;
+  paint();
+}
+
+/** 물건을 자리에 넣거나 뺀다. 다른 물건이 쓰던 자리면 옮겨 온다. */
+function toggleSpot(itemId, spotId) {
+  const item = itemOf(itemId), has = item.spots.includes(spotId);
+  work.chosen = itemId;
+  return saveJob((j) => j.items.forEach((i) => {
+    i.spots = i.spots.filter((x) => x !== spotId);
+    if (i.id === itemId && !has) i.spots.push(spotId);
+  }), has ? `${item.name}: ${spotName(spotId)}에서 뺐습니다` : `${item.name} → ${spotName(spotId)}`);
 }
 
 function colorName([l, a, b]) {
+  if (l < 30 && Math.hypot(a, b) < 17 && b > 0) return "검정";
   if (Math.hypot(a, b) < 9) return l > 70 ? "흰색" : l < 30 ? "검정" : "회색";
   const hue = (Math.atan2(b, a) * 180) / Math.PI;
   return [[-60, "보라"], [15, "분홍"], [40, "빨강"], [68, "주황"], [105, "노랑"], [170, "초록"], [180, "청록"]].find(([top]) => hue < top && hue >= -75)?.[1] || (hue > 170 || hue < -110 ? "청록" : "파랑");
@@ -420,13 +467,13 @@ async function clickPhoto(e) {
   const at = await api("/api/job/spot", { u: p.x, v: p.y });
   if (!at.ok) return setSay(at.reason, "fail");
   const n = Math.max(0, ...work.job.spots.map((s) => parseInt(s.name, 10) || 0)) + 1;
-  work.adding = "";
-  await saveJob((j) => j.spots.push({ id: `s${Date.now()}`, name: `${n}번`, x_mm: at.x_mm, y_mm: at.y_mm }), `${n}번 자리를 만들었습니다. 물체를 고르고 자리를 누르세요`);
+  await saveJob((j) => j.spots.push({ id: `s${Date.now()}`, name: `${n}번`, x_mm: at.x_mm, y_mm: at.y_mm }), `${n}번 자리를 만들었습니다`);
   guide();
 }
 
 function drawItems() {
   guide();
+  drawNew();
   $("#set-items").replaceChildren(...work.job.items.map((i) => {
     const chip = el("span", { className: "chip" });
     chip.style.background = i.color;
@@ -438,7 +485,14 @@ function drawItems() {
     const drop = el("button", { type: "button", className: "x", textContent: "삭제", title: `${i.name} 삭제` });
     drop.addEventListener("click", (e) => { e.stopPropagation(); saveJob((j) => { j.items = j.items.filter((x) => x.id !== i.id); }, `「${i.name}」 삭제 완료`); });
     const li = el("li", { className: i.id === work.chosen ? "chosen" : "" }, chip, name, el("label", { className: "use" }, on, "옮기기"), drop,
-      el("p", { className: i.spots.length ? "to" : "to none", textContent: i.spots.length ? `놓을 자리: ${i.spots.map(spotName).join(" → ")}` : "놓을 자리가 없습니다. 사진에서 자리를 누르세요" }));
+      el("div", { className: i.spots.length ? "to" : "to none" }, el("span", { textContent: i.spots.length ? "놓을 자리" : "놓을 자리를 고르세요" }), ...work.job.spots.map((s) => {
+        const owner = work.job.items.find((x) => x.spots.includes(s.id)), mine = owner && owner.id === i.id;
+        const b = el("button", { type: "button", className: "pick", textContent: s.name, title: mine ? "누르면 뺍니다" : owner ? `지금은 ${owner.name} 자리. 누르면 옮겨 옵니다` : "누르면 이 자리에 놓습니다" });
+        b.setAttribute("aria-pressed", String(Boolean(mine)));
+        if (mine) b.style.background = i.color; else if (owner) b.classList.add("used");
+        b.addEventListener("click", (e) => { e.stopPropagation(); toggleSpot(i.id, s.id); });
+        return b;
+      })));
     li.addEventListener("click", () => { if (work.chosen !== i.id) { work.chosen = i.id; [...$("#set-items").children].forEach((x) => x.classList.toggle("chosen", x === li)); guide(); drawMap($("#set-map"), true); } });
     return li;
   }));
@@ -453,7 +507,7 @@ async function look() {
   state.opResult = false;
   opIdle();
   const strange = work.view.objects.filter((o) => o.state === "unknown").length;
-  setSay(strange ? `처음 보는 물체 ${strange}개가 있습니다. 사진에서 누르면 추가할 수 있습니다` : `물체 ${work.view.objects.length}개를 찾았습니다`, "ok");
+  setSay(strange ? `처음 보는 물건 ${strange}개를 찾았습니다. 이름을 확인하고 추가하세요` : `물체 ${work.view.objects.length}개를 찾았습니다`, "ok");
 }
 
 function setupLock(running) {
@@ -710,10 +764,7 @@ async function loadRuns() {
 
 function wireWork() {
   for (const id of ["#app-stop", "#op-stop"]) $(id).addEventListener("click", stop);
-  $("#op-start").addEventListener("click", () => {
-    state.opResult = false;
-    continuous("작업대의 물체를 정한 자리로 모두 옮깁니다.");
-  });
+  $("#op-start").addEventListener("click", startWork);
   $("#op-more").addEventListener("click", () => confirmDialog("엔지니어에게 보여 줄 내용", work.detail, [], "닫기"));
   document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
   document.querySelectorAll("[data-sub]").forEach((b) => b.addEventListener("click", () => showSub(b.dataset.sub)));
@@ -774,17 +825,15 @@ function wireWork() {
     await loadJob(data);
     await saveJob(() => {}, "처음 설정으로 되돌렸습니다");
   });
-  $("#set-new").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const o = work.newObject, id = `i${Date.now()}`, name = $("#set-new-name").value;
-    if (await saveJob((j) => j.items.push({ id, name, class: o.class, color: o.shown, samples: [o.sample], spots: [], on: true }), `「${name}」 추가 완료. 이제 놓을 자리를 누르세요`)) {
-      $("#set-new").hidden = true;
-      work.chosen = id;
-      paint();
-    }
+  $("#set-column").addEventListener("click", async () => {
+    const data = await api("/api/job/column", {});
+    if (!data.ok) return setSay(data.reason, "fail");
+    await loadJob(data);
+    return setSay("오른쪽에 1·2·3번 칸을 만들고 물건을 한 칸씩 배정했습니다", "ok");
   });
   showView(location.hash.slice(1));
   showSub("set");
+  wireOrder();
   loadJob().then(loadRuns);
   pollRun();
 }

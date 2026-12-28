@@ -22,6 +22,9 @@ JOB_PATH = HERE / "job.json"
 AT_SPOT_MM = 45.0  # 자리에서 이 안에 있는 물체는 그 자리에 놓인 것으로 본다
 CLEAR_MM = 75.0  # 놓을 때 벌린 턱이 닿지 않도록, 자리에서 이 안에 다른 물체가 있으면 쓰지 않는다
 SPOT_GAP_MM = 85.0  # 자리 사이 거리. 실제로 나란히 놓아 본 두 자리가 약 87 mm다
+JAW_CLEAR_MM = 3.0  # 이보다 가까운 자리도, 벌린 턱이 옆 자리 테이프에서 이만큼 떨어지면 쓴다
+JAW_OUT_MM, JAW_HALF_MM, TAPE_R_MM = 63.5, 7.0, 21.5  # 다 벌린 턱의 바깥 끝(지름 111 ÷ 2 + 두께 8), 턱 폭의 반, 테이프 반지름
+COLUMN_STEP_MM = 74.0  # 세로로 세 칸을 놓을 때 칸 사이 거리. 턱 방향 때문에 세로로는 더 붙일 수 있다
 TAPE_MM = 25.0  # 자리 표시와 「사진 안에 다 보이는가」 검사에 쓰는 반지름
 DRAW_MM = 24.0  # 화면에 그리는 자리 원의 반지름. 테이프(약 22.5 mm)보다 살짝 크다
 CLOSE_MM = 45.0  # 로봇 몸과 이보다 가까운 물체는 집지 않는다. clearance.LIMIT_MM에 지도 눈금 여유를 더한 값
@@ -30,10 +33,13 @@ CALIB_STEP_MM = 62.0  # 위치 보정에서 이어지는 두 자리의 최소 �
 CALIB_GAP_MM = 60.0  # 위치 보정은 로봇 몸에서 이만큼 떨어진 곳에서만 한다
 RAISED_MM = 6.0  # 빈 작업대보다 이만큼 높으면 무언가 놓여 있다
 RELEASE_GAP_MM = 3.0  # 바닥에서 이만큼 띄워 놓는다(누르지 않게)
-COLOR_MAX = 18.0  # 등록한 색과의 차이가 이보다 크면 모르는 물체
+COLOR_MAX = 13.0  # 밝기를 맞춘 뒤에도 등록한 색과의 차이가 이보다 크면 모르는 물체
+LIGHT_L = 50.0  # 색을 비교할 때 맞추는 밝기
+LIGHT_FREE = 30.0  # 밝기가 이만큼 다른 것까지는 조명 차이로 본다. 같은 주황 테이프가 작업대 왼쪽에서 27, 오른쪽에서 52로 찍혔다
 # 위치 보정을 하기 전에만 쓴다. 로봇이 (x, y)에 놓은 테이프가 사진 계산에서는 이만큼 옆에 보인다. 실제 사진의 테이프 두 개로 쟀다: (+9.9, +1.8), (+11.0, +1.4)
 SEEN_MM = (10.5, 1.6)
 STATES = {
+    "extra": "이번 주문에 없음",
     "todo": "옮길 물체", "placed": "놓음", "unknown": "모르는 물체", "off": "안 옮김", "full": "빈자리 없음", "edge": "사진 끝에 걸림", "close": "로봇 몸에 가까움",
 }
 
@@ -131,11 +137,43 @@ def load(root: Path = ROOT) -> dict:
         raise SystemExit("app/job.json이 깨져 있습니다. 「작업 설정」에서 「처음 설정으로」를 누르세요.") from None
 
 
+def order_now(root: Path = ROOT) -> dict:
+    """지금 하는 주문 {"id", "want": {자리 id: 물건 id}}. 주문 없이 분류만 할 때는 빈 dict."""
+    try:
+        return json.loads((root / "app" / "order_now.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def jaw_room(a: dict, b: dict, root: Path = ROOT) -> float:
+    """자리 a에 놓고 턱을 벌릴 때 자리 b에 있는 테이프까지 남는 거리(mm). 음수면 닿는다."""
+    try:
+        rz = json.loads((root / "calibration" / "robot.json").read_text(encoding="utf-8"))["tool_rotation_deg"][2]
+        first = json.loads((root / "settings.json").read_text(encoding="utf-8"))["move_path"]["JAW_OFFSET_FROM_TOOL_X_DEG"]
+    except (OSError, ValueError, KeyError, IndexError):
+        return -1.0
+    dx, dy, room = b["x_mm"] - a["x_mm"], b["y_mm"] - a["y_mm"], math.inf
+    for n in range(3):
+        t = math.radians(rz + first + 120 * n)
+        along, side = dx * math.cos(t) + dy * math.sin(t), -dx * math.sin(t) + dy * math.cos(t)
+        room = min(room, math.hypot(along - min(max(along, 0.0), JAW_OUT_MM), side - min(max(side, -JAW_HALF_MM), JAW_HALF_MM)) - TAPE_R_MM)
+    return room
+
+
+def column_spots(floor: np.ndarray, root: Path = ROOT, count: int = 3) -> list[dict]:
+    """사진 오른쪽 끝에 세로로 놓을 자리 count개. 위에서부터 1번이다."""
+    eye = Eye(root)
+    h, w = floor.shape[:2]
+    p = eye.on_table(floor, w - (TAPE_MM + 5) * eye.px_per_mm(), h / 2)
+    x, y = eye.unseen(float(p[0]), float(p[1]))
+    return [{"id": f"c{n + 1}", "name": f"{n + 1}번", "x_mm": round(x + COLUMN_STEP_MM * ((count - 1) / 2 - n), 1), "y_mm": round(y, 1)} for n in range(count)]
+
+
 def _num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
-def clean(data: dict) -> dict:
+def clean(data: dict, root: Path = ROOT) -> dict:
     """화면에서 받은 설정에서 쓰는 값만 골라 검사한다. 틀리면 ValueError에 화면에 보일 이유를 담는다."""
     spots, items = [], []
     for s in data.get("spots") or []:
@@ -148,7 +186,7 @@ def clean(data: dict) -> dict:
     for i, a in enumerate(spots):
         for b in spots[:i]:
             gap = math.dist((a["x_mm"], a["y_mm"]), (b["x_mm"], b["y_mm"]))
-            if gap < SPOT_GAP_MM:
+            if gap < SPOT_GAP_MM and (gap < COLUMN_STEP_MM - 1 or min(jaw_room(a, b, root), jaw_room(b, a, root)) < JAW_CLEAR_MM):
                 raise ValueError(f"「{b['name']}」 자리와 {gap:.0f} mm밖에 떨어지지 않았습니다. 그리퍼가 옆 물체에 닿지 않게 {SPOT_GAP_MM:.0f} mm 넘게 띄우세요.")
     taken: dict[str, str] = {}
     for it in data.get("items") or []:
@@ -181,14 +219,28 @@ def save(job: dict, root: Path = ROOT) -> None:
 # ---------- 사진 한 장 판단 ----------
 
 
-def band_color(lab: np.ndarray, region: np.ndarray, short_px: float) -> tuple[list[float], str]:
+def band_color(lab: np.ndarray, region: np.ndarray, short_px: float, part: tuple[float, float] = (0.01, 0.06)) -> tuple[list[float], str]:
     """물체 바깥쪽 띠의 색(Lab 중앙값)과 화면에 쓸 #rrggbb. 가운데 종이 심지와 구멍은 보지 않는다."""
     edge = cv2.distanceTransform((region > 0).astype(np.uint8), cv2.DIST_L2, 5)
-    band = (edge > short_px * 0.03) & (edge < short_px * 0.12)
+    band = (edge > short_px * part[0]) & (edge < short_px * part[1])  # 검정 테이프는 띠가 얇게 잡혀서 더 안쪽을 보면 종이 심지 색이 섞인다
     values = lab[band] if band.any() else lab[region > 0]
     mid = np.median(values, axis=0)
     b, g, r = (cv2.cvtColor(mid.reshape(1, 1, 3).astype(np.float32), cv2.COLOR_LAB2BGR).ravel() * 255).clip(0, 255).astype(int)
     return [round(float(c), 1) for c in mid], f"#{r:02x}{g:02x}{b:02x}"
+
+
+def same_light(lab: list[float]) -> tuple[float, float]:
+    """밝기를 LIGHT_L로 맞췄을 때의 색(Lab의 a, b). 조명이 밝아지면 빛의 양이 같은 비율로 커지므로, 비율은 그대로 두고 밝기만 맞춘다."""
+    fy = (lab[0] + 16) / 116
+    x, y, z = (f ** 3 if f > 6 / 29 else 3 * (6 / 29) ** 2 * (f - 4 / 29) for f in (fy + lab[1] / 500, fy, fy - lab[2] / 200))
+    k = ((LIGHT_L + 16) / 116) ** 3 / max(y, 0.008)  # 아주 어두우면 잡음까지 커지므로 여기까지만 키운다
+    x, y, z = (v ** (1 / 3) if v > (6 / 29) ** 3 else v / (3 * (6 / 29) ** 2) + 4 / 29 for v in (x * k, y * k, z * k))
+    return 500 * (x - y), 200 * (y - z)
+
+
+def color_gap(one: list[float], two: list[float]) -> float:
+    """두 색의 차이. 밝기는 조명 때문에 바뀌므로 LIGHT_FREE를 넘는 만큼만 더한다."""
+    return math.dist(same_light(one), same_light(two)) + max(0.0, abs(one[0] - two[0]) - LIGHT_FREE)
 
 
 def match(job: dict, label: int, color: list[float]) -> dict | None:
@@ -197,7 +249,7 @@ def match(job: dict, label: int, color: list[float]) -> dict | None:
     for item in job["items"]:
         if item["class"] != label:
             continue
-        d = min(math.sqrt((0.5 * (color[0] - s[0])) ** 2 + (color[1] - s[1]) ** 2 + (color[2] - s[2]) ** 2) for s in item["samples"])
+        d = min(color_gap(color, s) for s in item["samples"])
         if d <= best_d:
             best, best_d = item, d
     return best
@@ -217,7 +269,7 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
         outline = cv2.approxPolyDP(o["contour"], 3, True).reshape(-1, 2)
         rows.append({
             "n": n, "class": o["label"], "class_name": names.get(o["label"], str(o["label"])), "score": round(o["score"], 2), "u": round(o["u"], 1), "v": round(o["v"], 1),
-            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "shown": shown, "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])),
+            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "shown": shown, "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])),
         })
     view, dest = assign(rows, depth, floor, how, root)
     return view, objects[view["chosen"]] if dest else None, dest
@@ -227,9 +279,12 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
     """잰 물체(rows)를 지금 설정과 맞춰 할 일과 자리를 정한다. 설정만 바꿨을 때는 사진을 다시 찍지 않고 이것만 다시 한다."""
     job, eye = load(root), Eye(root)
     items = {i["id"]: i for i in job["items"]}
-    owner = {s: i for i in job["items"] for s in i["spots"]}
+    want = order_now(root).get("want")
+    if want:  # 주문이 있으면 주문서의 칸 배정을 쓰고, 주문에 없는 물건은 건드리지 않는다
+        items = {k: {**i, "on": True, "spots": [s for s, x in want.items() if x == k]} for k, i in items.items()}
+    owner = {s: i for i in items.values() for s in i["spots"]}
     for o in rows:
-        item = match(job, o["class"], o["sample"])
+        item = match(job, o["class"], o["sample"]) or match(job, o["class"], o.get("wide", o["sample"]))  # 예전에 등록한 색은 더 안쪽까지 본 색이다
         o.update(item=item and item["id"], name=item["name"] if item else f"모르는 {o['class_name']}", state="", spot=None)
     px = eye.px_per_mm()
     spots = []
@@ -255,6 +310,8 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         item = items.get(o["item"])
         if item is None:
             o["state"] = "unknown"
+        elif want and not item["spots"]:
+            o["state"] = "extra"
         elif not item["on"]:
             o["state"] = "off"
         elif not o["inside"]:
@@ -262,7 +319,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         elif gap_at(root, *(a + b for a, b in zip((o["x_mm"], o["y_mm"]), shift(eye.offset, o["x_mm"], o["y_mm"])))) < CLOSE_MM:
             o["state"] = "close"
         else:
-            o["state"] = "full"
+            o["state"] = "full" if not want else "extra"
             for s in (s for want in item["spots"] for s in spots if s["id"] == want):
                 near = [x for x in rows if x is not o and x["state"] != "placed" and math.dist((x["x_mm"], x["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM]
                 if not s["full"] and s["id"] not in given and not near:

@@ -1,0 +1,195 @@
+"use strict";
+// 주문 화면과 주문 진행. 고른 물건은 서버가 주문서(orders/orders.csv)에 적고, 작업자 화면의 「시작」이 그 주문서를 읽어 로봇을 움직인다.
+
+const cart = {};  // 물건 이름 → 개수
+
+const ordersNow = () => work.orders && work.orders.orders.find((o) => o.id === work.orders.now);
+const ordersWait = () => (work.orders ? work.orders.orders.filter((o) => ["대기", "작업 중"].includes(o.state) && o.id !== work.orders.now) : []);
+const colorBy = (name) => ((work.job && work.job.items.find((i) => i.name === name)) || {}).color || "#9aa7af";
+
+/** 테이프 그림. 위에서 본 모양을 물건 색으로 그린다. */
+function tapeIcon(color) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 100 100");
+  svg.setAttribute("aria-hidden", "true");
+  svgAdd(svg, "circle", { cx: 50, cy: 50, r: 46, fill: color });
+  svgAdd(svg, "circle", { cx: 50, cy: 50, r: 46, fill: "none", stroke: "rgba(0,0,0,0.25)", "stroke-width": 2 });
+  svgAdd(svg, "path", { d: "M18 34A36 36 0 0 1 44 13", fill: "none", stroke: "rgba(255,255,255,0.55)", "stroke-width": 5, "stroke-linecap": "round" });
+  svgAdd(svg, "circle", { cx: 50, cy: 50, r: 28, fill: "#c89a5b" });
+  svgAdd(svg, "circle", { cx: 50, cy: 50, r: 23, fill: "#fff" });
+  return svg;
+}
+
+const picked = () => Object.entries(cart).flatMap(([name, n]) => Array(n).fill(name));
+
+function drawShop() {
+  if (!work.orders) return;
+  const { items, spots } = work.orders, names = picked();
+  Object.keys(cart).forEach((n) => { if (!items.some((i) => i.name === n)) delete cart[n]; });
+  $("#od-items").replaceChildren(...(items.length ? items.map((i) => {
+    const n = cart[i.name] || 0, full = names.length >= spots.length;
+    const step = (d, label, off) => {
+      const b = el("button", { type: "button", textContent: d > 0 ? "+" : "−", disabled: off });
+      b.setAttribute("aria-label", `${i.name} ${label}`);
+      b.addEventListener("click", (e) => { e.stopPropagation(); cart[i.name] = n + d; drawShop(); });
+      return b;
+    };
+    const card = el("article", { className: n ? "chosen" : "" }, tapeIcon(i.color), el("h3", { textContent: i.name }), el("div", { className: "step" }, step(-1, "빼기", !n), el("strong", { textContent: n }), step(1, "더하기", full)));
+    card.addEventListener("click", () => { if (!full) { cart[i.name] = n + 1; drawShop(); } });
+    return card;
+  }) : [el("p", { className: "none", textContent: "등록한 물건이 없습니다. 엔지니어 화면의 「물건·칸 설정」에서 추가하세요." })]));
+  $("#od-lines").replaceChildren(...spots.map((s, k) => {
+    const dot = el("span", { className: "dot" });
+    dot.style.background = names[k] ? colorBy(names[k]) : "transparent";
+    return el("li", { className: names[k] ? "" : "none" }, el("b", { textContent: `${s} 칸` }), dot, el("span", { textContent: names[k] || "비어 있음" }));
+  }));
+  $("#od-count").textContent = `${names.length}개 / ${spots.length}칸`;
+  $("#od-send").disabled = !names.length;
+}
+
+function drawOrders() {
+  if (!work.orders) return;
+  const rank = { "작업 중": 0, 대기: 1, 완료: 2, 취소: 3 }, list = [...work.orders.orders].sort((a, b) => rank[a.state] - rank[b.state] || (a.state === "완료" ? b.id.localeCompare(a.id) : a.id.localeCompare(b.id)));
+  $("#od-list").replaceChildren(...(list.length ? list.slice(0, 40).map((o) => {
+    const act = el("span", { className: "act" });
+    if (["대기", "작업 중"].includes(o.state)) {
+      const first = el("button", { type: "button", className: "btn btn-quiet", textContent: "먼저 하기", hidden: o.id === work.orders.now });
+      first.addEventListener("click", async () => { const d = await api("/api/orders/start", { id: o.id }); if (d.ok) await gotOrders(d); });
+      const off = el("button", { type: "button", className: "btn btn-quiet", textContent: "취소" });
+      off.addEventListener("click", async () => {
+        if (await confirmDialog(`주문 ${o.id}을 취소합니다`, `${o.who}: ${o.lines.map((l) => l.item).join(", ")}`, [], "주문 취소")) { const d = await api("/api/orders/cancel", { id: o.id }); if (d.ok) await gotOrders(d); }
+      });
+      first.disabled = off.disabled = state.busy || state.cont;
+      act.append(first, off);
+    }
+    return el("li", { className: `s${rank[o.state]}` }, el("header", {}, el("strong", { textContent: o.id }), el("span", { textContent: o.who }), el("em", { textContent: o.state })),
+      el("p", {}, ...o.lines.map((l) => { const d = el("span", { className: "dot", title: `${l.spot} ${l.item}` }); d.style.background = colorBy(l.item); return el("span", { className: "line" }, d, `${l.spot} ${l.item}`); })),
+      el("footer", {}, el("time", { textContent: o.state === "완료" ? `${o.done.slice(11, 16)} 완료${o.seconds ? `, ${o.seconds}초` : ""}` : `${o.time.slice(5, 16)} 주문` }), act));
+  }) : [el("li", { className: "none", textContent: "아직 주문이 없습니다." })]));
+}
+
+async function gotOrders(data) {
+  work.orders = data;
+  drawShop();
+  drawOrders();
+  await loadJob();
+  startLabel();
+}
+
+async function loadOrders() {
+  const data = await api("/api/orders");
+  if (data.ok) await gotOrders(data);
+}
+
+/** 「시작」 버튼에 다음에 할 일을 적는다. */
+function startLabel(text = "") {
+  if (text) work.startText = text;
+  const now = ordersNow(), wait = ordersWait();
+  if (!now && work.finished && state.opResult) { $("#op-start").textContent = work.startText || "시작"; return; }
+  $("#op-start").textContent = work.startText && (now || text) ? work.startText : now ? "계속하기" : wait.length ? "주문 시작" : "시작";
+  $("#op-list-title").textContent = now ? `주문 ${now.id}  ${now.who}` : wait.length ? `기다리는 주문 ${wait.length}건` : "작업 목록";
+}
+
+/** 주문이 걸려 있으면 작업 목록을 주문서 모양으로 그린다. 그렸으면 true. */
+function drawOrderList() {
+  const now = ordersNow(), wait = ordersWait();
+  if (!now && work.finished && state.opResult) {  // 방금 끝낸 주문은 다음을 시작할 때까지 남긴다
+    const last = work.finished;
+    $("#op-list-title").textContent = `주문 ${last.id}  ${last.who}`;
+    $("#op-items").replaceChildren(...last.lines.map((l) => {
+      const dot = el("span", { className: "dot" });
+      dot.style.background = colorBy(l.item);
+      return el("li", { className: "placed" }, dot, el("strong", { textContent: l.item }), el("span", { className: "where", textContent: `${l.spot} 칸` }), el("span", { className: "st", textContent: "담음" }));
+    }), ...(wait.length ? [el("li", { className: "none", textContent: `다음 주문 ${wait.length}건` })] : []));
+    work.done = work.all = last.lines.length;
+    return true;
+  }
+  if (!now && (!wait.length || (work.view.objects || []).some((o) => o.state === "todo") && work.began && !work.ended)) return false;
+  const order = now || wait[0], spots = work.view.spots || [], objects = work.view.objects || [];
+  let done = 0;
+  const rows = order.lines.map((l) => {
+    const spot = spots.find((s) => s.name === l.spot), dot = el("span", { className: "dot" }), moving = now && objects.find((o) => o.n === work.moving && o.spot === (spot && spot.id));
+    const put = now && spot && (spot.holds !== null && spot.holds !== undefined || objects.some((o) => o.gone && o.spot === spot.id)), here = objects.some((o) => o.state === "todo" && spot && o.spot === spot.id);
+    dot.style.background = colorBy(l.item);
+    if (put) done += 1;
+    return el("li", { className: moving ? "now" : put ? "placed" : "todo" }, dot, el("strong", { textContent: l.item }), el("span", { className: "where", textContent: `→ ${l.spot} 칸` }),
+      el("span", { className: "st", textContent: moving ? "옮기는 중" : put ? "담음" : now && work.view.objects && !here ? "안 보임" : "대기" }));
+  });
+  if (wait.length - (now ? 0 : 1) > 0) rows.push(el("li", { className: "none", textContent: `다음 주문 ${wait.length - (now ? 0 : 1)}건` }));
+  $("#op-items").replaceChildren(...rows);
+  work.done = now ? done : 0;
+  work.all = order.lines.length;
+  return true;
+}
+
+/** 옮길 것이 더 없을 때: 마지막 사진으로 주문이 다 찼는지 보고 「완료」로 적는다. */
+async function closeOrder() {
+  state.opResult = true;  // 답을 기다리는 동안 대기 문구로 바뀌지 않게
+  const now = ordersNow(), t = work.began ? (Date.now() - work.began) / 1000 : null;
+  const data = await api("/api/orders/finish", { seconds: t });
+  if (!data.ok) return opResult("fail", "주문을 마치지 못했습니다", ["엔지니어를 불러 주세요"], data.reason);
+  if (data.done) {
+    work.finished = now;
+    work.startText = "";
+    await gotOrders(data);
+    const next = ordersWait().length;
+    if (next) startLabel("다음 주문");
+    return opResult("ok", `주문 ${now.id} 완료`, [next ? "칸에 있는 물건을 꺼내고 「다음 주문」을 누르세요" : "칸에 있는 물건을 꺼내 주세요"]);
+  }
+  const count = {};
+  data.short.forEach((n) => { count[n] = (count[n] || 0) + 1; });
+  startLabel("계속하기");
+  return opResult("warn", `${Object.entries(count).map(([n, c]) => `${n} ${c}개`).join(", ")}가 없어요`, ["작업대 왼쪽에 놓고 「계속하기」를 누르세요"]);
+}
+
+/** 작업자 「시작」: 주문이 있으면 주문서대로, 없으면 물건마다 정한 자리로 나눈다. */
+async function startWork() {
+  state.opResult = false;
+  work.finished = null;
+  if (!ordersNow() && ordersWait().length) {
+    const data = await api("/api/orders/start", {});
+    if (!data.ok) return opResult("warn", "주문을 시작하지 못했습니다", [data.reason]);
+    await gotOrders(data);
+  }
+  work.startText = "";
+  const now = ordersNow();
+  return continuous(now ? `주문 ${now.id} (${now.who}): ${now.lines.map((l) => `${l.spot} ${l.item}`).join(", ")}` : "작업대의 물건을 정한 자리로 모두 옮깁니다.");
+}
+
+function saveText(name, text) {
+  const a = el("a", { href: URL.createObjectURL(new Blob([`\ufeff${text}`], { type: "text/csv" })), download: name });
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function wireOrder() {
+  $("#od-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const data = await api("/api/orders/add", { who: $("#od-who").value, names: picked() });
+    if (!data.ok) return;
+    Object.keys(cart).forEach((k) => delete cart[k]);
+    $("#od-say").textContent = `주문 ${data.made.id}을 받았습니다`;
+    $("#od-no").textContent = `방금 ${data.made.id}`;
+    if (!work.finished) state.opResult = false;
+    await gotOrders(data);
+    opIdle();
+  });
+  $("#od-load").addEventListener("click", () => $("#od-file").click());
+  $("#od-file").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    const raw = await file.arrayBuffer();
+    let text = new TextDecoder("utf-8").decode(raw);
+    if (text.includes("\ufffd")) text = new TextDecoder("euc-kr").decode(raw);  // 엑셀에서 저장한 CSV
+    const data = await api("/api/orders/import", { text });
+    if (!data.ok) return;
+    if ($("#alarm")) $("#alarm").hidden = true;  // 방금 잘못 고른 파일의 안내를 지운다
+    $("#od-say").textContent = `주문서에서 ${data.count}건을 읽었습니다`;
+    await gotOrders(data);
+    opIdle();
+  });
+  $("#od-save").addEventListener("click", async () => { const d = await api("/api/orders/file"); if (d.ok) saveText("orders.csv", d.text); });
+  $("#od-form-file").addEventListener("click", () => saveText("order_form.csv", `주문번호,주문자,품목,수량\r\n${work.orders.items.map((i, k) => `${k + 1},홍길동,${i.name},1`).slice(0, 1).join("\r\n")}\r\n`));
+  loadOrders();
+}

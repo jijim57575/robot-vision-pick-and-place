@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>테이프 분류 로봇</title>
+  <title>주문 담기 로봇</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="app.css">
   <link rel="stylesheet" href="shell.css">
@@ -18,9 +18,10 @@
   </svg>
 
   <header class="top">
-    <h1>테이프 분류 로봇</h1>
+    <h1>주문 담기 로봇</h1>
     <span id="mode" class="mode">모드 확인 중</span>
     <nav class="tabs" role="tablist" aria-label="화면">
+      <button type="button" role="tab" id="tab-order" data-view="order" aria-controls="view-order">주문</button>
       <button type="button" role="tab" id="tab-operator" data-view="operator" aria-controls="view-operator">작업자</button>
       <button type="button" role="tab" id="tab-manager" data-view="manager" aria-controls="view-manager">관리자</button>
       <button type="button" role="tab" id="tab-engineer" data-view="engineer" aria-controls="view-engineer">엔지니어</button>
@@ -29,6 +30,26 @@
     <button type="button" id="full" class="btn btn-ghost" title="화면 전체로 보기">전체 화면</button>
     <button type="button" id="app-stop" class="btn btn-stop">정지</button>
   </header>
+
+  <!-- 주문: 고르면 주문서(orders.csv)에 적힌다. 로봇은 움직이지 않는다 -->
+  <main id="view-order" class="view od" role="tabpanel" aria-labelledby="tab-order" hidden>
+    <section class="pane od-shop">
+      <h2>무엇을 담을까요?</h2>
+      <div id="od-items" class="od-items"></div>
+    </section>
+    <form id="od-form" class="pane od-paper">
+      <header><h2>주문서</h2><span id="od-no">새 주문</span></header>
+      <label>주문하는 분<input id="od-who" maxlength="20" autocomplete="off" placeholder="이름"></label>
+      <ol id="od-lines" class="od-lines"></ol>
+      <p class="od-sum"><span>모두</span><strong id="od-count">0개</strong></p>
+      <button type="submit" id="od-send" class="op-btn start" disabled>주문하기</button>
+      <p id="od-say" class="od-say" role="status"></p>
+    </form>
+    <section class="pane od-side">
+      <header><h2>주문 현황</h2><span class="od-tools"><button type="button" id="od-load" class="btn btn-quiet">파일 불러오기</button><button type="button" id="od-save" class="btn btn-quiet">엑셀로 받기</button><button type="button" id="od-form-file" class="btn btn-quiet">빈 양식</button></span><input type="file" id="od-file" accept=".csv,text/csv" hidden></header>
+      <ul id="od-list" class="od-list"></ul>
+    </section>
+  </main>
 
   <!-- 작업자: 카메라 화면, 3D, 진행 상황, 남은 일, 시작·정지를 한 화면에 -->
   <main id="view-operator" class="view op" role="tabpanel" aria-labelledby="tab-operator">
@@ -53,7 +74,7 @@
       <div id="twin-home-operator" class="twin-home"></div>
     </figure>
     <section class="pane op-list">
-      <h2>작업 목록</h2>
+      <h2 id="op-list-title">작업 목록</h2>
       <ol id="op-items"></ol>
       <div id="op-counts" class="op-counts"></div>
     </section>
@@ -102,15 +123,12 @@
     <section class="pane set-side">
       <div class="set-head"><h2>옮길 물건</h2><button type="button" id="set-look" class="btn btn-primary">사진 찍고 물체 찾기</button></div>
       <p id="set-msg" class="set-msg" role="status"></p>
-      <form id="set-new" class="set-new" hidden>
-        <span class="chip" id="set-new-color"></span>
-        <label>새 물체 이름 <input id="set-new-name" maxlength="16" autocomplete="off"></label>
-        <button type="submit" class="btn btn-primary">추가</button>
-      </form>
+      <div id="set-new" class="set-new" hidden></div>
       <ul id="set-items" class="set-items"></ul>
       <div class="set-foot">
         <h3>놓을 자리</h3>
-        <button type="button" id="set-spot" class="btn">추가</button>
+        <button type="button" id="set-column" class="btn">오른쪽 3칸 만들기</button>
+        <button type="button" id="set-spot" class="btn">직접 추가</button>
         <button type="button" id="set-move" class="btn">옮기기</button>
         <button type="button" id="set-unspot" class="btn">지우기</button>
         <button type="button" id="set-reset" class="btn btn-quiet">처음 설정으로</button>
@@ -262,6 +280,7 @@
 
   <figure id="twin-photo" hidden><img alt=""></figure>
   <script src="work.js"></script>
+  <script src="order.js"></script>
   <script src="app.js"></script>
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
   <script type="module" src="twin.js"></script>
