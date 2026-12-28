@@ -23,6 +23,7 @@ AT_SPOT_MM = 45.0  # 자리에서 이 안에 있는 물체는 그 자리에 놓�
 CLEAR_MM = 75.0  # 놓을 때 벌린 턱이 닿지 않도록, 자리에서 이 안에 다른 물체가 있으면 쓰지 않는다
 SPOT_GAP_MM = 85.0  # 자리 사이 거리. 실제로 나란히 놓아 본 두 자리가 약 87 mm다
 TAPE_MM = 25.0  # 자리 표시와 「사진 안에 다 보이는가」 검사에 쓰는 반지름
+DRAW_MM = 24.0  # 화면에 그리는 자리 원의 반지름. 테이프(약 22.5 mm)보다 살짝 크다
 RAISED_MM = 6.0  # 빈 작업대보다 이만큼 높으면 무언가 놓여 있다
 RELEASE_GAP_MM = 3.0  # 바닥에서 이만큼 띄워 놓는다(누르지 않게)
 COLOR_MAX = 18.0  # 등록한 색과의 차이가 이보다 크면 모르는 물체
@@ -345,13 +346,19 @@ def move_in_scene(folder: Path, region: np.ndarray, spot: dict, root: Path = ROO
     """연습 장면에서 물체(region)를 자리로 옮겨 그린다. 떠난 자리는 가까운 빈 작업대로 덮는다."""
     color, depth = cv2.imread(str(folder / "scene_color.png")), cv2.imread(str(folder / "scene_depth.tiff"), cv2.IMREAD_UNCHANGED)
     floor = cv2.imread(str(folder / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED)
-    mask = cv2.dilate((region > 0).astype(np.uint8), np.ones((9, 9), np.uint8))
+    with np.errstate(invalid="ignore"):
+        lump = (((floor - depth) > 3) | (~np.isfinite(depth) & np.isfinite(floor))).astype(np.uint8)
+    _, marks = cv2.connectedComponents(cv2.morphologyEx(lump, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8)))
+    ids = [i for i in np.unique(marks[region > 0]) if i]  # 모델 마스크가 가장자리를 놓쳐도 물체를 통째로 옮긴다
+    whole = (np.isin(marks, ids) | (region > 0)).astype(np.uint8)
+    outline, _ = cv2.findContours(whole, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    whole = cv2.drawContours(np.zeros_like(whole), [max(outline, key=cv2.contourArea)], -1, 1, cv2.FILLED)
+    mask = cv2.dilate(whole, np.ones((13, 13), np.uint8))
     x, y, w, h = cv2.boundingRect(cv2.dilate(mask, np.ones((25, 25), np.uint8)))
     x2, y2 = x + w, y + h
     part, height, soft = color[y:y2, x:x2].copy(), (floor - depth)[y:y2, x:x2].copy(), cv2.GaussianBlur(mask[y:y2, x:x2].astype(np.float32), (0, 0), 3)[..., None]
     wide = cv2.dilate(mask, np.ones((31, 31), np.uint8))
-    with np.errstate(invalid="ignore"):
-        busy = cv2.dilate(((floor - depth) > 3).astype(np.uint8), np.ones((15, 15), np.uint8))
+    busy = cv2.dilate(lump, np.ones((25, 25), np.uint8))
     best = None
     for dy in range(-600, 601, 40):  # 덮을 빈 작업대를 가까운 곳부터 찾는다
         for dx in range(-600, 601, 40):
@@ -365,7 +372,7 @@ def move_in_scene(folder: Path, region: np.ndarray, spot: dict, root: Path = ROO
     fill = color[y + best[1]:y2 + best[1], x + best[0]:x2 + best[0]] if best else np.full_like(part, np.median(color[wide == 0], axis=0).astype(np.uint8))
     color[y:y2, x:x2] = (fill * cover + part * (1 - cover)).astype(np.uint8)
     depth[wide > 0] = floor[wide > 0]
-    eye, tall = Eye(root), float(np.nanmedian(height[mask[y:y2, x:x2] > 0]))
+    eye, tall = Eye(root), float(np.nanpercentile(height[mask[y:y2, x:x2] > 0], 85))
     at = eye.to_pixel(*eye.seen(spot["x_mm"], spot["y_mm"]), eye.spot_pixel(spot, floor)[2] + tall)  # 카메라가 비스듬해 윗면은 바닥과 다른 곳에 보인다
     m = cv2.moments(mask, binaryImage=True)
     nx, ny = round(at[0] - (m["m10"] / m["m00"] - x)), round(at[1] - (m["m01"] / m["m00"] - y))

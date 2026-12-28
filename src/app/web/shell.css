@@ -153,3 +153,8 @@ select { font: inherit; min-height: 2.4rem; padding: 0 0.5rem; border: 1.5px sol
 .cal-how { margin: 0; padding-left: 1.3rem; display: grid; gap: 0.3rem; font-size: 1.05rem; }
 .cal-msg { font-size: 1.15rem; font-weight: 700; min-height: 1.7rem; }
 .cal-result { display: grid; gap: 0.5rem; } .cal-result p { display: grid; grid-template-columns: 1fr auto auto; gap: 0.8rem; align-items: baseline; padding: 0.6rem 0.9rem; border-radius: 9px; background: #eef1f3; } .cal-result strong { font-size: 1.4rem; }
+
+.set-cam > figcaption { display: flex; align-items: center; gap: 1rem; } .set-back { margin-left: auto !important; display: flex; gap: 0.2rem; }
+.set-back button { font: inherit; font-size: 0.95rem; font-weight: 700; padding: 0.25rem 0.8rem; border: 0; border-radius: 6px; background: rgba(255, 255, 255, 0.2); color: #fff; cursor: pointer; white-space: nowrap; }
+.set-back button[aria-pressed="true"] { background: #fff; color: #14507c; } .set-back button:disabled { opacity: 0.4; }
+.spot { touch-action: none; } #set-map .spot.close circle { stroke: #ff3b2f; stroke-width: 14; fill: rgba(255, 59, 47, 0.35); }

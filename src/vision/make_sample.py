@@ -44,6 +44,7 @@ def main() -> None:
         empty = color[v - r:v + r, u - 560 - r:u - 560 + r]
         new_color = cv2.seamlessClone(empty, new_color, np.full(empty.shape, 255, np.uint8), (u, v), cv2.NORMAL_CLONE)
         new_depth[v - r:v + r, u - r:u + r] = floor[v - r:v + r, u - r:u + r]
+    table = new_color.copy()
     for tape, turn, tu, tv in SCENES[n if n < 0 else n % (len(SCENES) - 1)]:
         u, v, r = TAPES[tape]
         yy, xx = np.mgrid[-r:r, -r:r]
@@ -64,6 +65,7 @@ def main() -> None:
         new_depth[area] = np.where(put, floor[area] - h, new_depth[area])
     OUT.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(OUT / "scene_color.png"), new_color)
+    cv2.imwrite(str(OUT / "table.png"), table)
     cv2.imwrite(str(OUT / "scene_depth.tiff"), new_depth)
     cv2.imwrite(str(OUT / "floor_depth.tiff"), floor)
     print(f"체험 장면 {n} 저장: {OUT.name} (실제 사진을 옮겨 붙인 합성 장면)")

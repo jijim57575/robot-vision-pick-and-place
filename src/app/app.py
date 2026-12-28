@@ -697,7 +697,7 @@ class App:
         for s in work["spots"]:
             at = eye.spot_pixel(s, floor)
             marks[s["id"]] = None if at is None else [round(at[0]), round(at[1])]
-        return {"ok": True, "job": work, "marks": marks, "r": round(job.TAPE_MM * eye.px_per_mm()), "view": self._view(), "size": [floor.shape[1], floor.shape[0]]}
+        return {"ok": True, "job": work, "marks": marks, "r": round(job.DRAW_MM * eye.px_per_mm()), "gap": round(job.SPOT_GAP_MM * eye.px_per_mm()), "table": self.image_path("table").exists(), "view": self._view(), "size": [floor.shape[1], floor.shape[0]]}
 
     def save_job(self, body: dict) -> dict:
         try:
@@ -762,6 +762,11 @@ class App:
                 raise Reply(reason)
             if name == "촬영" and not self.real:
                 self.reuse_scene = True  # 「시작」이 지금 보는 장면을 그대로 쓰게 한다
+        if body.get("table") and self.real:  # 작업 설정의 배경. 높이 기준(floor_depth.tiff)은 바꾸지 않는다
+            seen = len(self._view().get("objects", []))
+            if seen:
+                raise Reply(f"물체 {seen}개가 보입니다. 작업대를 비우고 다시 누르세요.")
+            self.image_path("table").write_bytes(self.image_path("scene").read_bytes())
         return self.get_job({})
 
     # ---------- 위치 보정 ----------
@@ -808,13 +813,15 @@ class App:
             cal["result"] = job.fit_offset(cal["pairs"])
             cal["before"] = [round(math.dist([a + b for a, b in zip(p["seen"], job.shift(old, *p["seen"]))], p["robot"]), 1) for p in cal["pairs"]]
             return {**self.calib_state({}), "done": True}
+        if not cal["at"]:  # 테이프가 놓인 곳에서 60 mm 넘게 떨어진 자리부터 시작한다
+            seen = (raw["x_mm"], raw["y_mm"])
+            far = [q for q in cal["points"] if math.dist(q["seen"], seen) > 60]
+            cal["points"] = [far[0], *(q for q in cal["points"] if q is not far[0])]
         to = job.calib_target(cal["points"][cal["next"]], cal["pairs"], _read_json(self.root / "calibration" / "offset.json") or {})
         self._check_spots_reach([{**to, "name": f"보정 {cal['next'] + 1}번"}])
         dest = {"id": f"c{cal['next']}", "name": f"보정 {cal['next'] + 1}", **{k: to[k] for k in ("x_mm", "y_mm", "z_mm")}, "gap_mm": 2.0}
         if cal["at"]:
             dest["from_xy"] = [cal["at"]["x_mm"], cal["at"]["y_mm"]]
-        if not cal["at"] and math.dist((raw["x_mm"], raw["y_mm"]), cal["points"][0]["seen"]) < 30:
-            raise Reply("테이프가 한가운데 있습니다. 첫 자리와 겹치니 4 cm쯤 옆으로 옮기고 다시 시작하세요.")
         p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest)
         if not p["ok"]:
             raise Reply(p["reason"])
@@ -948,7 +955,7 @@ class App:
     def image_path(self, name: str) -> Path | None:
         sample = "" if self.real else "sample"
         folder = self.root / "vision" / "captures" / sample
-        files = {"target": folder / "target.png", "scene": folder / "scene_color.png", "mask": folder / "target_mask.png"}
+        files = {"target": folder / "target.png", "scene": folder / "scene_color.png", "table": folder / "table.png", "mask": folder / "target_mask.png"}
         return files.get(name)
 
 
@@ -1088,6 +1095,9 @@ def main() -> None:
     app = App(ROOT, real, nooffset)
     pick_engine.reset_slots(ROOT)  # 앱을 켤 때 놓을 곳 기록을 비운다(놓을 곳은 비워 두고 시작)
     threading.Thread(target=app._get_worker, daemon=True).start()  # 앱을 켜는 동안 검출 모델을 미리 읽어 둔다
+    if not real and not app.image_path("table").exists():  # 연습: 빈 작업대 그림과 첫 장면을 만들어 둔다
+        name, folder, args, outs = app._stages()[0]
+        app.run_all.run_stage(folder, args, outs)
     server = make_server(app, port)
     url = f"http://{HOST}:{server.server_address[1]}/"
     print(f"픽앤플레이스 앱 — {'실제 장비' if real else '연습'} 모드{', calibration 보정 없음(nooffset)' if nooffset else ''}: {url}  (끝내려면 이 창에서 Ctrl+C)")

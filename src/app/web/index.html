@@ -92,7 +92,7 @@
   <!-- 작업 설정: 물체 추가, 물체마다 놓을 자리 -->
   <section id="sub-set" class="sub setup">
     <figure class="pane set-cam">
-      <figcaption id="set-guide">왼쪽 사진에서 물체나 자리를 누르세요</figcaption>
+      <figcaption><b id="set-guide">왼쪽 사진에서 물체나 자리를 누르세요</b><span class="set-back"><button type="button" data-back="table">빈 작업대</button><button type="button" data-back="scene">지금 사진</button></span></figcaption>
       <svg id="set-map" class="map" aria-label="작업대 사진. 물체와 자리를 누를 수 있습니다"></svg>
     </figure>
     <section class="pane set-side">
@@ -106,7 +106,9 @@
       <ul id="set-items" class="set-items"></ul>
       <div class="set-foot">
         <button type="button" id="set-spot" class="btn">자리 추가</button>
+        <button type="button" id="set-move" class="btn">자리 옮기기</button>
         <button type="button" id="set-unspot" class="btn btn-quiet">자리 지우기</button>
+        <button type="button" id="set-table" class="btn btn-quiet">빈 작업대 찍기</button>
         <button type="button" id="set-reset" class="btn btn-quiet">처음 설정으로</button>
       </div>
     </section>

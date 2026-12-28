@@ -3,7 +3,7 @@
 
 const VIEWS = ["operator", "manager", "engineer"];
 const STEP_NAMES = ["촬영", "찾기", "집기", "옮기기", "놓기", "복귀"];
-const work = { job: null, marks: {}, r: 100, view: {}, photo: 0, done: 0, all: 0, began: 0, ended: 0, step: -1, detail: "", chosen: "", adding: "", newObject: null, moving: null };
+const work = { job: null, marks: {}, r: 100, view: {}, photo: 0, done: 0, all: 0, began: 0, ended: 0, step: -1, detail: "", chosen: "", adding: "", newObject: null, moving: null, back: "table" };
 
 // ---------- 화면 전환 ----------
 
@@ -54,21 +54,25 @@ function tag(parent, x, y, text, fill, ink = "#fff") {
 
 function drawMap(svg, edit) {
   if (!work.job) return;
-  const [w, h] = work.size, objects = work.view.objects || [];
+  const table = edit && work.back === "table" && work.table;  // 설정 화면은 빈 작업대 위에 자리만 볼 수 있다
+  const [w, h] = work.size, objects = table ? [] : work.view.objects || [];
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
   svg.replaceChildren();
   svgAdd(svg, "rect", { width: w, height: h, class: "void" });
-  if (work.view.objects) svgAdd(svg, "image", { href: `/api/image/scene?t=${work.photo}`, width: w, height: h });
+  if (table) svgAdd(svg, "image", { href: `/api/image/table?t=${work.photo}`, width: w, height: h });
+  else if (work.view.objects) svgAdd(svg, "image", { href: `/api/image/scene?t=${work.photo}`, width: w, height: h });
   else svgAdd(svg, "text", { x: w / 2, y: h / 2, class: "void-text", "text-anchor": "middle" }, edit ? "「사진 찍고 물체 찾기」를 누르세요" : "「시작」을 누르면 카메라 사진이 나옵니다");
   for (const s of work.job.spots) {
     const at = work.marks[s.id], owner = work.job.items.find((i) => i.spots.includes(s.id));
     if (!at || (!edit && !(owner && owner.on))) continue;
     const g = svgAdd(svg, "g", { class: `spot${owner ? "" : " free"}${edit && owner && owner.id === work.chosen ? " mine" : ""}` });
-    svgAdd(g, "circle", { cx: at[0], cy: at[1], r: work.r + 14, stroke: owner ? owner.color : "#ffffff" });
+    svgAdd(g, "circle", { cx: at[0], cy: at[1], r: work.r, stroke: owner ? owner.color : "#ffffff" });
     tag(g, at[0], at[1] + work.r + 62 > h - 8 ? at[1] - work.r - 32 : at[1] + work.r + 62, owner ? `${s.name} ${owner.name}` : `${s.name} 비어 있음`, owner ? owner.color : "#44525c");
     if (edit) {
       g.setAttribute("tabindex", "0");
       g.setAttribute("role", "button");
+      g.dataset.spot = s.id;
+      if (work.adding === "move") g.addEventListener("pointerdown", (e) => dragSpot(e, s.id, g));
       const pick = (e) => { e.stopPropagation(); clickSpot(s.id); };
       g.addEventListener("click", pick);
       g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") pick(e); });
@@ -102,7 +106,7 @@ function drawMap(svg, edit) {
 async function loadJob(data) {
   const reply = data || await api("/api/job");
   if (!reply.ok) return reply;
-  Object.assign(work, { job: reply.job, marks: reply.marks, r: reply.r, view: reply.view || {}, size: reply.size, photo: work.photo + 1 });
+  Object.assign(work, { job: reply.job, marks: reply.marks, r: reply.r, gap: reply.gap, table: reply.table, view: reply.view || {}, size: reply.size, photo: work.photo + 1 });
   if (!itemOf(work.chosen)) work.chosen = work.job.items[0].id;
   paint();
   return reply;
@@ -282,8 +286,10 @@ const setSay = (text, kind = "") => { $("#set-msg").textContent = text; $("#set-
 
 function guide() {
   const item = itemOf(work.chosen);
-  $("#set-guide").textContent = work.adding === "add" ? "새 자리로 쓸 빈 곳을 누르세요" : work.adding === "remove" ? "지울 자리를 누르세요" : item ? `「${item.name}」 놓을 자리를 누르세요. 다시 누르면 빠집니다` : "물체를 고르세요";
+  $("#set-guide").textContent = work.adding === "add" ? "새 자리로 쓸 빈 곳을 누르세요" : work.adding === "move" ? "자리를 끌어서 옮기세요. 다 되면 「자리 옮기기」를 다시 누르세요" : work.adding === "remove" ? "지울 자리를 누르세요" : item ? `「${item.name}」 놓을 자리를 누르세요. 다시 누르면 빠집니다` : "물체를 고르세요";
   $("#set-spot").setAttribute("aria-pressed", String(work.adding === "add"));
+  $("#set-move").setAttribute("aria-pressed", String(work.adding === "move"));
+  document.querySelectorAll("[data-back]").forEach((b) => { b.setAttribute("aria-pressed", String(b.dataset.back === work.back)); b.disabled = b.dataset.back === "table" && !work.table; });
   $("#set-unspot").setAttribute("aria-pressed", String(work.adding === "remove"));
 }
 
@@ -301,7 +307,43 @@ async function saveJob(change, said) {
   return reply.ok;
 }
 
+/** 자리를 끌어 옮긴다. 다른 자리와 너무 가까우면 빨갛게 보이고 놓아도 제자리로 돌아간다. */
+function dragSpot(down, id, g) {
+  down.preventDefault();
+  const svg = $("#set-map"), at = (e) => new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+  const from = at(down), [u, v] = work.marks[id];
+  let to = [u, v], close = false;
+  g.setPointerCapture(down.pointerId);
+  const move = (e) => {
+    const p = at(e);
+    to = [u + p.x - from.x, v + p.y - from.y];
+    close = work.job.spots.some((s) => s.id !== id && work.marks[s.id] && Math.hypot(work.marks[s.id][0] - to[0], work.marks[s.id][1] - to[1]) < work.gap);
+    g.setAttribute("transform", `translate(${to[0] - u} ${to[1] - v})`);
+    g.classList.toggle("close", close);
+    setSay(close ? "다른 자리와 너무 가깝습니다. 그리퍼가 옆 물체에 닿습니다" : "", close ? "fail" : "");
+  };
+  g.addEventListener("pointermove", move);
+  g.addEventListener("pointerup", async () => {
+    g.removeEventListener("pointermove", move);
+    if (Math.hypot(to[0] - u, to[1] - v) < 4) return;
+    const spot = close ? null : await api("/api/job/spot", { u: to[0], v: to[1] });
+    if (!spot || !spot.ok) {
+      if (spot) setSay(spot.reason, "fail");
+      paint();
+      return;
+    }
+    await saveJob((j) => Object.assign(j.spots.find((s) => s.id === id), { x_mm: spot.x_mm, y_mm: spot.y_mm }), `${spotName(id)} 자리를 옮겼습니다`);
+  }, { once: true });
+}
+
+function setMode(mode) {
+  work.adding = work.adding === mode ? "" : mode;
+  if (work.adding && work.table) work.back = "table";
+  paint();
+}
+
 function clickSpot(id) {
+  if (work.adding === "move") return undefined;
   const s = spotOf(id);
   if (work.adding === "remove") {
     work.adding = "";
@@ -374,6 +416,7 @@ async function look() {
   setSay("사진을 찍고 물체를 찾는 중입니다. 로봇은 움직이지 않습니다");
   const data = await busy("물체를 찾는 중", () => api("/api/job/look", {}));
   if (!data.ok) return setSay(data.reason, "fail");
+  work.back = "scene";
   await loadJob(data);
   state.opResult = false;
   opIdle();
@@ -415,7 +458,7 @@ function showCalib(data) {
   $("#cal-result").replaceChildren(...[["지금 보정", now], ["새 보정", next]].map(([name, e]) => el("p", {}, el("span", { textContent: name }), el("strong", { textContent: `평균 ${mean(e).toFixed(1)} mm` }), el("span", { textContent: `최대 ${Math.max(...e).toFixed(1)} mm` }))));
   const good = mean(next) < mean(now) && Math.max(...next) < 6;
   $("#cal-save").disabled = !good || !state.real || Boolean(data.saved);
-  $("#cal-msg").textContent = data.saved ? "새 보정 값을 쓰고 있습니다. 앞 값은 파일로 남겼습니다" : !good ? "새 값이 더 낫지 않습니다. 그대로 두고, 테이프가 흔들리지 않았는지 본 뒤 다시 해 보세요" : state.real ? "새 값이 더 정확합니다. 「새 보정 값 쓰기」를 누르세요" : "연습 모드라 저장하지 않습니다";
+  $("#cal-msg").textContent = data.saved ? "새 보정 값을 쓰고 있습니다. 앞 값은 파일로 남겼습니다" : !state.real ? "연습 모드는 순서를 익히는 용도입니다. 그림으로 만든 장면이라 값은 저장하지 않습니다" : !good ? "새 값이 더 낫지 않습니다. 그대로 두고, 테이프가 흔들리지 않았는지 본 뒤 다시 해 보세요" : "새 값이 더 정확합니다. 「새 보정 값 쓰기」를 누르세요";
 }
 
 async function runCalib() {
@@ -514,8 +557,19 @@ function wireWork() {
   $("#mg-save").addEventListener("click", saveRuns);
   $("#set-map").addEventListener("click", clickPhoto);
   $("#set-look").addEventListener("click", look);
-  $("#set-spot").addEventListener("click", () => { work.adding = work.adding === "add" ? "" : "add"; guide(); });
-  $("#set-unspot").addEventListener("click", () => { work.adding = work.adding === "remove" ? "" : "remove"; guide(); });
+  $("#set-spot").addEventListener("click", () => setMode("add"));
+  $("#set-move").addEventListener("click", () => setMode("move"));
+  $("#set-unspot").addEventListener("click", () => setMode("remove"));
+  document.querySelectorAll("[data-back]").forEach((b) => b.addEventListener("click", () => { work.back = b.dataset.back; paint(); }));
+  $("#set-table").addEventListener("click", async () => {
+    if (!state.real) return setSay("연습 모드는 준비된 빈 작업대 사진을 씁니다", "ok");
+    setSay("빈 작업대를 찍는 중입니다. 로봇은 움직이지 않습니다");
+    const data = await busy("빈 작업대를 찍는 중", () => api("/api/job/look", { table: true }));
+    await loadJob(data.ok ? data : undefined);
+    work.back = "table";
+    paint();
+    return setSay(data.ok ? "빈 작업대 사진을 바꿨습니다" : data.reason, data.ok ? "ok" : "fail");
+  });
   $("#set-reset").addEventListener("click", async () => {
     if (!(await confirmDialog("처음 설정으로 되돌립니다", "추가한 물체와 자리가 사라집니다. 지금 설정은 파일로 남습니다.", [], "되돌리기"))) return;
     const data = await api("/api/job/reset", {});
