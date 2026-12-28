@@ -383,7 +383,7 @@ def _read_offset(move_path: ModuleType, d6: Path, real: bool) -> dict | None:
 
 def _check_spots(move_path: ModuleType, target: dict, place: dict) -> None:
     """gripper pick_place.py와 같은 검사: 같은 자리, SAFE_Z."""
-    if math.dist((target["x_mm"], target["y_mm"]), (place["x_mm"], place["y_mm"])) < move_path.SAME_SPOT_MM:
+    if not place.get("near_ok") and math.dist((target["x_mm"], target["y_mm"]), (place["x_mm"], place["y_mm"])) < move_path.SAME_SPOT_MM:
         raise SystemExit("물체와 놓을 곳이 같은 자리입니다. 물체를 집을 자리에 두고 다시 실행하세요. 연습 장면에서 멈췄으면 다른 장면 번호로 실행합니다(예: python run_all.py 1).")
     for label, spot in (("물체 가장 높은 곳", target), ("놓을 곳 윗면", place)):
         if spot["z_mm"] + move_path.DOWN_MM >= move_path.SAFE_Z_MM:
@@ -488,6 +488,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         key = name if name in by_class else "default"  # 클래스별 놓을 곳이 없으면 앱 놓을 곳 화면·M11과 같은 이름
         point = move_path.choose_place(place, name)
         if dest is not None:  # 앱의 작업 설정이 고른 자리. 높이는 그 자리 작업대 + 물체 높이 + 조금 띄움
+            place = {**place, "near_ok": bool(dest.get("from_xy"))}  # 위치 보정은 방금 놓은 테이프를 가까이 옮겨도 된다
             key, point = dest["id"], {**place, "x_mm": dest["x_mm"], "y_mm": dest["y_mm"], "z_mm": round(dest["z_mm"] + raw["height_mm"] + dest["gap_mm"], 1)}
         color = _tape_color(root, real) if dest is None and key in SECOND_SPOT else None
         if color == "보라" and SECOND_SPOT[key] in by_class:  # 모델은 테이프 색을 구분하지 않으므로 마스크 안 색으로 나눈다. 보라는 두 번째 자리
