@@ -25,6 +25,7 @@ import contextlib
 import csv
 import importlib
 import importlib.util
+import dataclasses
 import json
 import math
 import secrets
@@ -73,6 +74,7 @@ LOG_HEADER = [
     "grip_z_mm", "place_x_mm", "place_y_mm", "expected_total_s", "actual_total_s", "do_on_waypoint", "do_off_waypoint",
     "completed", "result", "wait_ok", "overrides",
 ]
+CARRY_UP_MM = 45.0  # 위치 보정에서 테이프를 옮길 때 손가락 끝을 테이프 윗면보다 이만큼 위에 둔다
 SETTING_KEYS = ("SAFE_Z_MM", "DOWN_MM", "TRAVEL_MM_S", "NEAR_MM_S", "JAW_OFFSET_FROM_TOOL_X_DEG", "WRIST_RZ_RANGE_DEG")
 JAW_DRAW_LENGTH_MM = 28.0  # gripper gripper_io.py의 JAW_LENGTH_MM이 비어 있을 때 디지털 트윈이 그리는 턱 길이(도면의 턱 막대 길이. motion path_sim.py와 같은 값)
 MISMATCH = "확인 번호가 맞지 않습니다. 경로를 다시 만든 뒤 새 확인 번호로 동작하세요. 로봇은 움직이지 않았습니다."
@@ -431,6 +433,17 @@ def _rows(move_path: ModuleType, path: list[tuple]) -> list[dict]:
     ]
 
 
+def _carry_low(root: Path | None, real: bool, move_path: ModuleType, limits, path: list[tuple], z_mm: float) -> list[tuple]:
+    """들고 옮기는 3번·4번을 z_mm까지만 든 경로. 낮은 길이 도달·충돌 검사에 걸리면 원래 높은 길을 그대로 돌려준다."""
+    low = [(name, dataclasses.replace(p, z_mm=min(p.z_mm, z_mm)), speed) if n in (3, 4) else (name, p, speed) for n, (name, p, speed) in enumerate(path, 1)]
+    try:
+        _check_reach(root, real, move_path, limits, low)
+        _check_clearance(root, move_path, limits, low)
+    except SystemExit:
+        return path
+    return low
+
+
 def _check_reach(root: Path | None, real: bool, move_path: ModuleType, limits, path: list[tuple]) -> None:
     """경유점마다, 실제 장비면 홈으로 가기 전에 올라가는 자리까지 모델 팔이 닿는지 본다. 닿지 않으면 SystemExit."""
     poses = [pose for _, pose, _ in path]
@@ -527,6 +540,8 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         _lap("집는 깊이 검사")
         if depth is not None:
             used["GRIP_DEPTH_MM"] = depth
+        if dest is not None and dest.get("from_xy"):  # 위치 보정: 작업대에 테이프 하나뿐이라 끝까지 들지 않고 낮게 옮긴다
+            path = _carry_low(root, real, move_path, limits, path, target["z_mm"] + CARRY_UP_MM)
         try:
             move_path.check_path(path, limits)
         except robot_io.SafetyError as e:

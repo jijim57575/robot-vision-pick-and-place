@@ -43,6 +43,7 @@ import readiness
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent  # src/
 APP_DIR = HERE / "web"
+SPEED_LOW_MM_S, SPEED_TOP_MM_S = 10, 100  # 화면에서 고를 수 있는 이동 속도
 HOME_RZ_DEG = -95.16  # 촬영 자세의 손목 각도. 사진 각도와는 상관없고, 집기 시험을 통과한 턱 방향을 그대로 쓴다
 TABLE_Z_MM = 7.6  # 작업대(타공판) 윗면의 로봇 좌표 높이. 카메라가 처지기 전 빈 작업대 사진에서 잰 값
 HOST = "127.0.0.1"
@@ -192,8 +193,29 @@ class App:
 
     def state(self, _body: dict) -> dict:
         return {
-            "ok": True, "real": self.real, "busy": self.lock.locked(), "moved": self.moved, "stage": self.stage, "where": pick_engine.NOW["where"],
+            "ok": True, "real": self.real, "busy": self.lock.locked(), "moved": self.moved, "stage": self.stage, "where": pick_engine.NOW["where"], "speed": self._speed(), "speed_max": SPEED_TOP_MM_S,
         }
+
+    def _speed(self) -> float | None:
+        return (_read_json(self.root / "app" / "pick_settings.json") or {}).get("TRAVEL_MM_S")
+
+    def set_speed(self, body: dict) -> dict:
+        """이동 속도(mm/s)를 바꾼다. 다음에 만드는 경로부터 쓴다. 로봇 속도 상한(robot.json)도 같은 값으로 둬 이보다 빠른 이동은 막힌다."""
+        try:
+            speed = round(float(body.get("speed")))
+        except (TypeError, ValueError):
+            raise Reply("속도를 숫자로 적으세요.") from None
+        if not SPEED_LOW_MM_S <= speed <= SPEED_TOP_MM_S:
+            raise Reply(f"속도는 {SPEED_LOW_MM_S}~{SPEED_TOP_MM_S} mm/s로 정하세요.")
+        for path, keys in ((self.root / "calibration" / "robot.json", ("speed_max_mm_s",)), (self.root / "app" / "pick_settings.json", ("TRAVEL_MM_S", "NEAR_MM_S"))):
+            data = _read_json(path)
+            if data is None:
+                raise Reply(f"{path.name}을 읽지 못해 속도를 바꾸지 않았습니다.")
+            data.update(dict.fromkeys(keys, float(speed)))
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        pick_engine.discard()
+        print(f"이동 속도: {speed} mm/s", flush=True)
+        return {"ok": True, "speed": speed}
 
     def check(self, _body: dict) -> dict:
         items = readiness.run_all(self.root, self.real, self.nooffset)
@@ -1233,7 +1255,7 @@ POST_ROUTES = {
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed,
 }
 
 

@@ -61,7 +61,7 @@ function showAlarm(text) {
   if (!text) return;
   const close = el("button", { type: "button", textContent: "닫기" });
   close.addEventListener("click", () => { bar.hidden = true; });
-  bar.replaceChildren(el("strong", { textContent: "멈췄습니다" }), el("span", { textContent: text }), close);
+  bar.replaceChildren(el("strong", { textContent: "안 됐습니다" }), el("span", { textContent: text }), close);
 }
 
 /** 알림 상자: kind = ok | fail | warn | info. detail은 접어 둔 「자세히」에 들어간다. */

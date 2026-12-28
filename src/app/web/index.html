@@ -79,15 +79,19 @@
   <!-- 엔지니어: 탭으로 나눈 단계별 실행, 3D, 준비 점검, 장비 시험, 시간 기록 -->
   <div id="view-engineer" class="view eng" role="tabpanel" aria-labelledby="tab-engineer" hidden>
     <nav class="subtabs" aria-label="엔지니어 메뉴">
-      <button type="button" data-sub="set">물건·칸 설정</button>
-      <button type="button" data-sub="calib">위치 보정</button>
+      <button type="button" data-sub="check"><i>1</i>준비 점검 <span id="check-pill" class="pill">확인 중</span></button>
+      <button type="button" data-sub="calib"><i>2</i>위치 보정</button>
+      <button type="button" data-sub="set"><i>3</i>물건·칸 설정</button>
+      <span class="gap" aria-hidden="true"></span>
       <button type="button" data-sub="run">단계별 실행</button>
       <button type="button" data-sub="twin">3D 보기</button>
-      <button type="button" data-sub="check">준비 점검 <span id="check-pill" class="pill">확인 중</span></button>
       <button type="button" data-sub="test">장비 시험</button>
       <button type="button" data-sub="time">시간 기록</button>
-      <p id="summary" class="hint" aria-live="polite"></p>
       <p id="busy" class="bar-busy" hidden><svg class="ic"><use href="#i-run"/></svg><span id="busy-text">실행 중</span></p>
+      <p id="summary" class="hint" aria-live="polite"></p>
+      <form id="speed" class="speed" aria-label="로봇 이동 속도">
+        <span>속도</span><button type="button" data-add="-10">−10</button><button type="button" data-add="-1">−1</button><input id="speed-in" type="number" min="10" max="100" step="1" inputmode="numeric" aria-label="속도 mm/s"><button type="button" data-add="1">+1</button><button type="button" data-add="10">+10</button><span>mm/s</span>
+      </form>
     </nav>
   <!-- 작업 설정: 물체 추가, 물체마다 놓을 자리 -->
   <section id="sub-set" class="sub setup">
@@ -96,7 +100,7 @@
       <svg id="set-map" class="map" aria-label="작업대 사진. 물체와 자리를 누를 수 있습니다"></svg>
     </figure>
     <section class="pane set-side">
-      <div class="set-head"><h2>옮길 물체</h2><button type="button" id="set-look" class="btn btn-primary">사진 찍고 물체 찾기</button></div>
+      <div class="set-head"><h2>옮길 물건</h2><button type="button" id="set-look" class="btn btn-primary">사진 찍고 물체 찾기</button></div>
       <p id="set-msg" class="set-msg" role="status"></p>
       <form id="set-new" class="set-new" hidden>
         <span class="chip" id="set-new-color"></span>
@@ -105,11 +109,12 @@
       </form>
       <ul id="set-items" class="set-items"></ul>
       <div class="set-foot">
-        <button type="button" id="set-spot" class="btn">자리 추가</button>
-        <button type="button" id="set-move" class="btn">자리 옮기기</button>
-        <button type="button" id="set-unspot" class="btn btn-quiet">자리 지우기</button>
-        <button type="button" id="set-table" class="btn btn-quiet">빈 작업대 찍기</button>
+        <h3>놓을 자리</h3>
+        <button type="button" id="set-spot" class="btn">추가</button>
+        <button type="button" id="set-move" class="btn">옮기기</button>
+        <button type="button" id="set-unspot" class="btn">지우기</button>
         <button type="button" id="set-reset" class="btn btn-quiet">처음 설정으로</button>
+        <button type="button" id="set-done" class="op-btn start">설정 끝, 작업자 화면으로</button>
       </div>
     </section>
   </section>
@@ -119,23 +124,38 @@
         <svg id="cal-map" class="map" role="img" aria-label="보정 자리"></svg>
       </figure>
       <div class="pane cal-side">
-        <details class="home-move">
-          <summary>촬영 자세 옮기기 (검은 테이프가 사진에 걸릴 때)</summary>
-          <p>먼저 <strong>작업대를 완전히 비우세요.</strong> 사진에서 보고 싶은 쪽을 누르면 5 mm씩 늘어납니다.</p>
-          <div class="arrows"><button type="button" data-move="0,5">← 왼쪽</button><button type="button" data-move="5,0">↑ 위</button><button type="button" data-move="-5,0">↓ 아래</button><button type="button" data-move="0,-5">오른쪽 →</button></div>
-          <label class="estop"><input type="checkbox" id="move-turn"><span>사진 속 타공판이 똑바로 보이게 팔 각도 맞추기</span></label>
-          <p id="move-sum" class="cal-msg">아직 정하지 않았습니다</p>
-          <button type="button" id="move-go" class="btn btn-primary" disabled>옮기고 빈 작업대 찍기 (로봇이 움직임)</button>
-          <div id="move-look" class="move-look" hidden><figure><img data-shot="table_before" alt="옮기기 전 사진"><figcaption>옮기기 전</figcaption></figure><figure><img data-shot="scene" alt="옮긴 뒤 사진"><figcaption>옮긴 뒤</figcaption></figure></div>
-          <button type="button" id="floor-go" class="btn btn-quiet">빈 작업대 다시 찍기</button>
-        </details>
-        <h2>위치 보정</h2>
-        <ol class="cal-how"><li>작업대를 비우고 테이프를 <strong>하나만</strong>, 가운데에서 조금 비켜 놓으세요.</li><li>펜던트에서 브리지 스크립트를 실행해 두세요.</li><li>한 사람은 비상정지에 손을 올리세요. 로봇이 계속 움직입니다.</li><li>로봇 몸에 가까운 곳과 사진 가장자리로는 가지 않습니다.</li></ol>
-        <button type="button" id="cal-check" class="btn btn-primary">지금 보정이 맞는지 확인 (3곳, 약 2분)</button>
-        <button type="button" id="cal-go" class="op-btn start">처음부터 보정 (약 7분)</button>
         <p id="cal-msg" class="cal-msg" role="status"></p>
-        <div id="cal-result" class="cal-result" hidden></div>
-        <button type="button" id="cal-save" class="btn btn-primary" hidden>새 보정 값 쓰기</button>
+        <details class="cal-step" data-step="1">
+          <summary><i>1</i>빈 작업대 찍기</summary>
+          <p>작업대를 <strong>완전히 비우고</strong> 누르세요. 카메라 기울기도 이때 맞춥니다. 로봇은 움직이지 않습니다.</p>
+          <button type="button" id="floor-go" class="btn btn-primary">빈 작업대 찍기</button>
+          <button type="button" id="cal-skip" class="btn btn-quiet">이미 찍었습니다. 다음으로</button>
+          <details class="home-move">
+            <summary>사진이 비스듬하거나 검은 테이프가 보일 때</summary>
+            <p>보고 싶은 쪽을 누르면 5 mm씩 늘어납니다. 똑바로 맞추기를 켜면 좌우 위치는 각도에 따라 정해집니다.</p>
+            <div class="arrows"><button type="button" data-move="0,5">← 왼쪽</button><button type="button" data-move="5,0">↑ 위</button><button type="button" data-move="-5,0">↓ 아래</button><button type="button" data-move="0,-5">오른쪽 →</button></div>
+            <label class="estop"><input type="checkbox" id="move-turn"><span>타공판이 똑바로 보이게 맞추기</span></label>
+            <button type="button" id="move-go" class="btn btn-primary" disabled>옮기고 찍기 (로봇이 움직임)</button>
+            <p id="move-sum" class="cal-msg">아직 정하지 않았습니다</p>
+            <div id="move-look" class="move-look" hidden><figure><img data-shot="table_before" alt="옮기기 전 사진"><figcaption>옮기기 전</figcaption></figure><figure><img data-shot="scene" alt="옮긴 뒤 사진"><figcaption>옮긴 뒤</figcaption></figure></div>
+          </details>
+        </details>
+        <details class="cal-step" data-step="2">
+          <summary><i>2</i>9곳에 놓아 보며 재기</summary>
+          <p>테이프를 <strong>하나만</strong> 가운데에서 조금 비켜 놓으세요. 펜던트 브리지 스크립트를 실행하고, 한 사람은 비상정지에 손을 올리세요.</p>
+          <button type="button" id="cal-go" class="op-btn start">보정 시작 (약 5분)</button>
+        </details>
+        <details class="cal-step" data-step="3">
+          <summary><i>3</i>결과 보고 저장하기</summary>
+          <div id="cal-result" class="cal-result" hidden></div>
+          <button type="button" id="cal-save" class="op-btn start" hidden>새 보정 값 쓰기</button>
+        </details>
+        <details class="cal-step" data-step="4">
+          <summary><i>4</i>맞는지 확인하기</summary>
+          <p>테이프는 그대로 두세요. 저장한 값으로 3곳에 놓아 보고 실제 오차를 잽니다.</p>
+          <button type="button" id="cal-check" class="op-btn start">확인 시작 (3곳, 약 2분)</button>
+          <button type="button" id="cal-next" class="btn btn-quiet">다음: 물건·칸 설정 →</button>
+        </details>
       </div>
     </section>
     <section id="sub-run" class="sub panel" hidden>

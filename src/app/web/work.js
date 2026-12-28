@@ -25,7 +25,7 @@ function showSub(name) {
   document.querySelectorAll(".sub").forEach((s) => { s.hidden = s.id !== `sub-${name}`; });
   document.querySelectorAll("[data-sub]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.sub === name)));
   if (work.job) paint();
-  if (name === "calib" && !state.cont) api("/api/calib").then((d) => d.ok && showCalib(d));
+  if (name === "calib" && !state.cont) api("/api/calib").then((d) => { if (d.ok) { showCalib(d); calStep(d.saved ? 4 : d.result && !d.check ? 3 : 1); } });
 }
 
 // ---------- 사진 위에 물체와 자리 그리기 ----------
@@ -468,6 +468,16 @@ async function loadPick() {
 
 // ---------- 위치 보정 ----------
 
+/** 보정 네 단계 가운데 지금 할 것만 펼친다. 앞 단계는 끝난 표시를 한다. */
+function calStep(n) {
+  document.querySelectorAll(".cal-step").forEach((d) => {
+    const k = Number(d.dataset.step);
+    d.open = k === n;
+    d.classList.toggle("done", k < n);
+    d.classList.toggle("now", k === n);
+  });
+}
+
 /** offset.json이 사진 좌표에 더하는 값. 서버 job.shift와 같은 식. */
 function offsetAt(o, [x, y]) {
   const s = o.x0_mm == null ? 0 : x - o.x0_mm, q = o.y0_mm == null ? 0 : y - o.y0_mm;
@@ -522,7 +532,6 @@ const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
 function showCalib(data) {
   drawCalib(data);
   $("#cal-result").hidden = $("#cal-save").hidden = !data.result;
-  $(".cal-side").classList.toggle("has-result", Boolean(data.result));
   if (!data.result) return;
   const now = data.before, next = data.result.error_mm;
   $("#cal-result").replaceChildren(...[["지금 보정", now], ["새 보정", next]].map(([name, e]) => el("p", {}, el("span", { textContent: name }), el("strong", { textContent: `평균 ${mean(e).toFixed(1)} mm` }), el("span", { textContent: `최대 ${Math.max(...e).toFixed(1)} mm` }))));
@@ -532,7 +541,7 @@ function showCalib(data) {
   $("#cal-result").append(table);
   const good = data.result.n >= 6 && mean(next) < mean(now) && Math.max(...next) < 6;
   $("#cal-save").disabled = !good || !state.real || Boolean(data.saved);
-  $("#cal-msg").textContent = data.saved ? "새 보정 값을 쓰고 있습니다. 맞는지 보려면 「지금 보정 확인」으로 3곳에 실제로 놓아 보세요" : !state.real ? "연습 모드는 순서를 익히는 용도입니다. 그림으로 만든 장면이라 값은 저장하지 않습니다" : !good ? "새 값이 더 낫지 않습니다. 그대로 두고, 테이프가 흔들리지 않았는지 본 뒤 다시 해 보세요" : "새 값이 더 정확합니다. 「새 보정 값 쓰기」를 누르세요";
+  $("#cal-msg").textContent = data.saved ? "새 보정 값을 쓰고 있습니다. 4번에서 실제로 맞는지 확인하세요" : !state.real ? "연습 모드는 순서를 익히는 용도입니다. 그림으로 만든 장면이라 값은 저장하지 않습니다" : !good ? "새 값이 더 낫지 않습니다. 그대로 두고, 테이프가 흔들리지 않았는지 본 뒤 다시 해 보세요" : "새 값이 더 정확합니다. 아래에서 저장하세요";
 }
 
 const DOING = ["테이프 위로 가는 중", "집으러 내려가는 중", "집어서 들어 올리는 중", "새 자리 위로 옮기는 중", "내려놓는 중", "놓고 올라오는 중"];
@@ -547,7 +556,7 @@ function doing(s, moving) {
 }
 
 async function runCalib(check) {
-  if (!(await confirmDialog(`로봇이 약 ${check ? 2 : 7}분 동안 움직입니다`, "테이프 하나를 여러 곳에 옮기며 사진을 찍습니다.", ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "작업대에 테이프가 하나만 있습니다"], "네, 시작합니다"))) return;
+  if (!(await confirmDialog(`로봇이 약 ${check ? 2 : 5}분 동안 움직입니다`, "테이프 하나를 여러 곳에 옮기며 사진을 찍습니다.", ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "작업대에 테이프가 하나만 있습니다"], "네, 시작합니다"))) return;
   const began = Date.now();
   let step = "", ended = false, moving = false;
   const tick = setInterval(async () => {
@@ -562,6 +571,7 @@ async function runCalib(check) {
     $("#cal-now").classList.toggle("stopped", bad);
     if (bad) document.querySelectorAll("#cal-map text").forEach((t) => { if (t.textContent === "가는 중") t.textContent = "멈춤"; });
   };
+  calStep(check ? 4 : 2);
   state.cont = true;
   state.stopAsked = false;
   try {
@@ -572,8 +582,8 @@ async function runCalib(check) {
       if (!seen.ok) return say(`멈췄습니다: ${seen.reason}`, true);
       work.calMoving = !seen.done;
       showCalib(seen);
-      if (seen.done && check) return say(`3곳에서 평균 ${mean(seen.pairs.map((p) => p.error)).toFixed(1)} mm, 최대 ${Math.max(...seen.pairs.map((p) => p.error)).toFixed(1)} mm 빗나갑니다. ${Math.max(...seen.pairs.map((p) => p.error)) < 4 ? "지금 보정을 그대로 써도 됩니다" : "처음부터 보정하세요"}`);
-      if (seen.done) { $("#cal-now").textContent = `${seen.pairs.length}곳을 모두 쟀습니다. 오른쪽 결과를 보세요`; return undefined; }
+      if (seen.done && check) return say(`3곳에서 평균 ${mean(seen.pairs.map((p) => p.error)).toFixed(1)} mm, 최대 ${Math.max(...seen.pairs.map((p) => p.error)).toFixed(1)} mm 빗나갑니다. ${Math.max(...seen.pairs.map((p) => p.error)) < 4 ? "이대로 쓰면 됩니다. 다음은 물건·칸 설정입니다" : "2번부터 다시 보정하세요"}`);
+      if (seen.done) { calStep(3); $("#cal-now").textContent = `${seen.pairs.length}곳을 모두 쟀습니다. 오른쪽에서 저장하세요`; return undefined; }
       if (state.stopAsked) return say("정지했습니다. 다시 하려면 처음부터 시작하세요");
       const last = seen.pairs[seen.pairs.length - 1];
       step = `${seen.pairs.length + 1} / ${seen.points.length}번`;
@@ -608,10 +618,12 @@ function showHomeMove() {
 
 async function floorDone(data, said) {
   const t = data.tilt, plate = t == null ? "" : Math.abs(t) < 1 ? `. 사진이 똑바릅니다(기울기 ${Math.abs(t)}°)` : `. 아직 ${Math.abs(t)}° 기울었습니다`;
-  $("#move-sum").textContent = data.ok ? said + plate + (data.level && data.level.fixed ? `. 카메라 기울기 ${data.level.lean}°를 계산에 반영했습니다. 위치 보정을 다시 하세요` : "") : data.reason;
+  const text = data.ok ? said + plate + (data.level && data.level.fixed ? `. 카메라 기울기 ${data.level.lean}°를 계산에 반영했습니다. 위치 보정을 다시 하세요` : "") : data.reason;
+  $("#move-sum").textContent = $("#cal-msg").textContent = text;
   await loadJob(data.ok ? data : undefined);
   await loadReadiness();
   drawCalib({});
+  if (data.ok && !data.moved) calStep(2);
 }
 
 async function moveHome() {
@@ -626,6 +638,28 @@ async function moveHome() {
   await floorDone(data, `옮겼습니다: ${did.join(", ")}${data.tilt_before == null ? "" : ` (옮기기 전 기울기 ${Math.abs(data.tilt_before)}°)`}`);
   $("#move-look").hidden = !data.moved;
   if (data.moved) document.querySelectorAll("#move-look img").forEach((i) => { i.src = `/api/image/${i.dataset.shot}?t=${Date.now()}`; });
+}
+
+// ---------- 속도 ----------
+
+const SPEED_ASK = 50;  // 이보다 빠르게 올릴 때는 한 번 확인한다
+
+function showSpeed(v) {
+  if (v == null) return;
+  work.speed = v;
+  $("#speed-in").value = v;
+}
+
+/** 속도를 바꾼다. 지금보다 빠르고 SPEED_ASK를 넘으면 한 번 확인한다. 움직이는 중에는 바꾸지 않는다. */
+async function setSpeed(want) {
+  const v = Math.round(Math.max(10, Math.min(100, Number(want) || work.speed)));
+  if (v === work.speed) return showSpeed(v);
+  if (state.busy || state.cont) { showSpeed(work.speed); return showAlarm("로봇이 움직이는 중에는 속도를 바꿀 수 없습니다. 정지한 뒤 바꾸세요."); }
+  if (state.real && v > work.speed && v > Math.max(SPEED_ASK, work.speedOk || 0) && !(await confirmDialog(`속도를 ${v} mm/s로 올립니다`, `지금은 ${work.speed} mm/s입니다. 다음 이동부터 빨라집니다.`, ["비상정지에 손을 올린 사람이 있습니다", "바꾼 뒤 첫 한 개는 지켜봅니다"], "올리기"))) return showSpeed(work.speed);
+  const data = await api("/api/speed", { speed: v });
+  if (data.ok) { state.plan = null; work.speedOk = Math.max(work.speedOk || 0, v); }
+  showSpeed(data.ok ? data.speed : work.speed);
+  return refreshButtons();
 }
 
 // ---------- 관리자 ----------
@@ -709,6 +743,7 @@ function wireWork() {
     const data = await api("/api/calib/save", {});
     if (!data.ok) { $("#cal-msg").textContent = data.reason; return; }
     showCalib(data);
+    calStep(4);
     loadReadiness();
     loadJob();
   });
@@ -720,15 +755,18 @@ function wireWork() {
   $("#set-move").addEventListener("click", () => setMode("move"));
   $("#set-unspot").addEventListener("click", () => setMode("remove"));
   document.querySelectorAll("[data-back]").forEach((b) => b.addEventListener("click", () => { work.back = b.dataset.back; paint(); }));
-  $("#set-table").addEventListener("click", async () => {
-    if (!state.real) return setSay("연습 모드는 준비된 빈 작업대 사진을 씁니다", "ok");
-    setSay("빈 작업대를 찍는 중입니다. 로봇은 움직이지 않습니다");
-    const data = await busy("빈 작업대를 찍는 중", () => api("/api/job/look", { table: true }));
-    await loadJob(data.ok ? data : undefined);
-    work.back = "table";
-    paint();
-    return setSay(data.ok ? "빈 작업대 사진을 바꿨습니다" : data.reason, data.ok ? "ok" : "fail");
-  });
+  api("/api/state").then((s) => showSpeed(s.speed));
+  $("#speed").addEventListener("submit", (e) => { e.preventDefault(); $("#speed-in").blur(); });  // 값이 바뀌면 change가 저장한다
+  $("#speed-in").addEventListener("change", (e) => setSpeed(e.target.value));
+  document.querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () => setSpeed(work.speed + Number(b.dataset.add))));
+  $("#cal-skip").addEventListener("click", () => calStep(2));
+  $("#cal-next").addEventListener("click", () => showSub("set"));
+  $("#set-done").addEventListener("click", () => showView("operator"));
+  document.querySelectorAll(".cal-step > summary").forEach((s) => s.addEventListener("click", (e) => {  // 한 번에 하나만 펼친다
+    e.preventDefault();
+    const d = s.parentElement;
+    document.querySelectorAll(".cal-step").forEach((x) => { x.open = x === d && !d.open; });
+  }));
   $("#set-reset").addEventListener("click", async () => {
     if (!(await confirmDialog("처음 설정으로 되돌립니다", "추가한 물체와 자리가 사라집니다. 지금 설정은 파일로 남습니다.", [], "되돌리기"))) return;
     const data = await api("/api/job/reset", {});
