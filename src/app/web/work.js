@@ -498,23 +498,27 @@ function showCalib(data) {
 
 async function runCalib(check) {
   if (!(await confirmDialog(`로봇이 약 ${check ? 2 : 7}분 동안 움직입니다`, "테이프 하나를 여러 곳에 옮기며 사진을 찍습니다.", ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "작업대에 테이프가 하나만 있습니다"], "네, 시작합니다"))) return;
-  const say = (text) => { $("#cal-msg").textContent = text; };
+  const say = (text, bad = false) => {  // 큰 제목에도 같이 적어, 멈췄는데 가는 중으로 보이지 않게 한다
+    $("#cal-msg").textContent = $("#cal-now").textContent = text;
+    $("#cal-now").classList.toggle("stopped", bad);
+    if (bad) document.querySelectorAll("#cal-map text").forEach((t) => { if (t.textContent === "가는 중") t.textContent = "멈춤"; });
+  };
   state.cont = true;
   state.stopAsked = false;
   try {
     for (let i = 0; i < 12; i += 1) {
       say(i ? "방금 놓은 자리를 재는 중입니다" : "테이프를 찾는 중입니다");
       const seen = await busy("사진으로 재는 중", () => api("/api/calib/measure", { first: i === 0, check }));
-      if (!seen.ok) return say(seen.reason);
+      if (!seen.ok) return say(`멈췄습니다: ${seen.reason}`, true);
       work.calMoving = !seen.done;
       showCalib(seen);
       if (seen.done && check) return say(`3곳에서 평균 ${mean(seen.pairs.map((p) => p.error)).toFixed(1)} mm, 최대 ${Math.max(...seen.pairs.map((p) => p.error)).toFixed(1)} mm 빗나갑니다. ${Math.max(...seen.pairs.map((p) => p.error)) < 4 ? "지금 보정을 그대로 써도 됩니다" : "처음부터 보정하세요"}`);
-      if (seen.done) return undefined;
+      if (seen.done) { $("#cal-now").textContent = `${seen.pairs.length}곳을 모두 쟀습니다. 오른쪽 결과를 보세요`; return undefined; }
       if (state.stopAsked) return say("정지했습니다. 다시 하려면 처음부터 시작하세요");
       const last = seen.pairs[seen.pairs.length - 1];
       say(`${last ? `${seen.pairs.length}번 자리: 지금 보정이면 ${last.error} mm 빗나갑니다. ` : ""}${seen.pairs.length + 1} / ${seen.points.length}번으로 옮기는 중입니다`);
       const moved = await busy("다음 자리로 옮기는 중", () => api("/api/calib/move", { confirm: true, estop_ok: true }));
-      if (!moved.ok) return say(moved.reason);
+      if (!moved.ok) return say(`멈췄습니다: ${moved.reason}`, true);
       if (state.stopAsked) return say("정지했습니다. 다시 하려면 처음부터 시작하세요");
     }
   } finally {

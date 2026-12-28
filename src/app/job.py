@@ -26,6 +26,7 @@ TAPE_MM = 25.0  # 자리 표시와 「사진 안에 다 보이는가」 검사�
 DRAW_MM = 24.0  # 화면에 그리는 자리 원의 반지름. 테이프(약 22.5 mm)보다 살짝 크다
 CLOSE_MM = 45.0  # 로봇 몸과 이보다 가까운 물체는 집지 않는다. clearance.LIMIT_MM에 지도 눈금 여유를 더한 값
 CALIB_EDGE_MM = 40.0  # 위치 보정은 사진 끝에서 이만큼 안쪽에서만 한다
+CALIB_STEP_MM = 62.0  # 위치 보정에서 이어지는 두 자리의 최소 간격. move_path.py의 SAME_SPOT_MM(50)에 보정이 틀린 만큼의 여유를 더한 값
 CALIB_GAP_MM = 60.0  # 위치 보정은 로봇 몸에서 이만큼 떨어진 곳에서만 한다
 RAISED_MM = 6.0  # 빈 작업대보다 이만큼 높으면 무언가 놓여 있다
 RELEASE_GAP_MM = 3.0  # 바닥에서 이만큼 띄워 놓는다(누르지 않게)
@@ -326,12 +327,26 @@ def calib_points(floor: np.ndarray, root: Path = ROOT, count: int = 9) -> list[d
     chosen = [min(near, key=lambda p: math.dist(p["seen"], mid))]
     while len(chosen) < min(count, len(near)):  # 이미 고른 자리에서 가장 먼 곳을 차례로 더한다
         chosen.append(max(near, key=lambda p: min(math.dist(p["seen"], c["seen"]) for c in chosen)))
-    order = [chosen.pop(0)]
-    while chosen:  # 다음 자리는 60 mm 넘게 떨어진 것 가운데 가까운 곳. 같은 자리로 보고 멈추지 않게
-        far = [p for p in chosen if math.dist(p["seen"], order[-1]["seen"]) > 60] or chosen
-        order.append(min(far, key=lambda p: math.dist(p["seen"], order[-1]["seen"])))
-        chosen.remove(order[-1])
-    return order
+    return chosen
+
+
+def order_points(points: list[dict], start: tuple[float, float], apart: float = CALIB_STEP_MM) -> list[dict]:
+    """start에 있는 테이프를 차례로 옮길 순서. 이어지는 두 자리가 apart보다 가까우면 「같은 자리」로 거절되므로 모두 그보다 멀게 한다.
+
+    모두 멀게 할 수 없으면 가장 많이 들를 수 있는 순서를 돌려준다."""
+    best: list[dict] = []
+
+    def visit(at, left: list[dict], done: list[dict]) -> bool:
+        nonlocal best
+        if len(done) > len(best):
+            best = done
+        if not left:
+            return True
+        near = sorted((p for p in left if math.dist(p["seen"], at) > apart), key=lambda p: math.dist(p["seen"], at))
+        return any(visit(p["seen"], [q for q in left if q is not p], [*done, p]) for p in near)
+
+    visit(start, points, [])
+    return best
 
 
 def calib_target(point: dict, pairs: list[dict], offset: dict) -> dict:

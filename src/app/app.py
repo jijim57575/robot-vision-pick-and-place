@@ -754,7 +754,6 @@ class App:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"cells": cells}), encoding="utf-8")
-        print("충돌 지도를 만들었습니다", flush=True)
         self._drop_close_spots(limits)
 
     def _drop_close_spots(self, limits) -> None:
@@ -1073,10 +1072,10 @@ class App:
                 good.append(p)
             except Reply:
                 continue
-        far = [p for p in good if math.dist(p["seen"], tape) > 60]
-        if len(good) < (3 if self.cal["check"] else 6) or not far:
-            raise Reply(f"안전하게 갈 수 있는 보정 자리가 {len(good)}곳뿐입니다. 촬영 대기 자세를 확인하세요.")
-        self.cal["points"] = [far[0], *(p for p in good if p is not far[0])]
+        order = job.order_points(good, tape)
+        if len(order) < (3 if self.cal["check"] else 6):
+            raise Reply(f"이어서 갈 수 있는 보정 자리가 {len(order)}곳뿐입니다. 테이프를 사진 가운데로 옮기고 다시 시작하세요.")
+        self.cal["points"] = order
 
     def calib_move(self, body: dict) -> dict:
         """테이프를 다음 자리로 옮긴다. 경로마다 도달·충돌 거리 검사를 통과해야 움직인다."""

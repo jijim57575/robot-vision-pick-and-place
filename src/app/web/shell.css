@@ -166,3 +166,4 @@ select { font: inherit; min-height: 2.4rem; padding: 0 0.5rem; border: 1.5px sol
 .ghost.close circle { fill: rgba(255, 59, 47, 0.3); stroke: #ff3b2f; }
 .move-look { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .move-look[hidden] { display: none; } .move-look figure { margin: 0; } .move-look img { width: 100%; display: block; border-radius: 6px; } .move-look figcaption { font-size: 14px; text-align: center; }
 .cal-table { width: 100%; border-collapse: collapse; font-size: 15px; } .cal-table th, .cal-table td { padding: 3px 6px; text-align: right; border-bottom: 1px solid #d5dce0; } .cal-table th:first-child, .cal-table td:first-child { text-align: left; }
+#cal-now.stopped { background: #b42318; }
