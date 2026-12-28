@@ -34,6 +34,7 @@ import cv2
 import numpy as np
 
 import grasp_view
+import job
 import lights
 import pick_engine
 import readiness
@@ -166,6 +167,7 @@ class App:
         self.demo_runs = 0
         self.stage_s: dict[str, float] = {}
         self.camera_light, self.camera_last = lights.CameraLight(), None  # 상태등: 카메라 응답 기록, 마지막으로 읽은 카메라 상태
+        self.stage = ""  # 지금 도는 비전 단계 이름. 화면의 진행 표시가 읽는다
         self.runs: list[dict] = []  # 앱을 켠 뒤 「동작」 한 번마다 한 줄. 작업자·관리자 화면이 쓴다
 
     # ---------- 경로·파일 ----------
@@ -177,7 +179,7 @@ class App:
     def _stages(self) -> list[tuple[str, Path, list[str], list[Path]]]:
         d8 = self.root / "gripper"
         plan = [
-            (name, (d8 / folder).resolve(), args, [(d8 / out).resolve() for out in outs])
+            (name, (d8 / folder).resolve(), [*args, "job"] if name == "검출" else args, [(d8 / out).resolve() for out in outs])
             for name, folder, args, outs in self.run_all.stage_plan(self.real, self.scene)[:3]  # 4단계(모션)는 pick_engine이 한다
         ]
         return plan[1:] if self.reuse_scene and not self.real else plan
@@ -186,7 +188,7 @@ class App:
 
     def state(self, _body: dict) -> dict:
         return {
-            "ok": True, "real": self.real, "busy": self.lock.locked(), "moved": self.moved,
+            "ok": True, "real": self.real, "busy": self.lock.locked(), "moved": self.moved, "stage": self.stage, "where": pick_engine.NOW["where"],
         }
 
     def check(self, _body: dict) -> dict:
@@ -217,6 +219,7 @@ class App:
                 continue
             if name == "검출":
                 self.target_path = outs[0]
+            self.stage, pick_engine.NOW["where"] = name, ""
             start = time.monotonic()
             reason = self._stage_fast(name, args, outs)  # 상주 프로그램 하나로 촬영·검출·좌표변환
             if reason is None:
@@ -382,6 +385,7 @@ class App:
         return ", ".join(r["id"] for r in readiness.run_all(self.root, self.real, self.nooffset) if r["status"] == "fail")
 
     def prepare(self, body: dict) -> dict:
+        self.stage, pick_engine.NOW["where"] = "촬영", ""
         pick_engine.discard()  # 새로 찍다가 멈추면 전에 만든 경로가 남아 있지 않게 먼저 버린다
         pick_engine.RUN_ID[0] = datetime.now().strftime("%H%M%S")  # 시간 기록용 회 번호
         os.environ["AUTO_ENTER"] = "1"  # 앱에서 찍을 때는 Enter를 누르지 않는다
@@ -398,6 +402,7 @@ class App:
         print(f"[시간] 촬영 대기 자세 확인: {time.monotonic() - t0:.2f} s", flush=True)
         stages, stopped = self._run_stages()
         self.stage_s = {s["name"]: s["seconds"] for s in stages}
+        self._confirm_last()
         if stopped:
             finished = stopped["name"] == "검출" and "목표 물체(" in stopped["reason"] and "없습니다" in stopped["reason"]
             moved = self.moved
@@ -406,7 +411,10 @@ class App:
                 pick_engine.reset_slots(self.root)
             return {"ok": False, "done": finished, "moved": moved, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
         t0 = time.monotonic()
-        p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset)
+        self.stage = "경로"
+        dest = (_read_json(self.target_path) or {}).get("dest") if self.target_path else None
+        dest = dest and {**dest, "gap_mm": job.RELEASE_GAP_MM}
+        p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest)
         for _ in range(3):  # 이미 놓은 물체를 골랐으면 그 물체를 빼고 같은 사진으로 다시 검출
             if p["ok"] or not p["reason"].startswith("@@PLACED") or not self.target_path:
                 break
@@ -458,24 +466,42 @@ class App:
         if out["reason"] != pick_engine.MISMATCH:
             self.runs.append({
                 "time": datetime.now().strftime("%H:%M:%S"), "ok": bool(out["ok"]), "slot": (out.get("slot") or {}).get("name", ""),
-                "seconds": round(sum(self.stage_s.values()) + time.monotonic() - t0, 1), "reason": "" if out["ok"] else out["reason"],
+                "item": self._item_name(), "spot": (out.get("slot") or {}).get("key"), "seen": None, "seconds": round(sum(self.stage_s.values()) + time.monotonic() - t0, 1), "reason": "" if out["ok"] else out["reason"],
             })
         if out["ok"]:
             self.moved += 1
             if not self.real:
                 found = _read_json(self.target_path) if self.target_path else None
                 if found:
-                    erase_target(self.target_path.parent, found["u"], found["v"])
+                    region = cv2.imread(str(self.image_path("mask")), cv2.IMREAD_GRAYSCALE)
+                    if found.get("dest") and region is not None:
+                        job.move_in_scene(self.target_path.parent, region, found["dest"], self.root)
+                    else:
+                        erase_target(self.target_path.parent, found["u"], found["v"])
                     self.reuse_scene = True
         return {**out, "moved": self.moved}
 
+    def _confirm_last(self) -> None:
+        """새로 찍은 사진으로 바로 앞에 옮긴 물체가 정한 자리에 있는지 본다. 정확도는 이 확인 결과로 센다."""
+        last = self.runs[-1] if self.runs else None
+        if not last or not last["ok"] or last["seen"] is not None:
+            return
+        view = self._view()
+        spot = next((s for s in view.get("spots", []) if s["id"] == last["spot"]), None)
+        if spot is None or spot["u"] is None:
+            return
+        held = next((o for o in view["objects"] if o["n"] == spot["holds"]), None)
+        last["seen"] = bool(held and held["name"] == last["item"])
+        if not last["seen"]:
+            last["reason"] = "다른 물건이 놓임" if spot["full"] else "놓침: 자리에 물건이 없음"
+
     def get_runs(self, _body: dict) -> dict:
-        """앱을 켠 뒤의 결과. 완료는 프로그램이 끝까지 간 것이고, 물체가 실제로 놓였는지는 재지 않는다."""
-        names = [pick_engine.place_name(c["key"]) for c in readiness.place_spots(self.root)["classes"]]
+        """앱을 켠 뒤의 결과. done은 로봇이 끝까지 움직인 횟수, right는 다음 사진에서 제자리에 있는 것을 확인한 횟수다."""
+        names = [i["name"] for i in job.load(self.root)["items"] if i["on"]]
         done = [r for r in self.runs if r["ok"]]
-        counts = {n: sum(r["slot"] == n for r in done) for n in [*names, *(r["slot"] for r in done)]}
+        counts = {n: sum(r["item"] == n for r in done) for n in [*names, *(r["item"] for r in done)]}
         average = round(sum(r["seconds"] for r in done) / len(done), 1) if done else None
-        return {"ok": True, "runs": self.runs[-50:], "counts": counts, "done": len(done), "stopped": len(self.runs) - len(done), "average_s": average}
+        return {"ok": True, "runs": self.runs[-50:], "counts": counts, "done": len(done), "right": sum(r["seen"] is True for r in self.runs), "checked": sum(r["seen"] is not None or not r["ok"] for r in self.runs), "stopped": len(self.runs) - len(done), "average_s": average}
 
     def _log_demo(self, out: dict) -> None:
         """「동작」 한 번을 demo_log.csv 한 줄로 남긴다. 열은 2_summarize_log.py, 5_failure_cases.py가 그대로 읽는 모양이다."""
@@ -638,9 +664,104 @@ class App:
 
     def places(self, _body: dict) -> dict:
         """클래스마다 놓을 곳 한 자리와 이미 물체를 놓았는지(used)."""
-        spots, used = readiness.place_spots(self.root), pick_engine.read_used(self.root)
-        classes = [{**c, "name": pick_engine.place_name(c["key"]), "used": c["key"] in used} for c in spots["classes"]]
-        return {"ok": True, **spots, "classes": classes}
+        box = readiness.place_spots(self.root)["box"]
+        work, seen = job.load(self.root), {s["id"]: s for s in self._view().get("spots", [])}
+        owned = {s for i in work["items"] if i["on"] for s in i["spots"]}
+        classes = [
+            {"key": s["id"], "name": s["name"], "x_mm": s["x_mm"], "y_mm": s["y_mm"], "z_mm": seen.get(s["id"], {}).get("z_mm") or 8.0, "used": bool(seen.get(s["id"], {}).get("holds") is not None), "outside": False, "problem": ""}
+            for s in work["spots"] if s["id"] in owned
+        ]
+        return {"ok": True, "problem": "", "box": box, "classes": classes}
+
+    # ---------- 작업 설정: 물체와 자리 ----------
+
+    def _view(self) -> dict:
+        """마지막 사진의 판단(job_view.json). 없으면 빈 dict."""
+        return _read_json(job.view_path(self.root, self.real)) or {}
+
+    def _item_name(self) -> str:
+        view = self._view()
+        return next((o["name"] for o in view.get("objects", []) if o["n"] == view.get("chosen")), "")
+
+    def _floor(self) -> np.ndarray:
+        floor = cv2.imread(str(self.root / "vision" / "captures" / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED)
+        if floor is None:
+            raise Reply("빈 작업대 사진(floor_depth.tiff)이 없습니다. 엔지니어가 빈 작업대를 먼저 찍어야 합니다.")
+        return floor
+
+    def get_job(self, _body: dict) -> dict:
+        """설정, 자리가 사진에서 보이는 곳, 마지막 사진의 판단."""
+        work, floor, eye = job.load(self.root), self._floor(), job.Eye(self.root)
+        marks = {}
+        for s in work["spots"]:
+            at = eye.spot_pixel(s, floor)
+            marks[s["id"]] = None if at is None else [round(at[0]), round(at[1])]
+        return {"ok": True, "job": work, "marks": marks, "r": round(job.TAPE_MM * eye.px_per_mm()), "view": self._view(), "size": [floor.shape[1], floor.shape[0]]}
+
+    def save_job(self, body: dict) -> dict:
+        try:
+            work = job.clean(body.get("job") or {})
+        except (ValueError, KeyError, TypeError) as e:
+            raise Reply(str(e) if isinstance(e, ValueError) else "설정 모양이 맞지 않습니다. 화면을 새로 고치세요.") from None
+        self._check_spots_reach(work["spots"])
+        job.save(work, self.root)
+        pick_engine.discard()  # 바꾸기 전 설정으로 만든 경로는 버린다
+        view, depth = self._view(), cv2.imread(str(self.image_path("scene").with_name("scene_depth.tiff")), cv2.IMREAD_UNCHANGED)
+        if view.get("objects") and depth is not None:  # 마지막 사진을 새 설정으로 다시 판단한다
+            view, _ = job.assign(view["objects"], depth, self._floor(), "score", self.root)
+            job.view_path(self.root, self.real).write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
+        return self.get_job({})
+
+    def _check_spots_reach(self, spots: list[dict]) -> None:
+        """자리마다 팔이 닿고 작업 범위 안인지 움직이기 전에 본다."""
+        robot_io, limits = self._robot()
+        (x0, x1), (y0, y1), (_, z1) = limits.workspace_mm
+        for s in spots:
+            if not (x0 <= s["x_mm"] <= x1 and y0 <= s["y_mm"] <= y1):
+                raise Reply(f"「{s['name']}」 자리는 로봇 작업 범위 밖입니다. 작업대 가운데 쪽을 고르세요.")
+            poses = [robot_io.Pose(s["x_mm"], s["y_mm"], z, tuple(limits.tool_rotation_deg)) for z in (z1, limits.z_min_mm + 5)]
+            if pick_engine.reach(self.root, self.real, limits, poses)[2]:
+                raise Reply(f"「{s['name']}」 자리에는 로봇 팔이 닿지 않습니다. 로봇 쪽으로 옮기세요.")
+
+    def reset_job(self, _body: dict) -> dict:
+        """처음 설정으로. 지금 설정은 이름을 바꿔 남긴다."""
+        path = self.root / "app" / "job.json"
+        if path.exists():
+            path.rename(path.with_name(f"job_{datetime.now():%Y%m%d_%H%M%S}.json"))
+        pick_engine.discard()
+        return self.get_job({})
+
+    def new_spot(self, body: dict) -> dict:
+        try:
+            return {"ok": True, **job.spot_from_pixel(float(body["u"]), float(body["v"]), self._floor(), self.root)}
+        except ValueError as e:
+            raise Reply(str(e)) from None
+
+    def look(self, body: dict) -> dict:
+        """사진을 찍고(keep이면 마지막 사진으로) 무엇이 어디 있는지만 본다. 로봇은 움직이지 않는다."""
+        pick_engine.discard()
+        os.environ["AUTO_ENTER"] = "1"
+        keep = bool(body.get("keep")) and self.image_path("scene").exists()
+        if not keep:
+            problem = self._wait_pose_problem()
+            if problem:
+                raise Reply(problem)
+            if self.reuse_scene:  # 연습: 다시 찍으면 다음 장면을 보여 준다
+                self.scene, self.reuse_scene = self.scene + 1, False
+        for name, folder, args, outs in self._stages()[:3]:
+            if name not in ("촬영", "검출") or (keep and name == "촬영"):
+                continue
+            self.stage = name
+            if name == "검출":
+                self.target_path = outs[0]
+            reason = self._stage_fast(name, args, outs)
+            if reason is None:
+                reason = self.run_all.run_stage(folder, args, outs)
+            if reason and not (name == "검출" and "목표 물체(" in reason):
+                raise Reply(reason)
+            if name == "촬영" and not self.real:
+                self.reuse_scene = True  # 「시작」이 지금 보는 장면을 그대로 쓰게 한다
+        return self.get_job({})
 
     # ---------- 디지털 트윈 ----------
 
@@ -743,12 +864,13 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job,
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
+    "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
 }
 
 

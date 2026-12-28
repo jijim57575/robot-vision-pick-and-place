@@ -45,6 +45,7 @@ MASK_PATH = CAP / "target_mask.png"  # 목표 물체 마스크(가장 큰 조각
 TARGET_PATH = OUT_DIR / "target.json"
 OBJECTS_PATH = OUT_DIR / "objects.csv"
 RUNS_PATH = OUT_DIR / "runs.csv"
+JOB = "job" in sys.argv  # 앱이 부를 때: app/job.json의 물체와 자리로 고른다. 없으면 아래 TARGET 하나로 고른다
 GRAY, ORANGE = (90, 90, 90), (0, 120, 255)  # BGR
 TOP_NEAR_PCT = 5  # 위Z: 마스크 안 depth의 이 백분위. 최솟값 대신 5%를 써서 튀는 픽셀 하나에 끌려가지 않는다
 
@@ -114,6 +115,23 @@ def choose(objects: list[dict]) -> dict | None:
     if how == "bottom":
         return max(kept, key=lambda o: o["v"])
     return max(kept, key=lambda o: o["score"])
+
+
+def choose_by_job(objects: list[dict], color: np.ndarray, depth: np.ndarray, classes: dict) -> tuple[dict | None, dict | None]:
+    """app/job.json대로 이번에 집을 물체와 놓을 자리를 정하고, 화면이 그릴 판단 전체를 job_view.json에 쓴다."""
+    sys.path.insert(0, str(Path("../app").resolve()))
+    job = importlib.import_module("job")
+    floor = cv2.imread(str(CAP / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED)
+    if floor is None:
+        raise SystemExit("captures/floor_depth.tiff(빈 작업대)가 없습니다. 빈 작업대를 먼저 찍으세요.")
+    try:
+        how = json.loads(Path("pick_choice.json").read_text(encoding="utf-8")).get("pick", "score")
+    except (OSError, ValueError):
+        how = "score"
+    view, target, dest = job.judge(objects, color, depth, floor, classes, in_roi, how)
+    (CAP / "job_view.json").write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
+    print("판단:", ", ".join(f"{o['name']} {view['states'][o['state']]}" for o in view["objects"]) or "물체 없음")
+    return target, dest
 
 
 def in_roi(contour: np.ndarray) -> bool:
@@ -217,13 +235,16 @@ def main() -> None:
 
     lap("물체별 3D 측정")
     save_objects(objects)
-    target = choose(objects)
+    dest = None
+    target = choose(objects) if not JOB else None
+    if JOB:
+        target, dest = choose_by_job(objects, color, depth, classes)
     log_run(objects, target)
     cv2.imwrite(str(RESULT_PATH), draw(color, objects, target))
     print("저장:", RESULT_PATH.as_posix())
     lap("저장·그림")
     if target is None:
-        raise SystemExit(f"목표 물체(클래스 {TARGET} {classes[TARGET]})가 없습니다. target.json을 만들지 않았습니다.")
+        raise SystemExit("목표 물체(옮길 물체)가 없습니다." if JOB else f"목표 물체(클래스 {TARGET} {classes[TARGET]})가 없습니다. target.json을 만들지 않았습니다.")
 
     k = next(i for i, o in enumerate(objects) if o is target)
     result = {
@@ -239,6 +260,8 @@ def main() -> None:
         "depth": DEPTH_PATH.as_posix(),
         "mask": MASK_PATH.as_posix(),
     }
+    if dest:
+        result["dest"] = dest
     cv2.imwrite(str(MASK_PATH), target["region"] * 255)
     TARGET_PATH.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"목표 물체: #{k} {result['name']}  u {result['u']}  v {result['v']}  Z {result['z_mm']} mm  각도 {result['angle_deg']}°  위Z {result['z_top_mm']} mm")

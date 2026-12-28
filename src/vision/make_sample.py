@@ -18,8 +18,13 @@ HERE = Path(__file__).resolve().parent
 SRC, OUT = HERE / "sample_source", HERE / "captures" / "sample"
 # 실제 사진에서 테이프가 있던 자리(중심 u, v와 오릴 반지름 px)
 TAPES = ((917, 289, 140), (934, 766, 152))
-# 장면마다 두 테이프(보라, 주황)를 옮겨 놓을 중심 (u, v)
-SPOTS = (((330, 300), (380, 740)), ((420, 760), (300, 330)), ((300, 520), (560, 800)), ((520, 260), (330, 700)))
+# 장면마다 (테이프 번호, 색 돌리기, 옮겨 놓을 중심 u, v). 색 돌리기 0은 실제 색, 다른 값은 새 색을 등록해 보는 연습용으로 바꾼 색이다
+SCENES = (
+    ((0, 0, 330, 300), (1, 0, 380, 740)),
+    ((0, 0, 190, 230), (1, 0, 190, 760), (1, 0, 480, 240), (0, 0, 480, 760)),
+    ((0, 0, 300, 520), (1, 0, 200, 200), (1, 50, 260, 830)),
+    ((0, 0, 520, 260), (1, 0, 330, 700)),
+)
 RAISED_MM = 3.0  # 빈 작업대보다 이만큼 높으면 물체로 본다
 
 
@@ -38,12 +43,19 @@ def main() -> None:
         empty = color[v - r:v + r, u - 560 - r:u - 560 + r]
         new_color = cv2.seamlessClone(empty, new_color, np.full(empty.shape, 255, np.uint8), (u, v), cv2.NORMAL_CLONE)
         new_depth[v - r:v + r, u - r:u + r] = floor[v - r:v + r, u - r:u + r]
-    for (u, v, r), (tu, tv) in zip(TAPES, SPOTS[n % len(SPOTS)]):
+    for tape, turn, tu, tv in SCENES[n % len(SCENES)]:
+        u, v, r = TAPES[tape]
         yy, xx = np.mgrid[-r:r, -r:r]
         disk = xx * xx + yy * yy < r * r
         body = (r - 25) ** 2  # 컬러는 테이프에 바짝 붙여 오린다
         soft = cv2.GaussianBlur((xx * xx + yy * yy < body).astype(np.float32), (0, 0), 3)[..., None]
-        patch = color[v - r:v + r, u - r:u + r].astype(np.float32)
+        patch = color[v - r:v + r, u - r:u + r].copy()
+        if turn:  # 선명한 부분(테이프)만 색을 돌리고 종이 심지는 그대로 둔다
+            hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+            vivid = (hsv[..., 1] > 150) & (hsv[..., 2] > 90)
+            hsv[..., 0] = np.where(vivid, (hsv[..., 0].astype(int) + turn) % 180, hsv[..., 0])
+            patch = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+        patch = patch.astype(np.float32)
         area = (slice(tv - r, tv + r), slice(tu - r, tu + r))
         new_color[area] = (patch * soft + new_color[area] * (1 - soft)).astype(np.uint8)
         h = height[v - r:v + r, u - r:u + r]

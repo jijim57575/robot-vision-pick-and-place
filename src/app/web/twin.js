@@ -50,7 +50,7 @@ function render() {
 
 function resize() {
   if (!view.clientWidth) return;  // 다른 탭을 보는 동안에는 숨어 있다. 다시 보이면 ResizeObserver가 부른다
-  const w = view.clientWidth, h = Math.round(Math.min(620, Math.max(380, w * 0.62)));
+  const w = view.clientWidth, h = Math.max(120, view.clientHeight);  // 담긴 칸을 꽉 채운다
   renderer.setSize(w, h);
   eye.aspect = w / h;
   eye.updateProjectionMatrix();
@@ -280,12 +280,13 @@ function play() {
   resetHeld();
   playing = true;
   document.getElementById("twin-play").disabled = true;
-  let n = 0, rel = null;  // rel: 집은 순간 손가락 끝에서 본 목표 상자
+  let at = "", n = 0, rel = null;  // rel: 집은 순간 손가락 끝에서 본 목표 상자
   const started = drawn;
   const step = () => {
     if (started !== drawn) return;
     const [q, name, r, hold] = frames[n];
     setJoints(q, name);
+    if (at !== name) window.dispatchEvent(new CustomEvent("twin-at", { detail: parseInt(at = name, 10) || 0 }));
     if (gripper) setJaws(r);
     if (hold) {
       if (!rel) {
@@ -305,6 +306,7 @@ function play() {
     playing = false;
     document.getElementById("twin-play").disabled = false;
     writeLegend(data);
+    window.dispatchEvent(new Event("twin-done"));
   };
   requestAnimationFrame(step);
 }
@@ -575,6 +577,48 @@ async function readRobot() {
   show("ok", "로봇 자세를 읽었습니다. 로봇은 움직이지 않았습니다.");
   render();
 }
+
+/** 진짜 로봇이 다음 경유점으로 떠날 때마다 화면 속 로봇도 같은 곳으로 간다. 실제 위치를 읽은 것이 아니라 계획한 경로와 예상 시간이다. */
+let nowJoints = null, grabbed = null;
+function followTo(stop, seconds) {
+  if (!model || !data || !data.home_joints || !data.path_joints.length) return;
+  const to = stop >= 1 && stop <= data.path_joints.length ? data.path_joints[stop - 1] : data.home_joints;
+  if (stop === 1 || !nowJoints) [nowJoints, grabbed] = [data.home_joints, null];
+  if (stop === 1) resetHeld();
+  const from = nowJoints, began = performance.now(), ms = Math.max(300, seconds * 1000), version = drawn, name = stop >= 1 && data.path[stop - 1] ? `${stop} ${data.path[stop - 1].name}` : "촬영 대기 자세";
+  const open = gripper ? gripper.shape.open_mm / 2 : 0, target = data.objects.find((o) => o.target);
+  followTo.turn = (followTo.turn || 0) + 1;
+  const turn = followTo.turn;
+  const step = () => {
+    if (version !== drawn || turn !== followTo.turn) return;
+    const k = Math.min(1, (performance.now() - began) / ms);
+    nowJoints = from.map((v, i) => v + (to[i] - v) * k);
+    setJoints(nowJoints, name);
+    if (grabbed && held) {
+      scratch.multiplyMatrices(tipFrame, grabbed).decompose(held.box.position, held.box.quaternion, held.box.scale);
+      held.text.position.copy(held.box.position).z += held.up;
+      if (cut) placePatch(scratch);
+    }
+    if (k === 1 && gripper && stop === data.grip_at) {
+      setJaws(Math.min(open, Math.max(gripper.shape.closed_mm / 2, target ? target.short_mm / 2 : 0)));
+      if (held) {
+        held.box.updateMatrix();
+        grabbed = tipFrame.clone().invert().multiply(held.box.matrix);
+      }
+    }
+    if (k === 1 && gripper && stop === data.release_at) [grabbed] = [null, setJaws(open)];
+    render();
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+window.addEventListener("twin-follow", (e) => { loading = loading.then(() => followTo(e.detail.stop, e.detail.seconds)); });
+window.addEventListener("twin-start", () => {  // 연습 모드: 경로를 한 번 재생한다. 못 그리면 바로 끝났다고 알린다
+  loading = loading.then(() => {
+    play();
+    if (!playing) window.dispatchEvent(new Event("twin-done"));
+  });
+});
 
 let loading = Promise.resolve();
 /** 겹쳐 부르면 앞 그리기가 끝난 뒤 다시 그린다. 함께 돌면 같은 물체가 두 번 그려진다. */

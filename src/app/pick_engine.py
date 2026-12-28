@@ -424,7 +424,7 @@ def _check_reach(root: Path | None, real: bool, move_path: ModuleType, limits, p
     )
 
 
-def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: bool) -> dict:
+def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: bool, dest: dict | None = None) -> dict:
     move_path = _load_move_path(root)
     robot_io = move_path.robot_io
     _, d6, d7, _, _ = _dirs(root)
@@ -452,11 +452,13 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         by_class = place.get("by_class") or {}
         for k in list(by_class) or ["default"]:  # 놓을 곳 근처 물체는 놓은 물체로 보고 다시 집지 않는다(앱이 빼고 다시 검출)
             pt = by_class.get(k) or (place if k == "default" else None)
-            if pt and math.dist((raw["x_mm"], raw["y_mm"]), (pt["x_mm"], pt["y_mm"])) < PLACED_NEAR_MM:
+            if dest is None and pt and math.dist((raw["x_mm"], raw["y_mm"]), (pt["x_mm"], pt["y_mm"])) < PLACED_NEAR_MM:
                 raise SystemExit(f"@@PLACED 「{place_name(k)}」에 놓은 물체를 다시 집으려 해서 뺍니다.")
         key = name if name in by_class else "default"  # 클래스별 놓을 곳이 없으면 앱 놓을 곳 화면·M11과 같은 이름
         point = move_path.choose_place(place, name)
-        color = _tape_color(root, real) if key in SECOND_SPOT else None
+        if dest is not None:  # 앱의 작업 설정이 고른 자리. 높이는 그 자리 작업대 + 물체 높이 + 조금 띄움
+            key, point = dest["id"], {**place, "x_mm": dest["x_mm"], "y_mm": dest["y_mm"], "z_mm": round(dest["z_mm"] + raw["height_mm"] + dest["gap_mm"], 1)}
+        color = _tape_color(root, real) if dest is None and key in SECOND_SPOT else None
         if color == "보라" and SECOND_SPOT[key] in by_class:  # 모델은 테이프 색을 구분하지 않으므로 마스크 안 색으로 나눈다. 보라는 두 번째 자리
             other = SECOND_SPOT[key]
             key, point = other, {**place, **by_class[other], "z_mm": point["z_mm"]}  # 높이는 테이프 값
@@ -471,7 +473,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         if color:
             used["TAPE_COLOR"] = color
             print(f"테이프 색: {color} → 놓을 곳 「{key}」 자리")
-        slot = free_place(root, key, point)
+        slot = free_place(root, key, point) if dest is None else {"key": key, "name": dest["name"], **{k: point[k] for k in ("x_mm", "y_mm", "z_mm")}}
         spot = {**place, **{k: slot[k] for k in ("x_mm", "y_mm", "z_mm")}}
         _check_spots(move_path, target, spot)
         path = move_path.grip_path(target, spot, limits)  # gripper과 같은 손목 자세. 덮어쓴 JAW·손목 범위·턱 대칭이 여기 반영된다
@@ -514,7 +516,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
     return {"token": token, "path": rows, "slot": slot, "overrides_used": used, "ok": True, "reason": "", **grip}
 
 
-def plan(real: bool, cls_name: str | None = None, root: Path | None = None, nooffset: bool = False) -> dict:
+def plan(real: bool, cls_name: str | None = None, root: Path | None = None, nooffset: bool = False, dest: dict | None = None) -> dict:
     """경로를 만들고 검사한다. 로봇에 접속하지 않는다. 실패는 raise하지 않고 ok False와 이유로 돌려준다.
 
     cls_name이 None이면 base_target.json의 name으로 놓을 곳을 고른다. 다시 부르면 이전 확인 번호는 무효다.
@@ -523,17 +525,25 @@ def plan(real: bool, cls_name: str | None = None, root: Path | None = None, noof
     _latest.clear()
     _lap("경로 만들기 시작", reset=True)
     try:
-        return _plan_inner(real, cls_name, root, nooffset)
+        return _plan_inner(real, cls_name, root, nooffset, dest)
     except SystemExit as e:
         return {"token": None, "path": [], "slot": None, "overrides_used": {}, "ok": False, "reason": str(e)}
+
+
+NOW = {"where": ""}  # 지금 하는 일. 화면이 진행 단계를 그릴 때 읽는다
 
 
 class _Run:
     """execute 한 번의 진행 상태. 로그와 멈춤 문구가 읽는다."""
 
+    def __setattr__(self, name: str, value) -> None:
+        object.__setattr__(self, name, value)
+        if name == "where":
+            NOW["where"] = value
+
     def __init__(self) -> None:
         self.started = False  # 첫 이동을 시작했는가
-        self.where = "로봇 연결"
+        self.where = "로봇 연결"  # 바꾸면 NOW에도 적힌다
         self.do_on = False
         self.on_n = self.off_n = 0
         self.wait_ok = True
