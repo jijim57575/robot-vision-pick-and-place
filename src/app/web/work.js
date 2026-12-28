@@ -554,7 +554,7 @@ async function moveHome() {
   const mm = data.mm || [0, 0], did = [];
   if (mm[1]) did.push(`${mm[1] < 0 ? "오른쪽" : "왼쪽"} ${Math.abs(mm[1])} mm`);
   if (mm[0]) did.push(`${mm[0] > 0 ? "위" : "아래"} ${Math.abs(mm[0])} mm`);
-  if (data.turn) did.push(`손목 ${Math.abs(data.turn)}° 돌림`);
+  if (data.turn) did.push(`팔 각도 ${Math.abs(data.turn)}° 돌림`);
   await floorDone(data, `옮겼습니다: ${did.join(", ")}${data.tilt_before == null ? "" : ` (옮기기 전 기울기 ${Math.abs(data.tilt_before)}°)`}`);
   $("#move-look").hidden = !data.moved;
   if (data.moved) document.querySelectorAll("#move-look img").forEach((i) => { i.src = `/api/image/${i.dataset.shot}?t=${Date.now()}`; });

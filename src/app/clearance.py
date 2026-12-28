@@ -1,7 +1,7 @@
 """충돌 거리: 그리퍼·카메라가 로봇 몸(받침·어깨·팔)에 얼마나 가까워지는지 움직이기 전에 계산한다.
 
 팔이 닿는 자리여도 몸에 너무 가까우면 그리퍼가 긁힌다. 경로를 잘게 나눠 자리마다 거리를 재고 LIMIT_MM보다 가까우면 막는다.
-- 로봇 모양은 robot_sim의 HCR-3A 모델, 그리퍼는 벌린 손가락과 몸통, 카메라는 손목 보정(eye_in_hand.json) 자리의 상자로 본다
+- 로봇 모양은 robot_sim의 HCR-3A 모델, 그리퍼는 벌린 손가락과 몸통, 카메라는 6번 관절 앞마디에 붙은 상자로 본다(T_base_cam.json과 촬영 대기 자세에서 계산)
 - 케이블과 브래킷은 모델에 없다. LIMIT_MM은 그만큼 여유를 둔 값이라 줄이지 않는다
 
 실행: 단독 실행 없음. pick_engine.py와 app.py가 쓴다
@@ -29,8 +29,8 @@ def _surface(v: np.ndarray, f: np.ndarray, n: int) -> np.ndarray:
     return t[k, 0] + u[:, :1] * (t[k, 1] - t[k, 0]) + u[:, 1:] * (t[k, 2] - t[k, 0])
 
 
-def _tool(length: float, jaw0_deg: float, open_r: float, thick: float, jaw_len: float, camera: np.ndarray | None) -> np.ndarray:
-    """손가락 끝 좌표계에서 본 그리퍼와 카메라 겉면 점. 몸 쪽이 -Z다."""
+def _tool(length: float, jaw0_deg: float, open_r: float, thick: float, jaw_len: float) -> np.ndarray:
+    """손가락 끝 좌표계에서 본 그리퍼 겉면 점. 몸 쪽이 -Z다."""
     points = []
     for a in np.linspace(0, 2 * math.pi, 20, endpoint=False):
         points += [[BODY_R_MM * math.cos(a), BODY_R_MM * math.sin(a), z] for z in np.arange(-length + 12, -jaw_len + 1, 15)]
@@ -39,10 +39,6 @@ def _tool(length: float, jaw0_deg: float, open_r: float, thick: float, jaw_len: 
         for r in (open_r, open_r + thick):
             for w in (-7, 7):
                 points += [[r * math.cos(a) - w * math.sin(a), r * math.sin(a) + w * math.cos(a), z] for z in np.arange(-jaw_len, 1, 9)]
-    if camera is not None:
-        l, w, d = CAMERA_MM
-        box = [[x, y, z] for x in np.linspace(-l / 2, l / 2, 8) for y in np.linspace(-w / 2, w / 2, 4) for z in np.linspace(-d, 0, 5)]
-        points += ((camera[:3, :3] @ np.array(box).T).T + camera[:3, 3]).tolist()
     return np.array(points)
 
 
@@ -54,16 +50,20 @@ class Checker:
         self.fine = [_surface(data[f"v{i}"], data[f"f{i}"], 5000) for i in range(4)]
         self.rough = [s[:700] for s in self.fine]
         try:
-            camera = np.array(json.loads((root / "calibration" / "eye_in_hand.json").read_text(encoding="utf-8"))["T_tcp_cam"], dtype=float)
+            camera = np.linalg.inv(view.link_frames(self.dh, limits.home_joints_deg)[5]) @ np.array(json.loads((root / "calibration" / "T_base_cam.json").read_text(encoding="utf-8"))["T_base_cam"], dtype=float)
+            l, w, d = CAMERA_MM
+            box = np.array([[x, y, z] for x in np.linspace(-l / 2, l / 2, 8) for y in np.linspace(-w / 2, w / 2, 4) for z in np.linspace(-d, 0, 5)])
+            self.camera = box @ camera[:3, :3].T + camera[:3, 3]  # 6번 관절 앞마디에서 본 카메라 겉면. 손목을 돌려도 따라 돌지 않는다
         except (OSError, ValueError, KeyError):
-            camera = None
-        self.tool = _tool(float(np.linalg.norm(self.tip[:3, 3])), jaw0_deg, jaw.JAW_OPEN_DIAMETER_MM / 2, jaw.JAW_THICK_MM, jaw.JAW_LENGTH_MM or 38.0, camera)
+            self.camera = np.empty((0, 3))
+        self.tool = _tool(float(np.linalg.norm(self.tip[:3, 3])), jaw0_deg, jaw.JAW_OPEN_DIAMETER_MM / 2, jaw.JAW_THICK_MM, jaw.JAW_LENGTH_MM or 38.0)
 
     def at(self, joints) -> float:
         """이 관절 자세에서 그리퍼·카메라와 로봇 몸 사이 가장 가까운 거리(mm). 멀면 성긴 점으로만 본다."""
         frames = self.view.link_frames(self.dh, joints)
         t = frames[6] @ self.tip
-        tool = (self.tool @ t[:3, :3].T + t[:3, 3]).astype(np.float32)
+        w = frames[5]
+        tool = np.vstack([self.tool @ t[:3, :3].T + t[:3, 3], self.camera @ w[:3, :3].T + w[:3, 3]]).astype(np.float32)
         near = min(self._gap(tool, frames, self.rough, i) for i in range(4))
         return near if near > LIMIT_MM + 40 else min(self._gap(tool, frames, self.fine, i) for i in range(4))
 

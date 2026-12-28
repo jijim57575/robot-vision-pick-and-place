@@ -43,6 +43,7 @@ import readiness
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent  # src/
 APP_DIR = HERE / "web"
+HOME_RZ_DEG = -95.16  # 촬영 자세의 손목 각도. 사진 각도와는 상관없고, 집기 시험을 통과한 턱 방향을 그대로 쓴다
 TABLE_Z_MM = 7.6  # 작업대(타공판) 윗면의 로봇 좌표 높이. 카메라가 처지기 전 빈 작업대 사진에서 잰 값
 HOST = "127.0.0.1"
 PORT = 8765
@@ -841,6 +842,36 @@ class App:
         row, col = a[abs(a) < 25], a[abs(a - 90) < 25] - 90
         return round(float(np.median(np.concatenate([row, col]))), 1) if len(row) > 40 and len(col) > 40 else None
 
+    def _aim(self, view, dh, home, old, on_link, shift, j1: float | None):
+        """사진 가운데가 shift(mm)만큼 옮겨 간 곳을 보는 플랜지 자세를 역기구학으로 찾는다. (자세, 지금 보는 곳, 새로 보는 곳).
+
+        사진 각도는 1번 관절 각도가 정한다. j1을 주면 그 각도를 먼저 맞추고, 남는 자유도로 보고 싶은 곳에 가장 가깝게 간다."""
+        kind, flange = type(old), np.linalg.inv(view.pose_matrix(view.pose6(old))) @ view.link_frames(dh, home)[6]
+        turn = (*old.rotation_deg[:2], HOME_RZ_DEG if j1 is not None else old.rotation_deg[2])
+
+        def see(xy):
+            q = view.solve(dh, home, view.pose_matrix(view.pose6(kind(float(xy[0]), float(xy[1]), old.z_mm, turn))) @ flange)
+            if q is None:
+                raise Reply("그 자리에는 팔이 닿지 않습니다. 로봇은 움직이지 않았습니다.")
+            eye = view.link_frames(dh, q)[5] @ on_link
+            return q[0], eye[:2, 3] + eye[:2, 2] * (eye[2, 3] - TABLE_Z_MM) / abs(eye[2, 2])
+
+        def miss(xy):
+            a, at = see(xy)
+            return np.array([0.0 if j1 is None else (a - j1) * 50, *(at - goal)])
+
+        xy = np.array([old.x_mm, old.y_mm])
+        look = see(xy)[1]
+        goal = look + np.array(shift)
+        for _ in range(12):  # 가우스-뉴턴
+            r = miss(xy)
+            jac = np.column_stack([miss(xy + d) - r for d in np.eye(2)])
+            step = np.linalg.lstsq(jac, -r, rcond=None)[0]
+            xy = xy + step
+            if np.abs(step).max() < 0.01:
+                break
+        return kind(float(xy[0]), float(xy[1]), old.z_mm, turn), look, see(xy)[1]
+
     def nudge_home(self, body: dict) -> dict:
         """촬영 대기 자세를 베이스 X, Y로 조금 옮기고, 그 자세에 묶인 값(관절값, 카메라 위치, 빈 작업대 높이)을 한꺼번에 새로 만든다."""
         _confirmed(body)
@@ -865,16 +896,15 @@ class App:
         old, cal = limits.home_pose, self.root / "calibration"
         view, camera = pick_engine._load_robot_view(self.root), _read_json(cal / "T_base_cam.json")
         eye = np.array(camera["T_base_cam"], dtype=float)
-        turn = before if straight else 0.0  # 사진 속 타공판이 똑바로 보일 때까지. 손목을 +로 돌리면 사진은 -로 기운다
-        if straight and abs(turn) < 0.5 and not (dx or dy):
-            raise Reply(f"이미 똑바릅니다(기울기 {abs(turn):.1f}°). 로봇은 움직이지 않았습니다.")
-        if abs(turn) > 15:
-            raise Reply(f"손목이 {abs(turn):.0f}° 돌아가 있어 자동으로 바로잡지 않습니다. 펜던트로 먼저 맞추세요.")
-        # 돌려도 사진 가운데가 보던 곳(작업대 위 점)이 그대로이도록 X, Y를 함께 옮긴다
-        look = eye[:2, 3] + eye[:2, 2] * (eye[2, 3] - 8.0) / abs(eye[2, 2])
-        a, arm = math.radians(turn), look - np.array([old.x_mm, old.y_mm])
-        back = np.array([math.cos(a) * arm[0] - math.sin(a) * arm[1], math.sin(a) * arm[0] + math.cos(a) * arm[1]])
-        want = robot_io.Pose(float(look[0] - back[0]) + dx, float(look[1] - back[1]) + dy, old.z_mm, (*old.rotation_deg[:2], old.rotation_deg[2] + turn))
+        if straight and abs(before) < 0.5 and not (dx or dy):
+            raise Reply(f"이미 똑바릅니다(기울기 {abs(before):.1f}°). 로봇은 움직이지 않았습니다.")
+        if straight and abs(before) > 15:
+            raise Reply(f"사진이 {abs(before):.0f}° 돌아가 있어 자동으로 바로잡지 않습니다. 펜던트로 먼저 맞추세요.")
+        dh, home = view.load_dh(), np.array(limits.home_joints_deg, dtype=float)
+        on_link = np.linalg.inv(view.link_frames(dh, home)[5]) @ eye  # 카메라는 6번 관절 앞마디에 붙어 있어 손목(6번)을 돌려도 따라 돌지 않는다
+        want, look, seen = self._aim(view, dh, home, old, on_link, (dx, dy), home[0] - before if straight else None)
+        if math.dist((want.x_mm, want.y_mm), (old.x_mm, old.y_mm)) > 60:
+            raise Reply("똑바로 맞추려면 팔을 60 mm 넘게 옮겨야 합니다. 타공판이 비스듬히 놓였는지 보세요. 로봇은 움직이지 않았습니다.")
         goal = robot_io.to_tip(limits, want)
         goal = robot_io.Pose(goal.x_mm, goal.y_mm, min(goal.z_mm, limits.workspace_mm[2][1]), goal.rotation_deg)  # 저장한 높이가 상한보다 0.03 mm 높다
         gap, _ = pick_engine.clearance_checker(self.root, limits).along([goal], limits.home_joints_deg)
@@ -894,7 +924,7 @@ class App:
             robot.close()
         if math.dist((now.x_mm, now.y_mm, now.z_mm), (want.x_mm, want.y_mm, want.z_mm)) > 1.5 or abs((now.rotation_deg[2] - want.rotation_deg[2] + 180) % 360 - 180) > 0.5:
             raise Reply("로봇이 말한 자리와 다른 곳에 섰습니다. 값은 바꾸지 않았습니다. 「촬영 대기 자세로 보내기」로 돌아가세요.")
-        moved = view.pose_matrix(view.pose6(now)) @ np.linalg.inv(view.pose_matrix(view.pose6(old))) @ eye
+        moved = view.link_frames(dh, np.array(joints, dtype=float))[5] @ on_link
         data = _read_json(cal / "robot.json")
         data["home_joints_deg"] = [round(float(q), 3) for q in joints]
         data["home_tool_pose"] = [round(v, 2) for v in (now.x_mm, now.y_mm, now.z_mm, *now.rotation_deg)]
@@ -912,7 +942,7 @@ class App:
             data = self.new_floor({})
         except Reply as e:
             return {"ok": False, "moved": True, "reason": f"촬영 자세는 옮겼습니다. {e.reason}"}
-        return {**data, "moved": True, "tilt_before": before, "mm": [dx, dy], "turn": round(turn, 1)}
+        return {**data, "moved": True, "tilt_before": before, "mm": [round(float(v)) for v in seen - look], "turn": round(float(joints[0] - home[0]), 1)}
 
     def _level_camera(self) -> dict:
         """빈 작업대가 평평하게 읽히도록 카메라 위치 파일의 기울기를 바로잡는다. 브래킷이 처져 카메라가 기울면 같은 작업대도 사진 위아래 높이가 다르게 나온다.
