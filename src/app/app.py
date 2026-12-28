@@ -820,6 +820,80 @@ class App:
             self.image_path("table").write_bytes(self.image_path("scene").read_bytes())
         return self.get_job({})
 
+    # ---------- 촬영 자세 옮기기 ----------
+
+    def nudge_home(self, body: dict) -> dict:
+        """촬영 대기 자세를 베이스 X, Y로 조금 옮기고, 그 자세에 묶인 값(관절값, 카메라 위치, 빈 작업대 높이)을 한꺼번에 새로 만든다."""
+        _confirmed(body)
+        dx, dy = float(body.get("dx") or 0), float(body.get("dy") or 0)
+        if not self.real:
+            raise Reply("촬영 자세는 실제 장비 모드에서만 옮깁니다.")
+        if not 0 < math.hypot(dx, dy) <= 30:
+            raise Reply("한 번에 30 mm까지만 옮길 수 있습니다.")
+        problem = self._wait_pose_problem()
+        if problem:
+            raise Reply(problem)
+        robot_io, limits = self._robot()
+        old, cal = limits.home_pose, self.root / "calibration"
+        goal = robot_io.to_tip(limits, robot_io.Pose(old.x_mm + dx, old.y_mm + dy, old.z_mm, old.rotation_deg))
+        goal = robot_io.Pose(goal.x_mm, goal.y_mm, min(goal.z_mm, limits.workspace_mm[2][1]), goal.rotation_deg)  # 저장한 높이가 상한보다 0.03 mm 높다
+        gap, _ = pick_engine.clearance_checker(self.root, limits).along([goal], limits.home_joints_deg)
+        if gap < clearance.LIMIT_MM:
+            raise Reply(f"그 자세는 로봇 몸에서 {gap:.0f} mm밖에 떨어지지 않아 갈 수 없습니다. 로봇은 움직이지 않았습니다.")
+        self._clear_stop()
+        pick_engine.discard()
+        pick_engine.release_robot()
+        robot = robot_io.connect(True, limits)
+        try:
+            robot_io.move_to(robot, limits, goal, min(20.0, limits.speed_max_mm_s))
+            time.sleep(0.5)  # 다 선 뒤의 값을 읽는다
+            now, joints = robot.tool_pose(), robot.joints_deg()
+        except robot_io.SafetyError as e:
+            raise Reply(f"촬영 자세로 옮기지 못했습니다: {e}") from None
+        finally:
+            robot.close()
+        if math.dist((now.x_mm, now.y_mm, now.z_mm), (old.x_mm + dx, old.y_mm + dy, old.z_mm)) > 1.5:
+            raise Reply("로봇이 말한 자리와 다른 곳에 섰습니다. 값은 바꾸지 않았습니다. 「촬영 대기 자세로 보내기」로 돌아가세요.")
+        view = pick_engine._load_robot_view(self.root)
+        camera = _read_json(cal / "T_base_cam.json")
+        moved = view.pose_matrix(view.pose6(now)) @ np.linalg.inv(view.pose_matrix(view.pose6(old))) @ np.array(camera["T_base_cam"], dtype=float)
+        data = _read_json(cal / "robot.json")
+        data["home_joints_deg"] = [round(float(q), 3) for q in joints]
+        data["home_tool_pose"] = [round(v, 2) for v in (now.x_mm, now.y_mm, now.z_mm, *now.rotation_deg)]
+        camera.update(T_base_cam=moved.round(6).tolist(), date=f"{datetime.now():%Y-%m-%d}")
+        stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
+        for name, new in (("robot", data), ("T_base_cam", camera)):
+            path = cal / f"{name}.json"
+            path.with_name(f"{name}_{stamp}.json").write_bytes(path.read_bytes())  # 앞 값은 날짜를 붙여 남긴다
+            path.write_text(json.dumps(new, ensure_ascii=False, indent=2), encoding="utf-8")
+        (cal / "base_target.json").unlink(missing_ok=True)
+        return self.new_floor({})
+
+    def new_floor(self, _body: dict) -> dict:
+        """빈 작업대의 높이와 사진을 다시 찍는다. 물체가 보이면 쓰지 않고, 다시 찍을 때까지 촬영을 막는다."""
+        if not self.real:
+            raise Reply("연습 모드는 준비된 빈 작업대를 씁니다.")
+        problem = self._wait_pose_problem()
+        if problem:
+            raise Reply(problem)
+        folder = self.root / "vision" / "captures"
+        floor, scene = folder / "floor_depth.tiff", folder / "scene_depth.tiff"
+        if floor.exists():  # 앞 높이 사진은 이 자세와 맞지 않으므로 이름을 바꿔 치운다
+            floor.rename(folder / f"floor_depth_{datetime.now():%Y%m%d_%H%M%S}.tiff")
+        res = self._worker_cmd("capture floor", [], "촬영")
+        if res is None or res[0]:
+            raise Reply(f"빈 작업대를 찍지 못했습니다: {res[1] if res else App._worker_error}")
+        self._worker_cmd("flush", [], "")
+        floor.write_bytes(scene.read_bytes())
+        self._stage_fast("검출", ["pick_target.py", "job"], [self.root / "vision" / "target.json"])
+        seen = len(self._view().get("objects", []))
+        if seen:
+            floor.unlink()
+            raise Reply(f"물체 {seen}개가 보입니다. 작업대를 비우고 「빈 작업대 다시 찍기」를 누르세요. 그 전에는 촬영할 수 없습니다.")
+        self.image_path("table").write_bytes(self.image_path("scene").read_bytes())
+        self.cal = {}
+        return {**self.get_job({}), "home": _read_json(self.root / "calibration" / "robot.json")["home_tool_pose"]}
+
     # ---------- 위치 보정 ----------
 
     def calib_state(self, _body: dict) -> dict:
@@ -1045,7 +1119,7 @@ POST_ROUTES = {
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor,
 }
 
 

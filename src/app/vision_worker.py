@@ -88,10 +88,10 @@ def disconnect() -> None:
         cam["connected"] = False
 
 
-def capture() -> str:
+def capture(new_floor: bool = False) -> str:
     import cv2
     save = vision / "captures"
-    if not (save / "floor_depth.tiff").exists():
+    if not new_floor and not (save / "floor_depth.tiff").exists():
         return "captures/floor_depth.tiff(빈 작업대)가 없습니다. src/vision에서 python capture_scene.py new를 한 번 실행하세요"
     flush_writes()  # 앞 회 파일 쓰기가 남아 있으면 끝낸다
     _cache.clear()
@@ -263,13 +263,15 @@ for line in sys.stdin:
             if not cam["keep"]:
                 disconnect()
             code, reason = (1, why) if why else (0, "")
+        elif cmd == "flush":
+            flush_writes()
         elif cmd == "connect":
             why = connect()
             code, reason = (1, why) if why else (0, "")
         elif cmd == "disconnect":
             disconnect()
         elif cmd == "capture":
-            why = capture()
+            why = capture(args[:1] == ["floor"])
             code, reason = (1, why) if why else (0, "")
         elif cmd == "detect":
             lap_reset()

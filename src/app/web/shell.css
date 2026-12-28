@@ -159,3 +159,6 @@ select { font: inherit; min-height: 2.4rem; padding: 0 0.5rem; border: 1.5px sol
 .set-back button[aria-pressed="true"] { background: #fff; color: #14507c; } .set-back button:disabled { opacity: 0.4; }
 .spot { touch-action: none; } #set-map .spot.close circle { stroke: #ff3b2f; stroke-width: 14; fill: rgba(255, 59, 47, 0.35); }
 .danger rect { fill: rgba(220, 38, 30, 0.42); } #set-map .danger { pointer-events: none; } .cal-num { font: 700 30px var(--font); }
+.home-move { padding: 0.7rem 0.9rem; border-radius: 10px; background: #eef1f3; } .home-move summary { font-weight: 700; cursor: pointer; } .home-move p { margin: 0.5rem 0; }
+.arrows { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.4rem; } .arrows button { font: inherit; font-weight: 700; min-height: 2.6rem; border: 1.5px solid #b9c5cc; border-radius: 8px; background: #fff; cursor: pointer; }
+#sub-calib { overflow: hidden; } .cal-side { overflow: auto; }

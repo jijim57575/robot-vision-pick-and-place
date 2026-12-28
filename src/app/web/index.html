@@ -119,6 +119,14 @@
         <svg id="cal-map" class="map" role="img" aria-label="보정 자리"></svg>
       </figure>
       <div class="pane cal-side">
+        <details class="home-move">
+          <summary>촬영 자세 옮기기 (검은 테이프가 사진에 걸릴 때)</summary>
+          <p>먼저 <strong>작업대를 완전히 비우세요.</strong> 사진에서 보고 싶은 쪽을 누르면 5 mm씩 늘어납니다.</p>
+          <div class="arrows"><button type="button" data-move="0,5">← 왼쪽</button><button type="button" data-move="5,0">↑ 위</button><button type="button" data-move="-5,0">↓ 아래</button><button type="button" data-move="0,-5">오른쪽 →</button></div>
+          <p id="move-sum" class="cal-msg">아직 정하지 않았습니다</p>
+          <button type="button" id="move-go" class="btn btn-primary" disabled>옮기고 빈 작업대 찍기 (로봇이 움직임)</button>
+          <button type="button" id="floor-go" class="btn btn-quiet">빈 작업대 다시 찍기</button>
+        </details>
         <h2>위치 보정</h2>
         <ol class="cal-how"><li>작업대를 비우고 테이프를 <strong>하나만</strong>, 가운데에서 조금 비켜 놓으세요.</li><li>펜던트에서 브리지 스크립트를 실행해 두세요.</li><li>한 사람은 비상정지에 손을 올리세요. 로봇이 계속 움직입니다.</li><li>빨간 구역(로봇 몸에 가까운 곳)과 사진 가장자리로는 가지 않습니다.</li></ol>
         <button type="button" id="cal-check" class="btn btn-primary">지금 보정이 맞는지 확인 (3곳, 약 2분)</button>
