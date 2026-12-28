@@ -43,6 +43,7 @@ import readiness
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent  # src/
 APP_DIR = HERE / "web"
+TABLE_Z_MM = 7.6  # 작업대(타공판) 윗면의 로봇 좌표 높이. 카메라가 처지기 전 빈 작업대 사진에서 잰 값
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_MAX = 64 * 1024
@@ -913,6 +914,45 @@ class App:
             return {"ok": False, "moved": True, "reason": f"촬영 자세는 옮겼습니다. {e.reason}"}
         return {**data, "moved": True, "tilt_before": before, "mm": [dx, dy], "turn": round(turn, 1)}
 
+    def _level_camera(self) -> dict:
+        """빈 작업대가 평평하게 읽히도록 카메라 위치 파일의 기울기를 바로잡는다. 브래킷이 처져 카메라가 기울면 같은 작업대도 사진 위아래 높이가 다르게 나온다.
+
+        카메라 자리는 그대로 두고 방향만 돌린 뒤 작업대 높이를 TABLE_Z_MM에 맞춘다. 0.3°보다 작으면 두고, 4°보다 크면 고정이 풀린 것으로 보고 멈춘다."""
+        cal = self.root / "calibration"
+        data, k = _read_json(cal / "T_base_cam.json"), _read_json(cal / "intrinsics.json")
+        depth = cv2.imread(str(self.root / "vision" / "captures" / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED)[::4, ::4].astype(float)
+        t = np.array(data["T_base_cam"], dtype=float)
+        v, u = np.mgrid[0 : depth.shape[0], 0 : depth.shape[1]] * 4
+        ok = np.isfinite(depth) & (depth > 200)
+        z = depth[ok]
+        p = np.c_[(u[ok] - k["cx"]) / k["fx"] * z, (v[ok] - k["cy"]) / k["fy"] * z, z] @ t[:3, :3].T + t[:3, 3]
+        p = p[abs(p[:, 2] - np.median(p[:, 2])) < 25]
+        for _ in range(5):  # 판 밖과 튀는 점을 빼며 평면을 맞춘다
+            mid = p.mean(axis=0)
+            n = np.linalg.eigh(np.cov((p - mid).T))[1][:, 0]
+            n = n if n[2] > 0 else -n
+            far = abs((p - mid) @ n)
+            p = p[far < max(1.0, 2.5 * far.std())]
+        if len(p) < 5000:
+            raise Reply("빈 작업대 높이를 충분히 읽지 못했습니다. 작업대를 비우고 다시 찍으세요.")
+        lean = math.degrees(math.acos(min(1.0, float(n[2]))))
+        if lean > 4:
+            raise Reply(f"카메라가 {lean:.1f}° 기울었습니다. 브래킷이 풀렸을 수 있습니다. 볼트를 조이고 다시 찍으세요.")
+        axis = np.cross(n, [0.0, 0.0, 1.0])
+        turn = cv2.Rodrigues(axis / (np.linalg.norm(axis) or 1.0) * math.radians(lean))[0]
+        look = t[:3, 3] + turn @ (mid - t[:3, 3])
+        lift = TABLE_Z_MM - float(look[2])
+        if abs(lift) > 8:
+            raise Reply(f"작업대 높이가 {float(look[2]):.1f} mm로 읽힙니다(원래 {TABLE_Z_MM} mm). 카메라 고정이나 작업대가 바뀌었는지 확인하세요.")
+        if lean < 0.3 and abs(lift) < 1:
+            return {"lean": round(lean, 1), "fixed": False}
+        t[:3, :3], t[2, 3] = turn @ t[:3, :3], t[2, 3] + lift
+        path = cal / "T_base_cam.json"
+        path.with_name(f"T_base_cam_{datetime.now():%Y%m%d_%H%M%S}_level.json").write_bytes(path.read_bytes())
+        data.update(T_base_cam=t.round(6).tolist(), date=f"{datetime.now():%Y-%m-%d}")
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"lean": round(lean, 1), "fixed": True}
+
     def new_floor(self, _body: dict) -> dict:
         """빈 작업대의 높이와 사진을 다시 찍는다. 물체가 보이면 쓰지 않고, 다시 찍을 때까지 촬영을 막는다."""
         if not self.real:
@@ -936,7 +976,8 @@ class App:
             raise Reply(f"물체 {seen}개가 보입니다. 작업대를 비우고 「빈 작업대 다시 찍기」를 누르세요. 그 전에는 촬영할 수 없습니다.")
         self.image_path("table").write_bytes(self.image_path("scene").read_bytes())
         self.cal = {}
-        return {**self.get_job({}), "home": _read_json(self.root / "calibration" / "robot.json")["home_tool_pose"], "tilt": self._plate_tilt()}
+        level = self._level_camera()
+        return {**self.get_job({}), "level": level, "home": _read_json(self.root / "calibration" / "robot.json")["home_tool_pose"], "tilt": self._plate_tilt()}
 
     # ---------- 위치 보정 ----------
 

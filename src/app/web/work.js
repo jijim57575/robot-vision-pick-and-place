@@ -540,7 +540,7 @@ function showHomeMove() {
 
 async function floorDone(data, said) {
   const t = data.tilt, plate = t == null ? "" : Math.abs(t) < 1 ? `. 사진이 똑바릅니다(기울기 ${Math.abs(t)}°)` : `. 아직 ${Math.abs(t)}° 기울었습니다`;
-  $("#move-sum").textContent = data.ok ? said + plate : data.reason;
+  $("#move-sum").textContent = data.ok ? said + plate + (data.level && data.level.fixed ? `. 카메라 기울기 ${data.level.lean}°를 계산에 반영했습니다. 위치 보정을 다시 하세요` : "") : data.reason;
   await loadJob(data.ok ? data : undefined);
   await loadReadiness();
   drawCalib({});
