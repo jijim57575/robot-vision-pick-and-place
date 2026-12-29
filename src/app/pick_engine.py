@@ -238,16 +238,16 @@ def return_home(root: Path | None, real: bool) -> str:
     return ""
 
 
-def loosen(root: Path | None, real: bool) -> str:
-    """그리퍼를 벌려 잡은 힘을 푼 뒤 신호를 모두 끈다. 로봇은 움직이지 않는다. 못 하면 이유를 돌려준다.
+def jaw(root: Path | None, real: bool, preset: int | None = None) -> str:
+    """그리퍼만 움직인 뒤 신호를 모두 끈다. preset이 있으면 그 파지 위치로 닫고, 없으면 벌린다. 로봇은 움직이지 않는다. 못 하면 이유를 돌려준다.
 
     JEGK는 스스로 잠기는 구조라 신호만 꺼서는 물건을 놓지 않는다. 모터 힘만 빼는 신호는 없어서 벌리는 것으로 푼다."""
     robot_io = _load_move_path(root).robot_io
     limits = robot_io.load_limits((root or ROOT) / "calibration" / "robot.json")
     robot = (_ROBOT.pop("r", None) if real else None) or robot_io.connect(real, limits)
     try:
-        gripper = connect_gripper(real, limits, robot, root)
-        gripper.release()
+        gripper = connect_gripper(real, limits, robot, root, preset=preset)
+        (gripper.release if preset is None else gripper.grip)()
         time.sleep(gripper_wait_s(root))
         if hasattr(gripper, "_send"):
             gripper._send((0, 0, 0, 0))  # 켜 둔 신호가 있으면 JRT 프로그램의 조작이 먹지 않는다

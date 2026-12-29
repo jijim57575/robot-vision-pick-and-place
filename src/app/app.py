@@ -925,13 +925,17 @@ class App:
         job.save(job.clean(work, self.root), self.root)
         return self.grip_table({})
 
-    def loosen(self, body: dict) -> dict:
+    def move_jaw(self, body: dict) -> dict:
+        """그리퍼만 열거나 닫는다. act는 open 또는 close, close면 grip이 파지 위치 번호다."""
         _confirmed(body)
+        shut, n = body.get("act") == "close", body.get("grip")
+        if body.get("act") not in ("open", "close") or (shut and n not in range(1, 11)):
+            raise Reply("모르는 조작입니다.")
         self._clear_stop()
-        why = pick_engine.loosen(self.root, self.real)
+        why = pick_engine.jaw(self.root, self.real, n if shut else None)
         if why:
-            raise Reply(f"그리퍼 힘을 빼지 못했습니다: {why}")
-        return {"ok": True, "reason": "그리퍼를 벌리고 신호를 껐습니다. 벌어졌는지 눈으로 확인하세요."}
+            raise Reply(f"그리퍼를 {'닫지' if shut else '벌리지'} 못했습니다: {why}")
+        return {"ok": True, "reason": f"파지위치 {n}번 신호({pick_engine.preset_dos(n, self.root)})를 보내고 껐습니다. 닫혔는지 눈으로 확인하세요." if shut else "벌리는 신호를 보내고 껐습니다. 벌어졌는지 눈으로 확인하세요."}
 
     def hold_state(self, _body: dict) -> dict:
         view = pick_engine.hold_view()
@@ -1864,7 +1868,7 @@ POST_ROUTES = {
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/grip/set": App.set_grip_table, "/api/grip/auto": App.grip_auto, "/api/grip/loosen": App.loosen, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/photos/upload": App.upload, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/grip/set": App.set_grip_table, "/api/grip/auto": App.grip_auto, "/api/grip/jaw": App.move_jaw, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/photos/upload": App.upload, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
 }
 
 

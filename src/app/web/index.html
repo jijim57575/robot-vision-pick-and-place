@@ -287,18 +287,19 @@
         <ul class="tests">
           <li><button type="button" class="btn" data-test="robot">로봇 상태 읽기</button><span>지금 끝단 자세와 관절값을 읽습니다.</span></li>
           <li><button type="button" class="btn" data-test="camera">사진 한 장 찍기</button><span>카메라 연결을 확인합니다. 연습에서는 연습 장면을 새로 만듭니다.</span></li>
+          <li><button type="button" class="btn" data-loosen>그리퍼 열기</button><span>그리퍼를 벌립니다. 잡고 있던 물건은 떨어집니다. 로봇은 움직이지 않습니다.</span></li>
+          <li><button type="button" class="btn" id="jaw-close">그리퍼 닫기</button><span class="jaw-pick"><label>JRT 파지위치 <select id="jaw-grip"></select></label> 고른 번호로 닫습니다. 로봇은 움직이지 않습니다.</span></li>
           <li><button type="button" class="btn" data-test="gripper">그리퍼 열고 닫기</button><span>그리퍼가 열림 → 닫힘 → 열림으로 움직입니다. 손을 빼고 누르세요.</span></li>
           <li><button type="button" class="btn btn-primary" data-hold>잡기 직전에 멈추기</button><span>그리퍼를 벌린 채 물건 앞까지 내려가 멈춥니다. 벌림, 힘, 높이를 맞추고 물건마다 저장합니다.</span></li>
           <li><button type="button" class="btn" data-home>촬영 대기 자세로 보내기</button><span>로봇이 곧게 올라간 뒤 사진 찍는 자리로 갑니다. 그리퍼는 그대로 둡니다.</span></li>
-          <li><button type="button" class="btn" data-loosen>그리퍼 힘 빼기</button><span>그리퍼를 벌려 물건을 놓고 신호를 끕니다. 로봇은 움직이지 않습니다.</span></li>
         </ul>
+        <div id="test-notice" class="notice" role="status" hidden></div>
         <form id="grip-form" class="grip-form">
           <h2>파지위치 자동 고르기</h2>
           <p>JRT 프로그램의 파지위치 1~4번에 저장한 위치(mm)를 그대로 적으세요. 두 개 이상 적으면 물건 폭에 맞는 번호를 앱이 고릅니다.</p>
           <div class="grip-in"><label>1번<input type="number" name="1" min="0" max="76" step="0.01"></label><label>2번<input type="number" name="2" min="0" max="76" step="0.01"></label><label>3번<input type="number" name="3" min="0" max="76" step="0.01"></label><label>4번<input type="number" name="4" min="0" max="76" step="0.01"></label><button class="btn btn-primary">저장</button><button type="button" id="grip-auto" class="btn">모두 자동으로</button></div>
           <p id="grip-say" role="status"></p>
         </form>
-        <div id="test-notice" class="notice" role="status" hidden></div>
     </section>
     <section id="sub-time" class="sub panel" hidden>
       <div class="checks-head"><h2>시간 기록</h2><div class="time-tools"><label>보기 <select id="timing-kind"><option value="작업">작업</option><option value="보정">위치 보정</option><option value="">모두</option></select></label><button type="button" id="timing-swap" class="btn">표로 보기</button><button type="button" id="timing-save" class="btn">엑셀로 저장</button><button type="button" id="timing-reset" class="btn btn-quiet">기록 비우기</button></div></div>

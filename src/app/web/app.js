@@ -428,7 +428,7 @@ function refreshButtons() {
   const blocked = running || state.readyFailed > 0;
   $("#prepare").disabled = $("#continuous").disabled = blocked;
   for (const id of ["#pick-how", "#cam-keep", "#timing-reset", "#estop"]) $(id).disabled = running;
-  document.querySelectorAll("[data-home], [data-loosen]").forEach((b) => { b.disabled = running; });
+  document.querySelectorAll("[data-home], [data-loosen], #jaw-close").forEach((b) => { b.disabled = running; });
   $("#op-start").hidden = running;
   $("#op-stop").hidden = !running;
   const dead = state.real && state.lights.some((l) => l.kind === "fail");  // 장비 불빛이 하나라도 빨강이면 시작하지 못한다
