@@ -29,3 +29,7 @@ src/vision/captures/left_uv.json
 src/app/photos/
 src/app/learn.log
 src/vision/model_*.pt
+src/app/photos.index*
+src/app/laptop.json
+src/vision/captures/teach_prev.*
+src/vision/captures/table_prev.png

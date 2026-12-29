@@ -35,6 +35,14 @@ function photoSay(text, kind = "") {
 
 $("#ph-open").addEventListener("click", () => { $("#photos").showModal(); photoLoad(); });
 $("#ph-close").addEventListener("click", () => $("#photos").close());
+$("#ph-up").addEventListener("click", async () => {
+  if (!(await confirmDialog("깃허브에 사진을 올립니다", "저장소가 공개라 누구나 볼 수 있습니다. 최근 사진 40장과 학습 사진이 올라갑니다.", ["사진에 사람 얼굴이나 개인정보가 없습니다"], "올리기"))) return;
+  photoSay("올리는 중입니다. 1~2분 걸릴 수 있습니다");
+  $("#ph-up").disabled = true;
+  const data = await api("/api/photos/upload", {});
+  $("#ph-up").disabled = false;
+  photoSay(data.reason, data.ok ? "ok" : "fail");
+});
 $("#ph-in").addEventListener("click", () => $("#ph-file").click());
 $("#ph-file").addEventListener("change", async () => {
   const [file] = $("#ph-file").files;

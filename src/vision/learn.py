@@ -57,8 +57,8 @@ def cut(color: np.ndarray, outline: list) -> tuple[np.ndarray, np.ndarray]:
     return pad(color)[box], pad(mask)[box]
 
 
-def paste(color: np.ndarray, masks: list[np.ndarray], piece: tuple[np.ndarray, np.ndarray], rng: np.random.Generator) -> tuple[np.ndarray, list[np.ndarray]] | None:
-    """물건 조각을 빈 곳에 자리·방향·크기·밝기를 바꿔 붙인다. 빈 곳을 못 찾으면 None."""
+def paste(color: np.ndarray, masks: list[np.ndarray], piece: tuple[np.ndarray, np.ndarray], rng: np.random.Generator, hide: bool = False) -> tuple[np.ndarray, list[np.ndarray]] | None:
+    """물건 조각을 빈 곳에 자리·방향·크기·밝기를 바꿔 붙인다. 빈 곳을 못 찾으면 None. hide면 가끔 한쪽을 가려, 일부만 보여도 알아보게 가르친다."""
     h, w = color.shape[:2]
     part, mask = piece
     n = part.shape[0]
@@ -69,6 +69,11 @@ def paste(color: np.ndarray, masks: list[np.ndarray], piece: tuple[np.ndarray, n
         put = cv2.warpAffine(mask, m, (w, h))
         if put.sum() < 0.6 * mask.sum() or (busy & put).any():  # 사진 끝에 반쯤 걸린 것은 뺀다
             continue
+        if hide and rng.random() < 0.35:
+            x, y, bw, bh = cv2.boundingRect(put)
+            turn = rng.uniform(0, 2 * np.pi)
+            side = (np.arange(w)[None, :] - x - bw / 2) * np.cos(turn) + (np.arange(h)[:, None] - y - bh / 2) * np.sin(turn)
+            put = put * (side < rng.uniform(0.05, 0.4) * max(bw, bh)).astype(np.uint8)
         light = rng.uniform(0.6, 1.6)
         soft = cv2.GaussianBlur(put.astype(np.float32), (0, 0), 1.2)[..., None]
         shade = cv2.GaussianBlur(cv2.warpAffine(put, np.float32([[1, 0, rng.uniform(-25, 25)], [0, 1, rng.uniform(-25, 25)]]), (w, h)).astype(np.float32), (0, 0), 8)[..., None]
@@ -81,8 +86,8 @@ def paste(color: np.ndarray, masks: list[np.ndarray], piece: tuple[np.ndarray, n
 class Scenes:
     """학습 사진을 그때그때 만든다. pieces = {클래스 번호: [조각]}."""
 
-    def __init__(self, base: list, table: np.ndarray | None, pieces: dict[int, list], old: dict[int, list]) -> None:
-        self.base, self.table, self.pieces, self.old = base, table, pieces, old
+    def __init__(self, base: list, table: np.ndarray | None, pieces: dict[int, list], old: dict[int, list], hide: bool = False) -> None:
+        self.base, self.table, self.pieces, self.old, self.hide = base, table, pieces, old, hide
 
     def make(self, rng: np.random.Generator) -> tuple[np.ndarray, list[np.ndarray], list[int]]:
         if self.table is not None and rng.random() < 0.4:  # 빈 작업대에 알던 물건을 0~2개 붙이고 시작한다
@@ -95,7 +100,7 @@ class Scenes:
             color, masks, labels = self.base[rng.integers(len(self.base))]
         for label, pieces in self.pieces.items():
             for _ in range(rng.integers(1, 3)):
-                done = paste(color, masks, pieces[rng.integers(len(pieces))], rng)
+                done = paste(color, masks, pieces[rng.integers(len(pieces))], rng, self.hide)
                 if done:
                     (color, masks), labels = done, [*labels, label]
         color = np.clip(color.astype(np.float32) * rng.uniform(0.75, 1.3), 0, 255).astype(np.uint8)
@@ -184,7 +189,7 @@ def main() -> None:
         cuts = [cut(read(HERE.parent / "app" / "lessons" / one["image"]), one["outline"]) for one in kept[i["id"]]]
         held[ids[i["id"]]], pieces[ids[i["id"]]] = cuts[-1:], cuts[:-1]
     table = HERE / "captures" / "table.png"
-    scenes = Scenes(train, read(table) if table.exists() else None, pieces, old)
+    scenes = Scenes(train, read(table) if table.exists() else None, pieces, old, hide=True)
     rng = np.random.default_rng(SEED + 1)
     new_check = [Scenes(check, scenes.table, held, old).make(rng) for _ in range(CHECK_SCENES)]
     known = {n for n in before_classes if n not in ids.values()}

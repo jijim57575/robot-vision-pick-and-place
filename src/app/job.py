@@ -271,16 +271,21 @@ def color_gap(one: list[float], two: list[float]) -> float:
 
 def match(job: dict, label: int, color: list[float], size: list[float] | None = None, flat: bool = False) -> dict | None:
     """모양이 같고 색이 가장 가까운 물체. 가까운 것도 COLOR_MAX보다 다르면 None(모르는 물체). flat = 높이를 못 잰 물체라 높이는 비교하지 않는다."""
+    if label not in MODEL_CLASSES and label != NEW_CLASS:  # AI가 이 물건만 따로 배웠다. 자리마다 달라 보이는 색과 크기로 다시 의심하지 않는다
+        return next((i for i in job["items"] if i["class"] == label), None)
     best, best_d = None, math.inf
     for item in job["items"]:
-        if item["class"] != label and not (label == NEW_CLASS and item["class"] not in MODEL_CLASSES):  # 새로 배운 물건을 모델이 놓쳐도 크기와 색으로 알아본다
+        blind = flat and bool(item.get("tall") and item.get("learn"))  # 이 물건처럼 높이가 안 재어진다. AI가 다른 이름을 붙였어도 크기가 같으면 이 물건인지 본다(테이프는 종이 심지의 높이가 재어진다)
+        if item["class"] != label and not blind and not (label == NEW_CLASS and item["class"] not in MODEL_CLASSES):  # 새로 배운 물건을 모델이 놓쳐도 크기와 색으로 알아본다
             continue
         same = bool(size and item.get("size")) and all(abs(a - b) <= SIZE_TOL_MM for a, b in list(zip(size, item["size"]))[: 2 if flat or item.get("tall") else 3])
         if not same and (label not in MODEL_CLASSES or item.get("learn")):
             continue
         d = min(color_gap(color, s) for s in item["samples"])
-        bonus = SIZE_BONUS if same and flat == bool(item.get("tall")) else 0.0  # 검정 테이프는 종이 심지의 높이가 재어지고, 검은 타이어는 높이가 비어 있다
-        if d <= COLOR_MAX and d - bonus < best_d:
+        sure = same and flat == bool(item.get("tall"))
+        bonus = SIZE_BONUS if sure else 0.0  # 검정 테이프는 종이 심지의 높이가 재어지고, 검은 타이어는 높이가 비어 있다
+        limit = LEARN_MAX if sure and blind else COLOR_MAX  # 검은 물건은 빛이 조금만 비쳐도 색이 크게 달라 보인다
+        if d <= limit and d - bonus < best_d:
             best, best_d = item, d - bonus
     return best
 

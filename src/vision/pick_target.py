@@ -143,6 +143,7 @@ NEW_SIZE_PX = (75, 700)  # 짧은 변의 최소, 긴 변의 최대(px). 1 mm는 
 NEW_COLOR_GAP = 15.0  # 빈 작업대 사진과 색이 이만큼(Lab) 다르면 무언가 놓인 곳으로 본다. 물건이 없는 곳의 차이는 90%가 4 아래다
 NEW_COLOR_MAX = 0.35  # 사진의 이 비율보다 많이 달라졌으면 조명이나 로봇 자세가 바뀐 것이라 색 비교를 쓰지 않는다
 FLAT_MM = 3.0  # 높이가 빈 작업대와 이 안에서 같으면 색이 달라도 그림자나 반사로 본다
+SHAPE_FIT, SHAPE_SHOWN = 0.25, 0.4  # 등록한 모양과 맞춰 볼 때: 안쪽이 바깥보다 이만큼은 달라야 하고, 이 비율은 보여야 한다
 NO_HEIGHT = 0.05  # 마스크에서 솟은 것으로 재어진 비율이 이보다 작으면 높이를 못 잰 물건으로 본다
 
 
@@ -158,6 +159,54 @@ def changed_color(color: np.ndarray, table: np.ndarray | None) -> np.ndarray | N
         print("빈 작업대 사진과 너무 달라 색 비교를 건너뜁니다. 조명이나 로봇 자세가 바뀌었으면 빈 작업대를 다시 찍으세요.")
         return None
     return diff
+
+
+def evidence(color: np.ndarray, depth: np.ndarray, floor: np.ndarray, refs: list[np.ndarray]) -> np.ndarray:
+    """픽셀마다 물건이 있을 만한 정도(0~1). 높이가 솟은 곳, 높이가 새로 비어 버린 곳, 비교 사진(refs) 모두와 색이나 밝기 비율이 다른 곳이 높다. 어두운 곳에서는 색 차이가 작아 비율을 같이 본다."""
+    soft = lambda x: cv2.GaussianBlur(x, (0, 0), 5).astype(np.float32)  # noqa: E731
+    seen, had = np.isfinite(depth) & (depth > 0), np.isfinite(floor) & (floor > 0)
+    diffs = []
+    for ref in refs:
+        a, b = soft(color), soft(ref)
+        a *= np.clip(np.median((b + 1) / (a + 1)), 0.6, 1.6)
+        lab = np.linalg.norm(cv2.cvtColor(np.clip(a, 0, 255) / 255, cv2.COLOR_BGR2LAB) - cv2.cvtColor(b / 255, cv2.COLOR_BGR2LAB), axis=2)
+        rate = np.abs(np.log((a.mean(2) + 3) / (b.mean(2) + 3)))
+        diffs.append(np.maximum(lab / NEW_COLOR_GAP, rate / 0.35))
+    out = np.clip(np.min(diffs, axis=0), 0, 1) if diffs else np.zeros(depth.shape, np.float32)
+    with np.errstate(invalid="ignore"):
+        out[seen & had & (np.abs(floor - depth) < FLAT_MM)] *= 0.3  # 높이가 바닥과 같으면 그림자일 때가 많다
+        out[seen & had & (floor - depth > NEW_RAISED_MM)] = 1
+    blank = cv2.GaussianBlur((had & ~seen).astype(np.float32), (0, 0), 4)
+    return np.maximum(out, np.clip(blank * 1.2, 0, 1)).astype(np.float32)
+
+
+def find_shape(ev: np.ndarray, shapes: list[np.ndarray], u: float, v: float, reach: int) -> tuple[np.ndarray, float, float] | None:
+    """(u, v) 둘레 reach px 안에서, 등록한 모양(shapes: 가운데가 0,0인 외곽선)을 돌리고 옮겨 가며 ev와 가장 잘 맞는 자리를 찾는다.
+
+    테두리가 끊기거나 일부가 가려져도 모양 전체로 맞춘다. (외곽선, 맞은 정도, 보이는 비율). 맞는 자리가 없으면 None."""
+    k = 4  # 빨리 찾게 1/4 크기로 본다
+    size = int(max(np.abs(s).max() for s in shapes)) + 24
+    pad = reach + size
+    big = cv2.copyMakeBorder(ev, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    x0, y0 = round(u), round(v)
+    part = cv2.resize(big[y0:y0 + 2 * pad, x0:x0 + 2 * pad], None, fx=1 / k, fy=1 / k, interpolation=cv2.INTER_AREA)
+    n, best = 2 * size // k, None
+    for shape in shapes:
+        for turn in range(0, 360, 15):
+            c, s = np.cos(np.radians(turn)), np.sin(np.radians(turn))
+            pts = shape @ np.array([[c, s], [-s, c]])
+            inside = cv2.fillPoly(np.zeros((n, n), np.uint8), [np.round(pts / k + n / 2).astype(np.int32)], 1)
+            ring = cv2.dilate(inside, np.ones((9, 9), np.uint8)) - inside  # 바로 바깥은 비어 있어야 한다
+            t = inside / inside.sum() - ring / ring.sum()
+            _, score, _, at = cv2.minMaxLoc(cv2.matchTemplate(part, t.astype(np.float32), cv2.TM_CCORR))
+            if best is None or score > best[0]:
+                best = (score, at, pts, inside)
+    score, at, pts, inside = best
+    under = part[at[1]:at[1] + n, at[0]:at[0] + n]
+    shown = float((under[inside > 0] > 0.4).mean())
+    if score < SHAPE_FIT or shown < SHAPE_SHOWN:
+        return None
+    return pts + [(at[0] + n / 2) * k + x0 - pad, (at[1] + n / 2) * k + y0 - pad], float(score), shown
 
 
 def flat_measure(mask: np.ndarray, depth: np.ndarray, floor: np.ndarray) -> dict | None:
@@ -267,8 +316,10 @@ def choose_by_job(objects: list[dict], color: np.ndarray, depth: np.ndarray, cla
     return target, dest
 
 
-def choose_taught(objects: list[dict], depth: np.ndarray, floor: np.ndarray) -> dict:
-    """자동 촬영: 가르치는 물건 하나를 고르고, 높이를 못 쟀으면 등록할 때 적은 높이로 채운다."""
+def choose_taught(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.ndarray) -> dict:
+    """자동 촬영: 가르치는 물건 하나를 고르고, 높이를 못 쟀으면 등록할 때 적은 높이로 채운다.
+
+    로봇이 놓은 자리를 알고 있으므로, 윤곽이 끊겨 못 찾았거나 크기가 다르게 잡혔으면 빈 작업대·앞 사진과 비교하며 등록한 모양을 그 둘레에서 맞춰 본다."""
     sys.path.insert(0, str(Path("../app").resolve()))
     job = importlib.import_module("job")
     item = next((i for i in job.load()["items"] if i["id"] == TEACH[0]), None)
@@ -276,10 +327,32 @@ def choose_taught(objects: list[dict], depth: np.ndarray, floor: np.ndarray) -> 
         raise SystemExit("가르칠 물건이 등록되어 있지 않습니다.")
     if len(TEACH) == 3:
         u, v = float(TEACH[1]), float(TEACH[2])
-        near = [o for o in objects if np.hypot(o["u"] - u, o["v"] - v) < 45 * job.Eye().px_per_mm()]
-        if not near:
-            raise SystemExit("로봇이 놓은 자리에 물건이 보이지 않습니다. 물건을 놓쳤거나 누가 옮겼습니다.")
-        target = min(near, key=lambda o: np.hypot(o["u"] - u, o["v"] - v))
+        px = job.Eye().px_per_mm()
+        want, near = sorted(item["size"][:2]), [o for o in objects if np.hypot(o["u"] - u, o["v"] - v) < 45 * px]
+        target = min(near, key=lambda o: np.hypot(o["u"] - u, o["v"] - v), default=None)
+        whole = target is not None and all(abs(a / px - b) < TEACH_SIZE_MM for a, b in zip(sorted(target["rect"][1]), want))
+        if not whole:
+            table, before = cv2.imread(str(CAP / "table.png")), cv2.imread(str(CAP / "teach_prev.png"))
+            refs = [table] if table is not None and table.shape == color.shape else []
+            if before is not None and before.shape == color.shape and np.hypot(*(np.array(json.loads((CAP / "teach_prev.json").read_text(encoding="utf-8"))) - (u, v))) > (want[1] + 60) * px:
+                refs.append(before)  # 앞 사진에서는 이 자리가 비어 있었다. 조명이 똑같아 가장 믿을 만하다
+            shapes = [np.array(x["outline"], float) for x in job.lessons().get(item["id"], [])[:3]]
+            shapes = [s - (s.max(0) + s.min(0)) / 2 for s in shapes]
+            fit = find_shape(evidence(color, depth, floor, refs), shapes, u, v, round(45 * px)) if shapes and refs else None
+            moved = [o for o in objects if all(abs(a / px - b) < TEACH_SIZE_MM for a, b in zip(sorted(o["rect"][1]), want))]
+            if fit is None and len(moved) == 1:  # 놓다가 미끄러졌다. 작업대에 그 물건 하나뿐이므로 보이는 자리에서 이어 간다
+                target = moved[0]
+                print("놓은 자리에서 벗어난 곳에 있는 물건을 찾았습니다")
+            elif fit is None:
+                job.keep_photo(color, depth, {"size": [color.shape[1], color.shape[0]], "objects": []})
+                raise SystemExit("로봇이 놓은 자리에서 물건을 알아보지 못했습니다. 물건이 그 자리에 있는지 보세요. 사진은 「찍은 사진 보기」에 남았습니다.")
+            else:
+                mask = cv2.fillPoly(np.zeros(depth.shape, np.uint8), [np.round(fit[0]).astype(np.int32)], 1)
+                found = flat_measure(mask, depth, floor)
+                print(f"윤곽이 끊겨 등록한 모양으로 맞췄습니다: 맞은 정도 {fit[1]:.2f}, 보이는 비율 {100 * fit[2]:.0f}%")
+                found.update(label=target["label"] if target else NEW_LABEL, score=round(fit[1], 2))
+                objects[:] = [o for o in objects if np.hypot(o["u"] - u, o["v"] - v) >= 45 * px] + [found]
+                target = found
     else:
         if len(objects) != 1:
             raise SystemExit(f"사진에 물건이 {len(objects)}개 보입니다. 가르칠 물건 하나만 놓으세요.")
@@ -288,7 +361,12 @@ def choose_taught(objects: list[dict], depth: np.ndarray, floor: np.ndarray) -> 
         job.fill_height(target, item["tall"], depth, floor, job.Eye())
     elif target.get("no_height"):
         raise SystemExit("이 물건의 높이를 재지 못했습니다. 지우고 다시 등록하며 높이를 적으세요.")
+    cv2.imwrite(str(CAP / "teach_prev.png"), color)  # 다음 자리에서 견줄 앞 사진
+    (CAP / "teach_prev.json").write_text(json.dumps([target["u"], target["v"]]), encoding="utf-8")
     return target
+
+
+TEACH_SIZE_MM = 6.0  # 자동 촬영에서 찾은 크기가 등록한 크기와 이보다 다르면 윤곽이 잘못 잡힌 것으로 본다
 
 
 def in_roi(contour: np.ndarray) -> bool:
@@ -388,7 +466,15 @@ def main() -> None:
         objects.append(o)
 
     if floor is not None:
-        objects += raised_objects(depth, floor, objects, changed_color(color, cv2.imread(str(CAP / "table.png"))))
+        table = cv2.imread(str(CAP / "table.png"))
+        changed = changed_color(color, table)
+        fresh = raised_objects(depth, floor, objects, changed)
+        if changed is not None:  # 어두운 곳의 검은 물건은 윤곽이 끊기므로 밝기 비율로 한 번 더 보고, 훨씬 온전하게 잡힌 쪽을 쓴다
+            for o in raised_objects(depth, floor, objects, evidence(color, depth, floor, [table]) > 0.75):
+                same = [x for x in fresh if (x["region"] & o["region"]).any()]
+                if not same or (len(same) == 1 and o["area"] > 1.25 * same[0]["area"]):
+                    fresh = [x for x in fresh if not any(x is y for y in same)] + [o]
+        objects += fresh
         classes = {**classes, NEW_LABEL: NEW_NAME}
     if JOB:  # 같은 사진으로 이어서 옮길 때: 물건이 떠난 자리에 남은 그림 흔적은 물건이 아니다
         try:
@@ -411,7 +497,7 @@ def main() -> None:
             raise SystemExit(f"사진에 물체가 {len(objects)}개 보입니다. 위치 보정은 테이프를 하나만 놓고 합니다.")
         target = objects[0]
     elif TEACH:
-        target = choose_taught(objects, depth, floor)
+        target = choose_taught(objects, color, depth, floor)
         choose_by_job(objects, color, depth, classes)
         cv2.imwrite(str(DEPTH_PATH), depth)
     elif JOB:

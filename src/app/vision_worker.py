@@ -183,6 +183,8 @@ import cv2  # noqa: E402
 _cache: dict = {}
 _writes: "queue.Queue" = queue.Queue()
 _real_imwrite, _real_imread = cv2.imwrite, cv2.imread
+_waiting: dict = {}  # 아직 파일로 다 쓰지 못한 횟수. 같은 파일을 이어서 두 번 쓸 때 반쯤 쓴 파일을 읽지 않게 센다
+_count = threading.Lock()
 _saved: dict = {}  # 우리가 쓴 파일의 수정 시각. 앱이 그 뒤에 파일을 고쳤으면(옮긴 물건을 사진에 반영) 메모리 대신 파일을 읽는다
 
 
@@ -195,13 +197,19 @@ def _writer() -> None:
         path, img, params = _writes.get()
         try:
             _real_imwrite(path, img, params) if params is not None else _real_imwrite(path, img)
-            _saved[_key(path)] = Path(path).stat().st_mtime_ns
+            with _count:
+                if _waiting.get(_key(path)) == 1:
+                    _saved[_key(path)] = Path(path).stat().st_mtime_ns
         finally:
+            with _count:
+                _waiting[_key(path)] = _waiting.get(_key(path), 1) - 1
             _writes.task_done()
 
 
 def _imwrite(path, img, params=None):
-    _saved.pop(_key(path), None)
+    with _count:
+        _saved.pop(_key(path), None)
+        _waiting[_key(path)] = _waiting.get(_key(path), 0) + 1
     _cache[_key(path)] = img.copy()
     _writes.put((str(Path(path).resolve()), _cache[_key(path)], params))  # 지금 폴더 기준 절대 경로로(뒤에서 쓸 때는 폴더가 바뀌어 있을 수 있음)
     return True
@@ -209,7 +217,7 @@ def _imwrite(path, img, params=None):
 
 def _imread(path, flags=cv2.IMREAD_COLOR):
     img, wrote = _cache.get(_key(path)), _saved.get(_key(path))
-    if wrote is not None and Path(path).exists() and Path(path).stat().st_mtime_ns != wrote:
+    if wrote is not None and not _waiting.get(_key(path)) and Path(path).exists() and Path(path).stat().st_mtime_ns != wrote:
         img = None
     if img is None:
         return _real_imread(str(path), flags)

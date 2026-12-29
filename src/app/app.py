@@ -963,6 +963,8 @@ class App:
         a["tall"] = raw["height_mm"]
         if body.get("first"):
             self._auto_choose((raw["x_mm"], raw["y_mm"]))
+        elif math.dist(job.Eye(self.root).seen(a["at"]["x_mm"], a["at"]["y_mm"]), (raw["x_mm"], raw["y_mm"])) > 45:
+            a["at"] = None  # 놓다가 미끄러졌다. 다음에는 놓은 자리가 아니라 사진에 보이는 자리에서 집는다
         self._auto_keep(found)
         a["shot"] = a["next"]
         return self.auto_state({})
@@ -976,9 +978,11 @@ class App:
                 good.append(p)
             except Reply:
                 continue
-        a["points"] = job.order_points(good, at)
-        if len(a["points"]) < LEARN_MIN:
-            count, a["points"] = len(a["points"]), None
+        kept = job.lessons(self.root).get(a["item"], [])
+        left = [p for p in good if all(math.dist((p["u"], p["v"]), x["at"]) > 70 for x in kept)]  # 멈췄다가 다시 시작하면 이미 찍은 자리는 건너뛴다
+        a["points"] = job.order_points(left if left and len(kept) > 1 else good, at)
+        if len(good) < LEARN_MIN or not a["points"]:
+            count, a["points"] = len(good), None
             raise Reply(f"로봇이 안전하게 놓을 수 있는 자리가 {count}곳뿐입니다. 물건을 사진 가운데로 옮기고 다시 시작하세요.")
 
     def _auto_keep(self, found: dict) -> None:
@@ -1107,6 +1111,52 @@ class App:
                 for path in shot.parent.glob(f"{shot.stem}*"):
                     z.write(path, f"photos/{path.parent.name}/{path.name}")
         return out.getvalue()
+
+    def upload(self, _body: dict) -> dict:
+        """최근 사진과 학습 사진을 깃허브의 photos 가지에 올린다. 지금 작업 중인 가지와 파일은 건드리지 않는다(색인을 따로 쓴다)."""
+        repo, app_dir, cap = self.root.parent, self.root / "app", self.root / "vision" / "captures"
+        index = app_dir / "photos.index"
+        env = {**os.environ, "GIT_INDEX_FILE": str(index), "GIT_TERMINAL_PROMPT": "0", **{f"GIT_{who}_{k}": v for who in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "robot-app"), ("EMAIL", "robot-app@users.noreply.github.com"))}}
+
+        def git(*args: str, data: bytes | None = None) -> str:
+            out = subprocess.run(["git", *args], cwd=repo, env=env, input=data, capture_output=True, timeout=300, check=False)
+            if out.returncode:
+                raise Reply(f"깃에 올리지 못했습니다: {out.stderr.decode('utf-8', 'replace').strip()[-300:]}")
+            return out.stdout.decode("utf-8", "replace").strip()
+
+        files: dict[str, bytes] = {"items.json": json.dumps(job.load(self.root)["items"], ensure_ascii=False).encode()}
+        for path in sorted((app_dir / "lessons").glob("*.*")):
+            files[f"lessons/{path.name}"] = path.read_bytes()
+        for shot in sorted((app_dir / "photos").glob("*/*.json"))[-40:]:
+            for path in shot.parent.glob(f"{shot.stem}*"):
+                files[f"photos/{path.parent.name}/{path.name}"] = path.read_bytes()
+        for name in ("table.png", "scene_color.png"):
+            image = cv2.imread(str(cap / name))
+            if image is not None:
+                files[f"now/{name[:-4]}.jpg"] = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()
+        for name in ("floor_depth.tiff", "scene_depth.tiff"):
+            image = cv2.imread(str(cap / name), cv2.IMREAD_UNCHANGED)
+            if image is not None:
+                files[f"now/{name[:-5]}.png"] = cv2.imencode(".png", (np.nan_to_num(image, nan=0.0, posinf=0.0, neginf=0.0).clip(0, 6500) * 10).astype(np.uint16))[1].tobytes()
+        try:
+            index.unlink(missing_ok=True)
+            here = _read_json(app_dir / "laptop.json") or {"id": f"{time.time_ns() // 1_000_000 % 100000:05d}"}  # 노트북 이름 대신 아무 뜻 없는 번호로 나눈다
+            (app_dir / "laptop.json").write_text(json.dumps(here), encoding="utf-8")
+            old = git("ls-remote", "origin", "refs/heads/photos").split()
+            if old:
+                git("fetch", "origin", "photos")
+                git("read-tree", old[0])
+            lines = [f"100644 {git('hash-object', '-w', '--stdin', data=data)}\t{here['id']}/{name}" for name, data in files.items()]
+            git("update-index", "--add", "--index-info", data=("\n".join(lines) + "\n").encode())
+            made = git("commit-tree", git("write-tree"), *(["-p", old[0]] if old else []), "-m", f"사진 {datetime.now():%m-%d %H:%M}")
+            git("push", "origin", f"{made}:refs/heads/photos")
+        except FileNotFoundError:
+            raise Reply("이 노트북에 git이 없거나 저장소가 압축 파일로 받은 것이라 올릴 수 없습니다. 「내보내기」를 쓰세요.") from None
+        except subprocess.TimeoutExpired:
+            raise Reply("5분 안에 올리지 못했습니다. 인터넷을 확인하세요.") from None
+        finally:
+            index.unlink(missing_ok=True)
+        return {"ok": True, "reason": f"사진을 깃에 올렸습니다(photos 가지, {here['id']} 폴더)"}
 
     def unpack(self, data: bytes) -> dict:
         """pack으로 만든 파일을 더한다. 이미 있는 물건과 사진은 그대로 둔다. 정한 이름과 모양의 파일만 받는다."""
@@ -1753,7 +1803,7 @@ POST_ROUTES = {
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/photos/upload": App.upload, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
 }
 
 
