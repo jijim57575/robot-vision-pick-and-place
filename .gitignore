@@ -34,3 +34,5 @@ src/app/laptop.json
 src/vision/captures/teach_prev.*
 src/vision/captures/table_prev.png
 src/app/grip_table.json
+src/calibration/obstacles.json
+src/vision/captures/skip_uv.json

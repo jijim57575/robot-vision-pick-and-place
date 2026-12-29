@@ -53,7 +53,7 @@ LIGHT_FREE = 30.0  # 밝기가 이만큼 다른 것까지는 조명 차이로 �
 # 위치 보정을 하기 전에만 쓴다. 로봇이 (x, y)에 놓은 테이프가 사진 계산에서는 이만큼 옆에 보인다. 실제 사진의 테이프 두 개로 쟀다: (+9.9, +1.8), (+11.0, +1.4)
 SEEN_MM = (10.5, 1.6)
 STATES = {
-    "tall": "높이를 모름", "aside": "잠깐 비켜 놓기", "extra": "이번 주문에 없음", "size": "그리퍼에 안 맞는 크기",
+    "tall": "높이를 모름", "aside": "잠깐 비켜 놓기", "extra": "이번 주문에 없음", "shape": "둥글지 않음", "blocked": "지금은 못 집음", "size": "그리퍼에 안 맞는 크기",
     "todo": "옮길 물체", "placed": "놓음", "unknown": "모르는 물체", "off": "안 옮김", "full": "빈자리 없음", "edge": "사진 끝에 걸림", "close": "로봇 몸에 가까움",
 }
 
@@ -98,6 +98,13 @@ class Eye:
     def to_pixel(self, x: float, y: float, z: float) -> tuple[float, float]:
         c = self.back @ np.array([x, y, z, 1.0])
         return float(self.k["fx"] * c[0] / c[2] + self.k["cx"]), float(self.k["fy"] * c[1] / c[2] + self.k["cy"])
+
+    def on_plane(self, u: float, v: float, z: float) -> tuple[float, float]:
+        """픽셀 (u, v) 방향이 높이 z인 평면과 만나는 로봇 좌표 X, Y. 사진 밖의 점도 된다."""
+        k = self.k
+        ray = self.t[:3, :3] @ np.array([(u - k["cx"]) / k["fx"], (v - k["cy"]) / k["fy"], 1.0])
+        s = (z - self.t[2, 3]) / ray[2]
+        return float(self.t[0, 3] + s * ray[0]), float(self.t[1, 3] + s * ray[1])
 
     def on_table(self, floor: np.ndarray, u: float, v: float) -> np.ndarray | None:
         """픽셀 (u, v)가 가리키는 빈 작업대의 베이스 좌표. depth가 비었으면 None."""
@@ -304,7 +311,20 @@ def match(job: dict, label: int, color: list[float], size: list[float] | None = 
 ORDERS = {"score": lambda o: -o["score"], "left": lambda o: o["u"], "right": lambda o: -o["u"], "top": lambda o: o["v"], "bottom": lambda o: -o["v"]}
 
 
+NEAR_MM = 300.0  # 카메라에서 이보다 가까우면 제조사가 정한 거리 밖이라 높이가 틀릴 수 있다
 CUT_MAX = 0.25  # 원으로 다시 맞춘 물건은 지름의 이만큼까지 사진 밖으로 나가도 가운데를 믿는다
+
+
+ROUND_SIDE, ROUND_FILL = 0.75, 0.72  # 짧은 변 ÷ 긴 변, 감싼 원을 채운 비율. 둘 다 넘어야 둥근 물건이다
+
+
+def is_round(o: dict) -> bool:
+    """위에서 봤을 때 둥근가. 3지 그리퍼는 둥근 물건을 가운데로 모아 잡는다."""
+    if o.get("grown"):
+        return True
+    short, long = sorted(o["rect"][1])
+    r = cv2.minEnclosingCircle(o["contour"])[1]
+    return short >= ROUND_SIDE * long and cv2.contourArea(cv2.convexHull(o["contour"])) >= ROUND_FILL * math.pi * r * r
 
 
 def near_whole(o: dict, shape: tuple) -> bool:
@@ -334,7 +354,7 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
         outline = cv2.approxPolyDP(o["contour"], 0.5 if o.get("grown") else 3, True).reshape(-1, 2)
         rows.append({
             "n": n, "class": kind, "class_name": "물건" if kind == NEW_CLASS else names.get(o["label"], str(o["label"])), "score": round(o["score"], 2), "u": round(o["u"], 1), "v": round(o["v"], 1),
-            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "shown": shown, "size": size, "flat": bool(o.get("no_height")), "filled": bool(o.get("filled")), "angle": round(float(o["angle"]), 1), "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])) or bool(o.get("grown")) and near_whole(o, color.shape),
+            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "shown": shown, "size": size, "flat": bool(o.get("no_height")), "round": is_round(o), "near": bool(o["z_top"] < NEAR_MM), "filled": bool(o.get("filled")), "angle": round(float(o["angle"]), 1), "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])) or bool(o.get("grown")) and near_whole(o, color.shape),
         })
     view, dest = assign(rows, depth, floor, how, root)
     return view, objects[view["chosen"]] if dest else None, dest
@@ -367,6 +387,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         item = match(job, o["class"], o["sample"], o.get("size"), dark) or match(job, o["class"], o.get("wide", o["sample"]), o.get("size"), dark)  # 예전에 등록한 색은 더 안쪽까지 본 색이다
         o.update(item=item and item["id"], name=item["name"] if item else f"모르는 {o['class_name']}", state="", spot=None)
     px = eye.px_per_mm()
+    skipped = skip_list(root)
     spots = []
     for s in job["spots"]:
         at = eye.spot_pixel(s, floor)
@@ -394,7 +415,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
     for o in order:
         item = items.get(o["item"])
         if item is None:
-            o["state"] = "unknown" if o["inside"] else "edge"  # 잘려서 알아볼 수 없는 것을 「처음 보는 물건」이라고 하지 않는다
+            o["state"] = "edge" if not o["inside"] else "unknown" if o.get("round", True) else "shape"  # 잘려서 알아볼 수 없는 것을 「처음 보는 물건」이라고 하지 않는다
         elif want and not item["spots"]:
             o["state"] = "extra"
         elif not item["on"]:
@@ -403,6 +424,8 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
             o["state"] = "tall"
         elif (o["class"] not in MODEL_CLASSES or item.get("learn")) and not (GRIP_MM[0] <= o["size"][0] and o["size"][1] <= GRIP_MM[1]):
             o["state"] = "size"
+        elif any(math.hypot(o["u"] - b["u"], o["v"] - b["v"]) < 30 for b in skipped):  # 이 사진에서 손가락이나 팔이 닿아 못 집은 물건. 다른 물건부터 옮긴다
+            o["state"] = "blocked"
         elif not o["inside"]:
             o["state"] = "edge"
         elif gap_at(root, *(a + b for a, b in zip((o["x_mm"], o["y_mm"]), shift(eye.offset, o["x_mm"], o["y_mm"])))) < CLOSE_MM:
@@ -419,11 +442,20 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
                     given.add(s["id"])
                     break
     sits = lambda o: any(math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM for s in job["spots"])  # noqa: E731
-    ready = sorted((o for o in order if o["state"] == "todo"), key=lambda o: not sits(o))  # 남의 자리를 막고 있는 물건부터 옮기면 뒤 물건이 들어갈 자리가 생긴다
+    alone = lambda o: min((math.dist((o["x_mm"], o["y_mm"]), (x["x_mm"], x["y_mm"])) for x in rows if x is not o), default=999.0)  # noqa: E731  막힌 물건이 있으면 가장 떨어져 있는 것부터 해 본다
+    ready = sorted((o for o in order if o["state"] == "todo"), key=lambda o: (not sits(o), -alone(o) if skipped else 0))  # 남의 자리를 막고 있는 물건부터 옮기면 뒤 물건이 들어갈 자리가 생긴다
     chosen, away = (ready[0], None) if ready else step_aside(order, spots, items, floor, depth, eye, root)
     dest = away or next(({k: s[k] for k in ("id", "name", "x_mm", "y_mm", "z_mm")} for s in spots if chosen and s["id"] == chosen["spot"]), None)
     view = {"size": [depth.shape[1], depth.shape[0]], "objects": rows, "spots": spots, "chosen": chosen and chosen["n"], "states": STATES}
     return view, dest
+
+
+def skip_list(root: Path) -> list[dict]:
+    """지금 사진에서 못 집는다고 확인한 물건 자리 [{"u", "v"}]. 새로 찍으면 비운다."""
+    try:
+        return json.loads((root / "vision" / "captures" / "skip_uv.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
 
 
 def step_aside(order: list[dict], spots: list[dict], items: dict, floor: np.ndarray, depth: np.ndarray, eye: Eye, root: Path) -> tuple[dict | None, dict | None]:

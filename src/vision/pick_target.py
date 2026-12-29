@@ -319,6 +319,20 @@ def flat_measure(mask: np.ndarray, depth: np.ndarray, floor: np.ndarray) -> dict
     return o
 
 
+def is_mark(o: dict, depth: np.ndarray, floor: np.ndarray) -> bool:
+    """작업대에 붙인 테두리 테이프, 종이, 그림자처럼 납작한 것인가. 높이로 판단하고, 높이가 비었으면 길쭉한 모양으로 판단한다. 검은 바퀴는 높이가 비어도 둥글어서 물건으로 남는다."""
+    inside, seen = o["region"] > 0, np.isfinite(depth) & (depth > 0) & (floor > 0)
+    with np.errstate(invalid="ignore"):
+        flat, up = seen & (np.abs(floor - depth) < FLAT_MM), seen & (floor - depth > NEW_RAISED_MM)
+    if up[inside].mean() >= NO_HEIGHT:
+        return False
+    if flat[inside].mean() > 0.5:
+        return True
+    short, long = sorted(o["rect"][1])
+    return bool(long > MARK_LONG * short or o["area"] < MARK_FILL * short * long)
+
+
+MARK_LONG, MARK_FILL = 2.2, 0.5  # 높이가 안 재어진 것이 이보다 길쭉하거나, 감싼 네모를 이만큼도 못 채우면(ㄱ자, 테두리) 물건이 아니라 표시로 본다
 EDGE_PX = 12  # 높이가 안 재어진 덩어리가 사진 끝에 이만큼 가까우면 물건으로 세지 않는다
 
 
@@ -614,6 +628,10 @@ def main() -> None:
             for o in fresh:
                 whole_round(o, ev, fx, 0.95)
         objects += fresh
+        marks = [o for o in objects if is_mark(o, depth, floor)]
+        if marks:
+            print(f"작업대 표시로 보고 뺀 것: {len(marks)}개 (테두리 테이프, 종이처럼 납작함)")
+            objects = [o for o in objects if not any(o is m for m in marks)]
         classes = {**classes, NEW_LABEL: NEW_NAME}
     if JOB:  # 같은 사진으로 이어서 옮길 때: 물건이 떠난 자리에 남은 그림 흔적은 물건이 아니다
         try:

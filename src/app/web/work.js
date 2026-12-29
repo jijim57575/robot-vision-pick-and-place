@@ -112,6 +112,7 @@ function drawMap(svg, edit) {
 function drawJaws(svg) {
   const { rows, at } = work.jaws, g = svgAdd(svg, "g", { class: "jaws" });
   for (const j of rows) {
+    if (!j.corner.length) continue;
     const mid = [0, 1].map((k) => j.corner.reduce((sum, c) => sum + c[k], 0) / 4);
     svgAdd(g, "line", { x1: at[0], y1: at[1], x2: mid[0], y2: mid[1], class: j.bad ? "bad" : "" });
     svgAdd(g, "polygon", { points: j.corner.map((c) => c.join(",")).join(" "), class: j.bad ? "bad" : "" });
@@ -139,11 +140,11 @@ function paint() {
 
 // ---------- 작업자: 상태, 목록, 단계, 시간 ----------
 
-const STATE_TEXT = { tall: "높이 모름", todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", aside: "비켜 놓기", size: "크기 안 맞음", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
-const STATE_HELP = { tall: "「물건 등록」에서 높이를 적어 주세요", close: "로봇에서 먼 쪽으로 옮기세요", aside: "→ 빈 곳에 잠깐", size: "지금 그리퍼로 잡을 수 없어요", unknown: "「물건 등록」에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
+const STATE_TEXT = { tall: "높이 모름", todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", shape: "둥글지 않음", blocked: "못 집음", aside: "비켜 놓기", size: "크기 안 맞음", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
+const STATE_HELP = { shape: "둥근 물건만 잡습니다. 빼 주세요", blocked: "옆 물건과 떨어뜨려 놓으세요", tall: "「물건 등록」에서 높이를 적어 주세요", close: "로봇에서 먼 쪽으로 옮기세요", aside: "→ 빈 곳에 잠깐", size: "지금 그리퍼로 잡을 수 없어요", unknown: "「물건 등록」에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
 
 function drawList() {
-  const rank = (o) => (work.moving === o.n ? 0 : { todo: 1, aside: 1, extra: 4, size: 2, tall: 2, full: 2, unknown: 2, edge: 2, close: 2, placed: 3, off: 4 }[o.state]);
+  const rank = (o) => (work.moving === o.n ? 0 : { shape: 2, blocked: 2, todo: 1, aside: 1, extra: 4, size: 2, tall: 2, full: 2, unknown: 2, edge: 2, close: 2, placed: 3, off: 4 }[o.state]);
   const rows = [...(work.view.objects || [])].sort((a, b) => rank(a) - rank(b));
   $("#op-items").replaceChildren(...(rows.length ? rows.map((o) => {
     const item = itemOf(o.item), now = work.moving === o.n, dot = el("span", { className: "dot" });
@@ -225,6 +226,7 @@ const CAUSES = [
   [/「정지」를 눌러|정지를 요청/, "「정지」를 눌러 멈췄어요"],
   [/충돌 검사/, "그리퍼가 로봇 몸에 너무 가까워져요"],
   [/도달 검사/, "로봇 팔이 닿지 않는 자리예요"],
+  [/둘레 검사/, "둘레에 있는 것과 너무 가까워요"],
   [/집기 전 검사/, "그리퍼 손가락이 다른 것에 닿아요"],
   [/손목 각도/, "손목이 돌아갈 수 있는 범위를 넘어요"],
   [/최저 허용 높이|작업대에 닿습니다/, "너무 낮게 내려가야 해요"],
@@ -246,7 +248,7 @@ const CAUSES = [
 
 function cause(reason, fallback) {
   const text = (reason || "").trim(), found = CAUSES.find(([rule]) => rule.test(text));
-  const clean = text.replace(/^(안전|충돌|도달|집기 전) 검사: /, "").replace(/(아무 경유점으로도 움직이지|로봇은 움직이지) 않았습니다\.?/g, "").split("\n")[0].trim();
+  const clean = text.replace(/^(안전|충돌|도달|둘레|집기 전) 검사: /, "").replace(/(아무 경유점으로도 움직이지|로봇은 움직이지) 않았습니다\.?/g, "").split("\n")[0].trim();
   const parts = clean.match(/.+?(?:다|요|오)\.(?=\s|$)|.+$/g) || [];
   let line = "";
   for (const part of parts) { if (line && line.length + part.length > 110) break; line += part; }
@@ -320,12 +322,12 @@ function opPrepared(data) {
     return closeOrder();
   }
   if (data.ok) return state.cont ? undefined : opResult("ok", "물체를 찾았습니다", ["「설정」 화면에서 한 단계씩 실행하는 중입니다"]);
-  const left = (work.view.objects || []).filter((o) => ["unknown", "tall", "size", "full", "edge", "close"].includes(o.state));
+  const left = (work.view.objects || []).filter((o) => ["unknown", "tall", "size", "shape", "blocked", "full", "edge", "close"].includes(o.state));
   if (data.done) {
     setStep(work.done ? 6 : -1);
     if (left.length) {
       const kind = left.find((o) => o.state === "unknown") || left[0];
-      const say = { tall: ["높이를 모르는 물건이 있어요", "「물건 등록」에서 다시 등록하며 높이를 적어 주세요"], unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하세요. 이미 등록한 물건이면 그 이름을 고르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
+      const say = { tall: ["높이를 모르는 물건이 있어요", "「물건 등록」에서 다시 등록하며 높이를 적어 주세요"], unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하세요. 이미 등록한 물건이면 그 이름을 고르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], shape: ["둥글지 않은 물건이 있어요", "3지 그리퍼는 둥근 물건만 잡습니다. 빼고 「계속하기」를 누르세요"], blocked: ["옆 물건 때문에 못 집은 물건이 있어요", "물건 사이를 띄우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
       startLabel("계속하기");
       if (kind.state === "full" && kind.block) return opResult("warn", `${kind.name}: ${kind.block[0]} 칸 옆에 ${kind.block[1]}가 있어요`, [`${kind.block[1]}를 칸에서 멀리 옮기고 「계속하기」를 누르세요`]);
       return opResult("warn", say[0], [say[1]]);
@@ -342,7 +344,7 @@ function opPrepared(data) {
   if (data.need_home) return opResult("warn", "로봇이 시작 자리에 없습니다", [HELD, "아래 「촬영 대기 자세로 보내기」를 누르세요"], detail);
   if (data.jaws && data.jaws.who) {
     const [, how] = cause(data.reason, "");
-    return opResult("warn", `${data.jaws.mine}: 손가락이 ${data.jaws.who}에 닿아요`, how, data.raw);
+    return opResult("warn", `${data.jaws.mine}: ${{ 그리퍼: "그리퍼가", 카메라: "카메라가", 케이블: "케이블이", "로봇 팔": "로봇 팔이", "들고 있는 물건": "들고 있는 물건이" }[data.jaws.part] || "손가락이"} ${data.jaws.who}에 닿아요`, how, data.raw);
   }
   const [title, why] = cause(data.reason, { 촬영: "사진을 찍지 못했습니다", 검출: "물건을 찾다가 멈췄습니다", 좌표: "위치를 계산하지 못했습니다", 경로: "이 물체는 집을 수 없습니다" }[data.stage] || "멈췄습니다");
   return opResult(data.stage === "경로" ? "warn" : "fail", title, why, detail);

@@ -141,6 +141,7 @@
       <button type="button" data-sub="calib"><i>2</i>위치 보정</button>
       <button type="button" data-sub="set"><i>3</i>물건·칸 설정</button>
       <span class="gap" aria-hidden="true"></span>
+      <button type="button" data-sub="around">벽·상자</button>
       <button type="button" data-sub="run">단계별 실행</button>
       <button type="button" data-sub="twin">3D 보기</button>
       <button type="button" data-sub="test">장비 시험</button>
@@ -211,6 +212,16 @@
           <button type="button" id="cal-check" class="op-btn start">확인 시작 (3곳, 약 2분)</button>
           <button type="button" id="cal-next" class="btn btn-quiet">다음: 물건·칸 설정 →</button>
         </details>
+      </div>
+    </section>
+    <section id="sub-around" class="sub ar" hidden>
+      <figure class="pane ar-fig"><figcaption>위에서 본 둘레 <span>끌어서 네모를 그리세요</span></figcaption><svg id="ar-map" class="map ar-map" role="img" aria-label="로봇 둘레 그림"></svg></figure>
+      <div class="pane ar-side">
+        <h2>벽·상자</h2>
+        <p>벽, 높은 상자, 모니터를 그리면 그리퍼, 카메라, 팔, 케이블이 피해 갑니다. 사진에 찍힌 높은 물건은 스스로 알아보고, <strong>테두리 테이프나 종이처럼 납작한 것은 그리지 않아도 됩니다.</strong></p>
+        <ul id="ar-list" class="ar-list"></ul>
+        <p id="ar-say" role="status"></p>
+        <button type="button" id="ar-save" class="op-btn start">저장</button>
       </div>
     </section>
     <section id="sub-run" class="sub panel" hidden>
@@ -297,8 +308,8 @@
         <div id="test-notice" class="notice" role="status" hidden></div>
         <form id="grip-form" class="grip-form">
           <h2>파지위치 자동 고르기</h2>
-          <p>JRT 프로그램의 파지위치 1~4번에 저장한 위치(mm)를 그대로 적으세요. 두 개 이상 적으면 물건 폭에 맞는 번호를 앱이 고릅니다.</p>
-          <div class="grip-in"><label>1번<input type="number" name="1" min="0" max="76" step="0.01"></label><label>2번<input type="number" name="2" min="0" max="76" step="0.01"></label><label>3번<input type="number" name="3" min="0" max="76" step="0.01"></label><label>4번<input type="number" name="4" min="0" max="76" step="0.01"></label><button class="btn btn-primary">저장</button><button type="button" id="grip-auto" class="btn">모두 자동으로</button></div>
+          <p>JRT 프로그램의 파지위치 1~4번에 저장한 위치(mm)를 그대로 적으세요. 두 개 이상 적으면 물건 폭에 맞는 번호를 앱이 고릅니다. 대기위치 2번에 좁은 폭을 저장하고 그 값도 적으면, 옆 물건에 걸릴 때 그만큼만 벌립니다.</p>
+          <div class="grip-in"><label>1번<input type="number" name="1" min="0" max="76" step="0.01"></label><label>2번<input type="number" name="2" min="0" max="76" step="0.01"></label><label>3번<input type="number" name="3" min="0" max="76" step="0.01"></label><label>4번<input type="number" name="4" min="0" max="76" step="0.01"></label><label>대기 2번<input type="number" name="w2" min="0" max="76" step="0.01"></label><button class="btn btn-primary">저장</button><button type="button" id="grip-auto" class="btn">모두 자동으로</button></div>
           <p id="grip-say" role="status"></p>
         </form>
     </section>
@@ -335,6 +346,7 @@
   <script src="register.js"></script>
   <script src="photos.js"></script>
   <script src="hold.js"></script>
+  <script src="around.js"></script>
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
   <script type="module" src="twin.js"></script>
 </body>

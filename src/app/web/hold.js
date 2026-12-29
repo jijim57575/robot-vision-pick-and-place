@@ -66,7 +66,7 @@ $("#hold").addEventListener("cancel", (e) => e.preventDefault());  // Esc로 닫
 
 function gripDraw(d) {
   for (const input of $("#grip-form").querySelectorAll("input")) input.value = d.table[input.name] ?? "";
-  const few = Object.keys(d.table).length < 2;
+  const few = ["1", "2", "3", "4"].filter((n) => d.table[n] !== undefined).length < 2;
   $("#grip-say").textContent = few ? "아직 자동으로 고르지 않습니다. 저장한 번호가 없는 물건은 정해 둔 번호로 잡습니다." : d.items.map((i) => `${i.name}${i.width ? ` ${i.width.toFixed(0)} mm` : ""} → ${i.grip ? `${i.grip}번${i.own ? "(직접 저장)" : ""}` : "정해 둔 번호"}`).join(",  ");
 }
 

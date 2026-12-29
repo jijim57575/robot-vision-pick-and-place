@@ -149,7 +149,7 @@ async function closeOrder() {
   const count = {};
   data.short.forEach((n) => { count[n] = (count[n] || 0) + 1; });
   startLabel("계속하기");
-  const stuck = (work.view.objects || []).find((o) => ["full", "edge", "close", "size", "tall"].includes(o.state) && data.short.includes(o.name));  // 물건은 보이는데 못 옮기는 까닭이 있으면 「없어요」라고 하지 않는다
+  const stuck = (work.view.objects || []).find((o) => ["full", "edge", "close", "size", "tall", "blocked"].includes(o.state) && data.short.includes(o.name));  // 물건은 보이는데 못 옮기는 까닭이 있으면 「없어요」라고 하지 않는다
   if (stuck) {
     const why = stuck.state === "full" ? (stuck.block ? `${stuck.block[0]} 칸 옆에 ${stuck.block[1]}가 있어 놓을 수 없습니다. ${stuck.block[1]}를 칸에서 멀리 옮기세요` : "놓을 칸이 차 있습니다. 칸을 비우세요") : `${STATE_TEXT[stuck.state]}. ${STATE_HELP[stuck.state]}`;
     return opResult("warn", `${stuck.name}: 보이지만 옮길 수 없어요`, [why]);

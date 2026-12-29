@@ -108,7 +108,7 @@ class RealGripper:
         for n, i in enumerate(ons):
             self._robot.set_do(self._dos[i], 1)  # 브리지가 바꿨다고 답한 뒤에 돌아온다
             self._now[i] = 1
-            if n == 0 and len(ons) > 1 and signals in GRIP_SIGNALS.values() and self._wait == WAIT_SIGNALS[1] and i == 0:
+            if n == 0 and len(ons) > 1 and signals in GRIP_SIGNALS.values() and i == 0:
                 time.sleep(DO_STEP_S)
 
     def grip(self) -> None:

@@ -111,6 +111,17 @@ function addWorkspace(d, z0) {
   world.add(floor);
 }
 
+/** 「설정 → 벽·상자」에서 그린 것. */
+function addBoxes(boxes, z0) {
+  boxes.forEach((b) => {
+    const shape = new THREE.Shape(b.corners.map(([x, y]) => new THREE.Vector2(x, y))), high = Math.max(5, b.top_mm - z0);
+    const body = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: high, bevelEnabled: false }), mat("#c98a2b", { transparent: true, opacity: 0.35 }));
+    body.position.z = z0;
+    const mid = [0, 1].map((k) => b.corners.reduce((sum, c) => sum + c[k], 0) / b.corners.length);
+    world.add(body, label(b.name, new THREE.Vector3(mid[0], mid[1], z0 + high + 25), "#8a5a00", 15));
+  });
+}
+
 async function loadModel() {
   if (model) return model;
   const reply = await (await fetch("/api/twin/robot")).json();
@@ -550,6 +561,7 @@ async function load() {
   const z0 = floorZ = tableZ(data);
   await loadModel();
   addWorkspace(data, z0);
+  addBoxes(data.obstacles || [], z0);
   addRobot(data);
   addCamera(data, z0);
   if (model && data.home_joints) setJoints(data.home_joints, "촬영 대기 자세");

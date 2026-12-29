@@ -42,7 +42,7 @@ function regDraw() {
     return regStep(0, !work.table ? "빈 작업대 사진이 없어 검은 물건을 찾지 못합니다. 「설정」에서 빈 작업대를 다시 찍으세요" : "물건이 보이지 않습니다. 사진 밖에 있거나 너무 낮을 수 있습니다", "warn");
   }
   $("#reg-list").replaceChildren(...fresh.map((o) => {
-    const base = `${colorName(o.sample)} ${o.class_name}`, old = !isNew(o), bad = o.state === "size" || (o.class > 3 || old) && (o.size[0] < 36 || o.size[1] > 100);
+    const base = `${colorName(o.sample)} ${o.class_name}`, old = !isNew(o), bad = ["size", "shape"].includes(o.state) || (o.class > 3 || old) && (o.size[0] < 36 || o.size[1] > 100);
     let name = base;
     for (let k = 2; used.includes(name); k += 1) name = `${base} ${k}`;
     used.push(name);
@@ -53,7 +53,7 @@ function regDraw() {
     if (near) which.value = near.name;
     const card = el("article", { className: bad ? "bad" : "" }, regPhoto(o), el("div", {},
       el("label", {}, "무엇인가", which), el("label", { className: "only-new" }, "이름", input), el("label", { className: "only-new" }, "놓을 칸", spot), el("label", {}, "높이 mm", tall),
-      el("p", { textContent: [`크기 ${o.size[0].toFixed(0)} × ${o.size[1].toFixed(0)} mm`, o.flat && "검거나 번들거려 높이를 못 쟀습니다. 자로 재어 적으세요", old && `지금은 「${o.name}」로 봅니다. 아니면 「등록」을 켜세요`, bad && "지금 그리퍼로 잡을 수 없는 크기입니다"].filter(Boolean).join(". ") })), el("label", { className: "use" }, on, "등록"));
+      el("p", { textContent: [`크기 ${o.size[0].toFixed(0)} × ${o.size[1].toFixed(0)} mm`, o.flat && "검거나 번들거려 높이를 못 쟀습니다. 자로 재어 적으세요", old && `지금은 「${o.name}」로 봅니다. 아니면 「등록」을 켜세요`, bad && (o.state === "shape" ? "둥글지 않아 이 그리퍼로 잡기 어렵습니다" : "지금 그리퍼로 잡을 수 없는 크기입니다"), o.near && "높아서 카메라에 너무 가깝습니다. 높이를 자로 재어 확인하세요"].filter(Boolean).join(". ") })), el("label", { className: "use" }, on, "등록"));
     card.flat = o.flat;
     const swap = () => card.querySelectorAll(".only-new").forEach((x) => { x.hidden = Boolean(which.value); });  // 이미 등록한 물건이면 이름과 칸은 그대로 두고, 이번에 본 크기와 색만 더한다
     which.addEventListener("change", swap);
