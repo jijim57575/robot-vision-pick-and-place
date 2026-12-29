@@ -407,17 +407,20 @@ function executed(data) {
   }
 }
 
-async function goHome() {
+/** quick이면 「로봇 작업」·「장비 시험」의 버튼에서 불렀다. 비상정지 확인을 창에서 바로 받는다. */
+async function goHome(quick) {
+  if (state.busy || state.cont) return;
   const yes = await confirmDialog("촬영 대기 자세로 보냅니다", "로봇이 지금 X, Y 그대로 위로 곧게 올라간 뒤 관절 이동으로 촬영 대기 자세에 갑니다.",
-    ["로봇 주변에 아무도 없습니다", "멈추려면 펜던트 비상정지를 누릅니다"], "보내기");
+    ["비상정지 버튼 옆에 사람이 있고, 로봇 주변에 아무도 없습니다", "멈추려면 펜던트 비상정지를 누릅니다", "그리퍼는 지금 벌림 그대로 둡니다"], "보내기");
   if (!yes) return;
   $("#moving").hidden = !state.real || currentView() === "operator";
-  const data = await busy("촬영 대기 자세로 가는 중", () => api("/api/home/go", { confirm: true, estop_ok: $("#estop").checked }));
+  const data = await busy("촬영 대기 자세로 가는 중", () => api("/api/home/go", { confirm: true, estop_ok: quick || $("#estop").checked }));
   $("#moving").hidden = true;
-  $("#go-home").hidden = data.ok;
+  if (data.ok) $("#go-home").hidden = true;
   if (data.ok) state.opResult = false;
   opIdle();
-  notice($("#notice"), data.ok ? "ok" : "fail", data.ok ? "촬영 대기 자세에 도착했습니다" : "보내지 못했습니다", data.reason || "", data.detail || "");
+  for (const box of [$("#notice"), $("#test-notice")]) notice(box, data.ok ? "ok" : "fail", data.ok ? "촬영 대기 자세에 도착했습니다" : "보내지 못했습니다", data.reason || "", data.detail || "");
+  if (!data.ok && quick) opResult("fail", "촬영 대기 자세로 보내지 못했습니다", [data.reason || ""], data.detail || "");
 }
 
 function refreshButtons() {
@@ -425,6 +428,7 @@ function refreshButtons() {
   const blocked = running || state.readyFailed > 0;
   $("#prepare").disabled = $("#continuous").disabled = blocked;
   for (const id of ["#pick-how", "#cam-keep", "#timing-reset", "#estop"]) $(id).disabled = running;
+  document.querySelectorAll("[data-home]").forEach((b) => { b.disabled = running; });
   $("#op-start").hidden = running;
   $("#op-stop").hidden = !running;
   const dead = state.real && state.lights.some((l) => l.kind === "fail");  // 장비 불빛이 하나라도 빨강이면 시작하지 못한다
@@ -497,7 +501,8 @@ function wire() {
   wireWork();
   $("#estop").addEventListener("change", refreshButtons);
   $("#go").addEventListener("click", go);
-  $("#go-home").addEventListener("click", goHome);
+  $("#go-home").addEventListener("click", () => goHome(false));
+  document.querySelectorAll("[data-home]").forEach((b) => b.addEventListener("click", () => goHome(true)));
   document.querySelectorAll("[data-test]").forEach((b) => b.addEventListener("click", () => runTest(b.dataset.test)));
 }
 

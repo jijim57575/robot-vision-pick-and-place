@@ -266,7 +266,7 @@ function opPrepared(data) {
   }
   setStep(-1);
   const detail = [data.stage, data.reason].filter(Boolean).join(": ");
-  if (data.need_home) return opResult("warn", "로봇이 시작 자리에 없습니다", [HELD, "「설정」 화면에서 「촬영 대기 자세로 보내기」를 누르세요"], detail);
+  if (data.need_home) return opResult("warn", "로봇이 시작 자리에 없습니다", [HELD, "아래 「촬영 대기 자세로 보내기」를 누르세요"], detail);
   if (data.stage === "촬영") return opResult("fail", "사진을 찍지 못했습니다", ["카메라 전원과 랜선을 확인하세요"], detail);
   if (data.stage === "경로") return opResult("warn", "이 물체는 집을 수 없습니다", ["물체 가운데끼리 9 cm 넘게 벌리세요", "가운데로 옮기고 다시 시작하세요"], detail);
   return opResult("fail", "멈췄습니다", ["담당자를 불러 주세요"], detail);
@@ -578,7 +578,7 @@ function drawCalib(data) {
   const miss = misses(data);
   (data.points || []).forEach((p, i) => {
     const done = i < n, now = i === n && work.calMoving;
-    svgAdd(svg, "circle", { cx: p.u, cy: p.v, r: 62, fill: done ? "#1d7a43" : now ? "#1f7fc4" : "rgba(27,40,48,0.8)", stroke: "#fff", "stroke-width": 5 });
+    svgAdd(svg, "circle", { cx: p.u, cy: p.v, r: 62, fill: done ? "#1d7a43" : now ? "#1b1b19" : "rgba(27,27,25,0.7)", stroke: "#fff", "stroke-width": 5 });
     const m = done && miss[i] && (miss[i].next || miss[i].old), lines = m ? [`X ${signed(m[0])}`, `Y ${signed(m[1])}`] : [done ? `${p.error} mm` : now ? "가는 중" : `${i + 1}번`];
     lines.forEach((line, k) => svgAdd(svg, "text", { x: p.u, y: p.v + (lines.length > 1 ? -6 + k * 34 : 13), "text-anchor": "middle", class: "cal-num", fill: "#fff" }, line));
   });

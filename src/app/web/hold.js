@@ -11,7 +11,7 @@ function holdDraw(d) {
   $("#hold-z").textContent = d.on ? `윗면에서 ${d.depth} mm 아래, 작업대에서 ${d.from_table} mm 위` : "";
   document.querySelectorAll("#hold button:not(#hold-up):not(#hold-stop), #hold select").forEach((b) => { b.disabled = !d.on; });
   document.querySelectorAll("[data-z]").forEach((b) => { b.disabled = !d.on || d.closed || (Number(b.dataset.z) < 0 ? d.depth >= d.deep : d.depth <= d.low); });
-  $("#hold-up").textContent = d.on ? "벌리고 올라가서 끝내기" : "닫기";
+  $("#hold-up").textContent = d.on ? "벌리고 촬영 대기 자세로" : "닫기";
 }
 
 async function holdRun(text, path, body) {
@@ -42,7 +42,8 @@ document.querySelectorAll("[data-z]").forEach((b) => b.addEventListener("click",
   if ((await holdRun("높이를 바꾸는 중입니다", "/api/hold/do", { act: "z", value: Number(b.dataset.z) })).ok) holdSay("높이를 바꿨습니다", "ok");
 }));
 $("#hold-close").addEventListener("click", async () => {
-  if ((await holdRun("닫는 중입니다", "/api/hold/do", { act: "close", value: Number($("#hold-grip").value) })).ok) holdSay("닫았습니다. 물건이 밀리거나 눌리지 않는지 보세요. 높이를 바꾸려면 먼저 벌리세요");
+  const n = Number($("#hold-grip").value), d = await holdRun("닫는 중입니다", "/api/hold/do", { act: "close", value: n });
+  if (d.ok) holdSay(`파지위치 ${n}번 신호(${d.sent})를 보냈습니다. 닫히지 않았으면 JRT 프로그램에서 ${n}번을 그리퍼에 저장했는지 보세요`);
 });
 $("#hold-open").addEventListener("click", async () => {
   if ((await holdRun("벌리는 중입니다", "/api/hold/do", { act: "open" })).ok) holdSay("벌렸습니다", "ok");

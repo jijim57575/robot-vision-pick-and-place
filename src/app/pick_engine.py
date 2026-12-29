@@ -280,6 +280,12 @@ def connect_gripper(real: bool, limits, robot, root: Path | None = None, name: s
     return gripper
 
 
+def preset_dos(preset: int, root: Path | None = None) -> str:
+    """파지 위치 번호를 부를 때 켜는 DO. 예: 3번은 「DO 0, 2」. 펜던트 I/O 화면과 견줄 때 쓴다."""
+    g = _load_gripper_io(root)
+    return "DO " + ", ".join(str(d) for d, on in zip(g.GRIPPER_DOS or (), g.GRIP_SIGNALS[preset]) if on)
+
+
 def use_preset(gripper, preset: int | None, root: Path | None = None) -> None:
     signals = _load_gripper_io(root).GRIP_SIGNALS
     if preset in signals and hasattr(gripper, "_grip"):

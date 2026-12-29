@@ -73,6 +73,7 @@ class FakeGripper:
 
 
 DO_GAP_S = 0.3  # DO를 끈 뒤 새 조합을 켜기까지 기다리는 시간(s)
+DO_STEP_S = 0.8  # 파지 3·4·8·9번처럼 DO 0과 다른 DO를 함께 켜는 번호에서, DO 0을 켠 뒤 다음 DO를 켜기까지 기다리는 시간(s). DO 0만 켜진 순간은 대기 1(벌리기)과 같은 신호라서, 그 명령이 끝난 다음에 나머지를 켠다. 실제 장비 확인 전 값
 RELEASE_RESEND = True  # 열기 신호를 한 번 더 보낼지
 DO_HOLD_S = 0.5  # 열기 신호를 다시 보내기 전 기다리는 시간(s)
 
@@ -101,10 +102,14 @@ class RealGripper:
             self._now[i] = value
         if offs:
             time.sleep(DO_GAP_S)
-        for i, on in enumerate(signals):
-            if on:
-                self._robot.set_do(self._dos[i], 1)  # 브리지가 바꿨다고 답한 뒤에 돌아온다
-                self._now[i] = 1
+        # [수정] 기존: 켤 DO를 쉬지 않고 이어서 켬 → 변경: 앞의 신호가 대기 1과 같으면 DO_STEP_S만큼 기다린 뒤 나머지를 켬
+        # 이유: DO는 하나씩만 바뀐다. 파지 3번(DO 0, 2)은 DO 0만 켜진 순간 대기 1로 읽혀 닫히지 않을 수 있다
+        ons = [i for i, on in enumerate(signals) if on]
+        for n, i in enumerate(ons):
+            self._robot.set_do(self._dos[i], 1)  # 브리지가 바꿨다고 답한 뒤에 돌아온다
+            self._now[i] = 1
+            if n == 0 and len(ons) > 1 and signals in GRIP_SIGNALS.values() and self._wait == WAIT_SIGNALS[1] and i == 0:
+                time.sleep(DO_STEP_S)
 
     def grip(self) -> None:
         self._send(self._grip)

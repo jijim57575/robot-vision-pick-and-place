@@ -906,7 +906,8 @@ class App:
         why = pick_engine.hold_do(act, value)
         if why:
             raise Reply(why)
-        return self.hold_state({})
+        sent = {"sent": pick_engine.preset_dos(value, self.root)} if act == "close" else {}
+        return {**self.hold_state({}), **sent}
 
     def hold_save(self, body: dict) -> dict:
         """지금 높이와 고른 파지 번호를 이 물건의 값으로 저장한다."""

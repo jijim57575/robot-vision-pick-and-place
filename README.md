@@ -179,4 +179,5 @@ uv run --no-sync python app.py
 - **문서**: 이슈와 측정 기록은 [@jijim57575](https://github.com/jijim57575), 기획안과 상세 설계 문서는 [@leewk8942](https://github.com/leewk8942)
 - **실습에서 받은 것**: 앱의 기본 틀, 경로 계산, 로봇 통신, 집기 전 검사의 원형은 강사님이 주신 실습 코드이며 허락을 받아 공개했습니다.
 - **AI 도구**: 코드와 화면 작성, 문서 정리, 그림에 Claude를, 상세 설계 문서에 OpenAI Codex를 활용했습니다. 실제 장비 시험과 결과 확인은 조원이 직접 했습니다.
+- **글꼴**: IBM Plex Sans KR, [SIL Open Font License 1.1](src/app/web/vendor/fonts/LICENSE-IBMPlexSansKR.txt)
 - **로봇 모델**: [MecHaRo-Lab_HCR3a](https://github.com/micmzr/MecHaRo-Lab_HCR3a) 기반의 비공식 모델입니다. [변경 내역](src/robot_sim/robot_model/NOTICE.md), [Apache 2.0](src/robot_sim/robot_model/LICENSE), [three.js MIT](src/app/web/vendor/LICENSE-three.txt)
