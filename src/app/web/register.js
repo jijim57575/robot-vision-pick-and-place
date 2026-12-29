@@ -1,6 +1,6 @@
 "use strict";
 // 물건 등록 창(「로봇 작업」 화면). 새 물건을 작업대에 놓고 찍은 뒤 이름과 칸만 고른다. AI를 다시 학습시키지 않고, 등록하면 「주문하기」 화면에 바로 나온다.
-// 등록한 뒤 자리와 방향을 바꿔 더 찍으면 학습 사진이 저절로 모이고, 「AI 학습 시작」을 누르면 그 사진으로 AI 모델까지 가르친다.
+// 등록한 뒤 「자동 촬영하고 학습」을 누르면 로봇이 물건을 정한 자리와 각도로 옮기며 찍고 이어서 AI를 가르친다. 손으로 옮기며 찍어도 학습 사진이 모이고, 「AI 학습 시작」을 누르면 그 사진으로 AI 모델까지 가르친다.
 
 function regStep(n, say = "", kind = "") {
   [...$("#reg-steps").children].forEach((li, i) => { li.className = i < n ? "ok" : i === n ? "now" : ""; });
@@ -38,7 +38,7 @@ function regDraw() {
   const known = rows.filter((o) => work.job.items.some((i) => i.id === o.item && i.learn));
   if (!fresh.length) {
     $("#reg-list").replaceChildren();
-    if (known.length) return regStep(0, `${known[0].name} 확인. 자리와 방향을 바꿔 한 장씩 더 찍으세요`, "ok");
+    if (known.length) return regStep(0, `${known[0].name} 확인. 자리와 방향을 바꿔 더 찍거나 「자동 촬영하고 학습」을 누르세요`, "ok");
     return regStep(0, !work.table ? "빈 작업대 사진이 없어 검은 물건을 찾지 못합니다. 「설정」에서 빈 작업대를 다시 찍으세요" : "물건이 보이지 않습니다. 사진 밖에 있거나 너무 낮을 수 있습니다", "warn");
   }
   $("#reg-list").replaceChildren(...fresh.map((o) => {
@@ -63,22 +63,61 @@ async function drawLearn() {
   const data = await api("/api/learn");
   if (!data.ok) return;
   $("#reg-learn").hidden = !data.items.length;
-  $("#learn-items").replaceChildren(...data.items.map((i) => el("span", { className: i.done ? "done" : "", textContent: i.done ? `${i.name}: AI가 배움` : `${i.name}: 사진 ${i.count}/${data.need}장` })));
+  $("#learn-items").replaceChildren(...data.items.map((i) => el("span", { className: i.done ? "done" : "", textContent: i.done ? `${i.name}: AI가 배움` : `${i.name}: 사진 ${i.count}장${i.count < data.need ? ` (${data.need}장부터 학습)` : ""}` })));
   const ready = data.items.some((i) => i.count >= data.need), left = data.on && data.step > 4 ? Math.ceil((Date.now() / 1000 - data.started) / data.step * (data.all - data.step) / 60) : 0;
   $("#learn-say").textContent = data.on ? `${data.say}${left ? `. 약 ${left}분 남음` : ""}` : data.say || (ready ? "사진이 모였습니다. 배우는 동안 로봇과 카메라는 쓸 수 없습니다" : `학습하지 않아도 옮길 수 있습니다. ${data.need}장이 모이면 AI에게 가르칠 수 있습니다`);
   $("#learn-say").dataset.kind = data.on ? "" : data.kind;
   $("#learn-bar").hidden = !data.on;
   $("#learn-bar").max = data.all || 1;
   $("#learn-bar").value = data.step;
-  $("#learn-go").textContent = data.on ? "학습 멈추기" : "AI 학습 시작";
+  $("#learn-go").textContent = data.on ? "학습 멈추기" : "AI 학습만 시작";
   $("#learn-go").disabled = !data.on && !ready;
   $("#learn-go").dataset.on = data.on ? "1" : "";
-  $("#reg-shoot").disabled = data.on;
+  drawLearn.items = data.items;
+  $("#auto-go").hidden = data.on || !state.real;
+  $("#auto-go").disabled = state.cont || state.busy;
+  $("#auto-stop").hidden = !state.cont;  // 창이 열려 있으면 화면 위 「정지」를 누를 수 없다
+  $("#reg-shoot").disabled = data.on || state.cont;
   clearTimeout(drawLearn.timer);
   if (data.on) drawLearn.timer = setTimeout(drawLearn, 2000);
 }
 
+/** 로봇이 물건을 옮기며 찍고, 다 모이면 바로 학습을 시작한다. 가르칠 물건은 지금 사진에 보이는 등록한 물건이다. */
+async function autoShoot() {
+  if (state.busy || state.cont) return undefined;
+  const seen = (work.view.objects || []).map((o) => o.item), item = (drawLearn.items || []).find((i) => seen.includes(i.id)) || (drawLearn.items || []).filter((i) => !i.done).at(-1);
+  if (!item) return regStep(0, "가르칠 물건을 먼저 등록하세요", "warn");
+  if (!(await confirmDialog("로봇이 약 5분 동안 움직입니다", `「${item.name}」을 8곳에 옮기며 사진을 찍고, 이어서 AI를 가르칩니다.`, ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", `작업대에 「${item.name}」 하나만 있습니다`], "네, 시작합니다"))) return undefined;
+  state.cont = true;
+  state.stopAsked = false;
+  drawLearn();
+  try {
+    for (let i = 0; i < 12; i += 1) {
+      regStep(0, i ? "로봇이 놓은 자리를 찍는 중입니다" : "물건을 찾는 중입니다");
+      const shot = await busy("학습 사진을 찍는 중", () => api("/api/auto/shoot", { first: i === 0, item: item.id }));
+      if (!shot.ok) return regStep(0, `멈췄습니다: ${shot.reason}`, "fail");
+      await drawLearn();
+      if (shot.done) break;
+      if (state.stopAsked) return regStep(0, "정지했습니다. 찍은 사진은 남아 있습니다", "warn");
+      regStep(0, `${shot.next + 1} / ${shot.count}번 자리로 옮기는 중입니다. 사진 ${shot.kept}장`);
+      const moved = await busy("로봇이 움직이는 중 — 멈추려면 펜던트 비상정지", () => api("/api/auto/move", { confirm: true, estop_ok: true }));
+      if (!moved.ok) return regStep(0, `멈췄습니다: ${moved.reason}`, "fail");
+      if (state.stopAsked) return regStep(0, "정지했습니다. 찍은 사진은 남아 있습니다", "warn");
+    }
+    const data = await api("/api/learn/start", {});
+    if (!data.ok) return regStep(0, data.reason, "fail");
+    return regStep(3, "다 찍었습니다. 물건을 치워도 됩니다. 이제 AI가 배웁니다", "ok");
+  } finally {
+    state.cont = false;
+    await loadJob();
+    refreshButtons();
+    drawLearn();
+  }
+}
+
 function setupRegister() {
+  $("#auto-go").addEventListener("click", autoShoot);
+  $("#auto-stop").addEventListener("click", () => { regStep(0, "정지를 요청했습니다. 지금 하던 이동이 끝나면 멈춥니다", "warn"); stop(); });
   $("#reg-open").addEventListener("click", async () => {
     if (state.busy || state.cont) return opShow("warn", "로봇이 멈춘 뒤에 등록하세요", ["지금 하는 작업이 끝나면 다시 누르세요"]);
     await loadJob();

@@ -180,6 +180,8 @@ class App:
         self.camera_light, self.camera_last = lights.CameraLight(), None  # 상태등: 카메라 응답 기록, 마지막으로 읽은 카메라 상태
         self.stage = ""  # 지금 도는 비전 단계 이름. 화면의 진행 표시가 읽는다
         self.learning: dict = {"on": False, "step": 0, "all": 0, "say": "", "kind": ""}  # 새 물건 학습 진행
+        self.hold_item: str | None = None  # 그리퍼를 맞추는 물건 id
+        self.auto: dict = {}  # 자동 촬영 진행: 물건, 자리, 로봇이 놓은 곳, 모은 사진 수
         self.cal: dict = {}  # 위치 보정 진행 상태
         self.runs: list[dict] = []  # 앱을 켠 뒤 「동작」 한 번마다 한 줄. 작업자·「작업 기록」 화면이 쓴다
 
@@ -464,7 +466,7 @@ class App:
         t0 = time.monotonic()
         self.stage = "경로"
         dest = (_read_json(self.target_path) or {}).get("dest") if self.target_path else None
-        dest = dest and {**dest, "gap_mm": job.RELEASE_GAP_MM}
+        dest = dest and {**dest, "gap_mm": job.RELEASE_GAP_MM, **self._own_grip()}
         p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest)
         for _ in range(3):  # 이미 놓은 물체를 골랐으면 그 물체를 빼고 같은 사진으로 다시 검출
             if p["ok"] or not p["reason"].startswith("@@PLACED") or not self.target_path:
@@ -863,6 +865,162 @@ class App:
             if proc is not None:
                 proc.terminate()
         return {"ok": True}
+
+    # ---------- 그리퍼 맞추기: 잡기 직전에 멈춰 벌림과 높이를 맞춘다 ----------
+
+    def _own_grip(self, item_id: str | None = None) -> dict:
+        """물건마다 맞춰 저장한 파지 번호와 집는 깊이. item_id가 없으면 이번에 집을 물건."""
+        if item_id is None:
+            view = self._view()
+            item_id = next((o["item"] for o in view.get("objects", []) if o["n"] == view.get("chosen")), None)
+        item = next((i for i in job.load(self.root)["items"] if i["id"] == item_id), {})
+        return {k: item[k] for k in ("grip", "depth") if k in item}
+
+    def hold_state(self, _body: dict) -> dict:
+        view = pick_engine.hold_view()
+        item = next((i for i in job.load(self.root)["items"] if i["id"] == self.hold_item), None)
+        return {"ok": True, **view, "item": item and item["name"], "grip": (item or {}).get("grip"), "saved_depth": (item or {}).get("depth")}
+
+    def hold_start(self, body: dict) -> dict:
+        """찍고, 벌린 채 잡는 높이까지 가서 멈춘다. 물건은 잡지 않는다."""
+        _confirmed(body)
+        self._clear_stop()
+        p = self.prepare({})
+        if not p["ok"]:
+            raise Reply("사진에 옮길 수 있는 물건이 없습니다. 물건을 등록하고 놓을 칸을 정한 뒤 다시 누르세요." if p.get("done") else p["reason"])
+        view = self._view()
+        self.hold_item = next((o["item"] for o in view.get("objects", []) if o["n"] == view.get("chosen")), None)
+        if (self.root / "app" / "STOP_REQUEST").exists():
+            self._clear_stop()
+            raise Reply("「정지」를 눌러 멈췄습니다. 로봇은 움직이지 않았습니다.")
+        out = pick_engine.hold(p["token"], self.real, self.root)
+        if not out["ok"]:
+            raise Reply(out["reason"])
+        return self.hold_state({})
+
+    def hold_do(self, body: dict) -> dict:
+        self._clear_stop()
+        act, value = body.get("act"), body.get("value") or 0
+        if act not in ("close", "open", "z", "up") or not job._num(value) or (act == "z" and abs(value) > 5) or (act == "close" and value not in range(1, 11)):
+            raise Reply("모르는 조작입니다.")
+        why = pick_engine.hold_do(act, value)
+        if why:
+            raise Reply(why)
+        return self.hold_state({})
+
+    def hold_save(self, body: dict) -> dict:
+        """지금 높이와 고른 파지 번호를 이 물건의 값으로 저장한다."""
+        view, work = pick_engine.hold_view(), job.load(self.root)
+        item = next((i for i in work["items"] if i["id"] == self.hold_item), None)
+        if not view["on"] or item is None or body.get("grip") not in range(1, 11):
+            raise Reply("저장할 물건이 없습니다. 처음부터 다시 하세요.")
+        item.update(grip=body["grip"], depth=view["depth"])
+        job.save(job.clean(work, self.root), self.root)
+        return self.hold_state({})
+
+    # ---------- 자동 촬영: 로봇이 새 물건을 정한 자리로 옮기며 학습 사진을 찍는다 ----------
+
+    def auto_state(self, _body: dict) -> dict:
+        a = self.auto
+        return {"ok": True, "name": a.get("name", ""), "kept": a.get("kept", 0), "next": a.get("next", 0), "count": len(a.get("points") or []), "to": a.get("to"), "done": bool(a.get("points")) and a["next"] >= len(a["points"]) and a.get("shot", -1) >= a["next"]}
+
+    def auto_shoot(self, body: dict) -> dict:
+        """찍고 가르칠 물건을 찾아 학습 사진으로 남긴다. 로봇은 움직이지 않는다. first면 자리를 새로 정한다."""
+        if not self.real:
+            raise Reply("자동 촬영은 실제 로봇이 있어야 합니다.")
+        if body.get("first"):
+            self._clear_stop()
+            item = next((i for i in job.load(self.root)["items"] if i["id"] == body.get("item") and i.get("learn")), None)
+            if item is None:
+                raise Reply("가르칠 물건을 먼저 등록하세요.")
+            if not (self.root / "app" / "captures" / "clear_map.json").exists():
+                raise Reply("충돌 지도를 만드는 중입니다. 20초쯤 뒤에 다시 누르세요.")
+            self.auto = {"item": item["id"], "name": item["name"], "points": None, "next": 0, "at": None, "kept": 0, "size": max(item["size"][:2])}
+        a = self.auto
+        if not a or (not body.get("first") and not a["points"]):
+            raise Reply("자동 촬영을 처음부터 시작하세요.")
+        failed = self._failed_checks()
+        if failed:
+            raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}")
+        problem = self._wait_pose_problem()
+        if problem:
+            raise Reply(problem)
+        os.environ["AUTO_ENTER"] = "1"
+        eye = job.Eye(self.root)
+        teach = f"teach={a['item']}" + ("" if a["at"] is None else ",{:.0f},{:.0f}".format(*eye.to_pixel(*eye.seen(a["at"]["x_mm"], a["at"]["y_mm"]), a["at"]["z_mm"] + a["tall"])))
+        (self.image_path("scene").parent / "left_uv.json").unlink(missing_ok=True)
+        for name, folder, args, outs in self._stages():
+            self.stage, args = name, [*args, teach] if name == "검출" else args
+            if name == "검출":
+                self.target_path = outs[0]
+            reason = self._stage_fast(name, args, outs)
+            if reason is None:
+                reason = self.run_all.run_stage(folder, args, outs)
+            if reason:
+                a["points"] = None
+                raise Reply(reason)
+        raw, found = _read_json(self.root / "calibration" / "base_target.json"), _read_json(self.target_path)
+        a["tall"] = raw["height_mm"]
+        if body.get("first"):
+            self._auto_choose((raw["x_mm"], raw["y_mm"]))
+        self._auto_keep(found)
+        a["shot"] = a["next"]
+        return self.auto_state({})
+
+    def _auto_choose(self, at: tuple[float, float]) -> None:
+        """물건이 사진에 다 들어오고 팔이 안전하게 닿는 자리를 고르게 고르고, 지금 물건 자리에서부터 순서를 정한다."""
+        old, good, a = _read_json(self.root / "calibration" / "offset.json") or {}, [], self.auto
+        for p in job.calib_points(self._floor(), self.root, len(job.TEACH_TURNS), max(job.CALIB_EDGE_MM, a["size"] / 2 + 12)):
+            try:
+                self._check_spots_reach([{**job.calib_target(p, [], old), "name": "촬영"}])
+                good.append(p)
+            except Reply:
+                continue
+        a["points"] = job.order_points(good, at)
+        if len(a["points"]) < LEARN_MIN:
+            count, a["points"] = len(a["points"]), None
+            raise Reply(f"로봇이 안전하게 놓을 수 있는 자리가 {count}곳뿐입니다. 물건을 사진 가운데로 옮기고 다시 시작하세요.")
+
+    def _auto_keep(self, found: dict) -> None:
+        """방금 찍은 사진과 외곽선을 학습 사진으로 남긴다. 로봇이 놓은 물건이므로, 자리마다 달라 보이는 색도 그 물건의 색으로 기억한다."""
+        view, work = self._view(), job.load(self.root)
+        item = next((i for i in work["items"] if i["id"] == self.auto["item"]), None)
+        o = min(view.get("objects") or [], key=lambda o: math.dist((o["u"], o["v"]), (found["u"], found["v"])), default=None)
+        color = cv2.imread(str(self.image_path("scene")))
+        if item is None or o is None or color is None or not o["inside"]:
+            return
+        self.auto["kept"] += job.keep_lesson(color, o, item, self.root)
+        gap = min(job.color_gap(o["sample"], s) for s in item["samples"])
+        if job.COLOR_MAX / 2 < gap <= job.LEARN_MAX:
+            item["samples"] = [*item["samples"], o["sample"]][-8:]
+            job.save(job.clean(work, self.root), self.root)
+
+    def auto_move(self, body: dict) -> dict:
+        """물건을 다음 자리로 옮기고 손목을 돌려 놓는다. 경로마다 도달·충돌 거리 검사를 통과해야 움직인다."""
+        _confirmed(body)
+        a = self.auto
+        if not a.get("points") or a["next"] >= len(a["points"]):
+            raise Reply("자동 촬영을 처음부터 시작하세요.")
+        to = job.calib_target(a["points"][a["next"]], [], _read_json(self.root / "calibration" / "offset.json") or {})
+        self._check_spots_reach([{**to, "name": f"촬영 {a['next'] + 1}번"}])
+        dest = {"id": f"t{a['next']}", "name": f"촬영 {a['next'] + 1}", **to, "gap_mm": 2.0, "turn_deg": job.TEACH_TURNS[a["next"]], **self._own_grip(a["item"])}
+        if a["at"]:
+            dest["from_xy"] = [a["at"]["x_mm"], a["at"]["y_mm"]]
+        p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest)
+        if not p["ok"] and dest["turn_deg"]:  # 돌려 놓을 수 없는 자리면 그대로 놓는다
+            p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest={**dest, "turn_deg": 0})
+        if not p["ok"]:
+            raise Reply(p["reason"])
+        if (self.root / "app" / "STOP_REQUEST").exists():
+            self._clear_stop()
+            raise Reply("「정지」를 눌러 멈췄습니다. 로봇은 움직이지 않았습니다.")
+        a["to"] = [to["x_mm"], to["y_mm"]]
+        out = pick_engine.execute(p["token"], self.real, self.root)
+        if not out["ok"]:
+            a["points"] = None  # 물건 자리를 더는 정확히 모른다
+            raise Reply(out["reason"])
+        a["at"], a["next"] = to, a["next"] + 1
+        return self.auto_state({})
 
     def _learn(self) -> None:
         """vision/learn.py를 돌리고, 합격하면 모델을 바꾼다. 도는 동안 잠가서 촬영과 로봇 동작을 막는다. 앞 모델은 날짜를 붙여 남긴다."""
@@ -1588,14 +1746,14 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state, "/api/learn": App.learn_state, "/api/photos": App.photos,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state, "/api/learn": App.learn_state, "/api/auto": App.auto_state, "/api/hold": App.hold_state, "/api/photos": App.photos,
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
 }
 
 
@@ -1639,6 +1797,8 @@ class Handler(SimpleHTTPRequestHandler):
             return
         reply = None
         try:
+            if locked and pick_engine.holding() and func not in (App.hold_do, App.hold_save):  # 그리퍼가 물건을 둘러싸고 서 있는 동안 다른 동작을 시작하지 않는다
+                raise Reply("그리퍼를 벌린 채 물건 앞에 멈춰 있습니다. 「그리퍼 맞추기」에서 「올라가서 끝내기」를 먼저 누르세요.")
             reply = (200, func(self.app, body))
         except Reply as e:
             reply = (e.status, {"ok": False, "reason": e.reason})

@@ -48,6 +48,7 @@ OBJECTS_PATH = OUT_DIR / "objects.csv"
 RUNS_PATH = OUT_DIR / "runs.csv"
 JOB = "job" in sys.argv  # 앱이 부를 때: app/job.json의 물체와 자리로 고른다. 없으면 아래 TARGET 하나로 고른다
 ONLY = "only" in sys.argv  # 위치 보정: 사진에 하나뿐인 물체를 그대로 고른다
+TEACH = next((a[6:].split(",") for a in sys.argv if a.startswith("teach=")), None)  # 자동 촬영: [물건 id] 또는 [물건 id, u, v]. 로봇이 (u, v)에 놓은 물건이라 색이 달라 보여도 그 물건으로 본다
 GRAY, ORANGE = (90, 90, 90), (0, 120, 255)  # BGR
 TOP_NEAR_PCT = 5  # 위Z: 마스크 안 depth의 이 백분위. 최솟값 대신 5%를 써서 튀는 픽셀 하나에 끌려가지 않는다
 
@@ -256,7 +257,7 @@ def choose_by_job(objects: list[dict], color: np.ndarray, depth: np.ndarray, cla
     if target is not None:
         cv2.imwrite(str(DEPTH_PATH), depth)  # 손으로 적은 높이로 채운 곳이 있으면 다음 단계(좌표변환)도 그 높이를 쓴다
     (CAP / "job_view.json").write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
-    if not PRACTICE and not (CAP / "left_uv.json").exists():  # 새로 찍은 사진일 때만. 이어서 옮길 때의 사진은 앱이 고쳐 그린 것이다
+    if not PRACTICE and not TEACH and not (CAP / "left_uv.json").exists():  # 새로 찍은 사진일 때만. 이어서 옮길 때의 사진은 앱이 고쳐 그린 것이다
         items = {i["id"]: i for i in job.load()["items"] if i.get("learn")}
         for o in view["objects"]:
             if o["item"] in items and o["inside"]:
@@ -264,6 +265,30 @@ def choose_by_job(objects: list[dict], color: np.ndarray, depth: np.ndarray, cla
         threading.Thread(target=job.keep_photo, args=(color.copy(), raw, view)).start()
     print("판단:", ", ".join(f"{o['name']} {view['states'][o['state']]}" for o in view["objects"]) or "물체 없음")
     return target, dest
+
+
+def choose_taught(objects: list[dict], depth: np.ndarray, floor: np.ndarray) -> dict:
+    """자동 촬영: 가르치는 물건 하나를 고르고, 높이를 못 쟀으면 등록할 때 적은 높이로 채운다."""
+    sys.path.insert(0, str(Path("../app").resolve()))
+    job = importlib.import_module("job")
+    item = next((i for i in job.load()["items"] if i["id"] == TEACH[0]), None)
+    if item is None:
+        raise SystemExit("가르칠 물건이 등록되어 있지 않습니다.")
+    if len(TEACH) == 3:
+        u, v = float(TEACH[1]), float(TEACH[2])
+        near = [o for o in objects if np.hypot(o["u"] - u, o["v"] - v) < 45 * job.Eye().px_per_mm()]
+        if not near:
+            raise SystemExit("로봇이 놓은 자리에 물건이 보이지 않습니다. 물건을 놓쳤거나 누가 옮겼습니다.")
+        target = min(near, key=lambda o: np.hypot(o["u"] - u, o["v"] - v))
+    else:
+        if len(objects) != 1:
+            raise SystemExit(f"사진에 물건이 {len(objects)}개 보입니다. 가르칠 물건 하나만 놓으세요.")
+        target = objects[0]
+    if item.get("tall"):
+        job.fill_height(target, item["tall"], depth, floor, job.Eye())
+    elif target.get("no_height"):
+        raise SystemExit("이 물건의 높이를 재지 못했습니다. 지우고 다시 등록하며 높이를 적으세요.")
+    return target
 
 
 def in_roi(contour: np.ndarray) -> bool:
@@ -385,6 +410,10 @@ def main() -> None:
         if len(objects) != 1:
             raise SystemExit(f"사진에 물체가 {len(objects)}개 보입니다. 위치 보정은 테이프를 하나만 놓고 합니다.")
         target = objects[0]
+    elif TEACH:
+        target = choose_taught(objects, depth, floor)
+        choose_by_job(objects, color, depth, classes)
+        cv2.imwrite(str(DEPTH_PATH), depth)
     elif JOB:
         target, dest = choose_by_job(objects, color, depth, classes)
     log_run(objects, target)

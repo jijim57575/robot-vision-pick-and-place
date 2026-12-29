@@ -94,7 +94,7 @@
     <section id="reg-learn" class="reg-learn" hidden>
       <div id="learn-items"></div>
       <p id="learn-say" role="status"></p><progress id="learn-bar" max="1" value="0" hidden></progress>
-      <button type="button" id="learn-go" class="btn">AI 학습 시작</button>
+      <span class="reg-go"><button type="button" id="auto-go" class="btn btn-primary">자동 촬영하고 학습</button><button type="button" id="learn-go" class="btn">AI 학습만 시작</button><button type="button" class="btn" data-hold>그리퍼 맞추기</button><button type="button" id="auto-stop" class="btn btn-stop" hidden>정지</button></span>
     </section>
     <footer><button type="button" id="reg-shoot" class="btn">사진 찍기</button><button type="button" id="reg-save" class="btn btn-primary" hidden>등록</button></footer>
   </dialog>
@@ -110,6 +110,18 @@
     <section class="pane"><h2>실패 이유</h2><ul id="mg-why" class="mg-why"></ul></section>
     </div>
   </main>
+
+  <!-- 그리퍼 맞추기: 벌린 채 잡기 직전에 멈춰 서서 벌림과 높이를 맞추고 물건마다 저장한다 -->
+  <dialog id="hold" class="reg hold" aria-labelledby="hold-title">
+    <header><h2 id="hold-title">그리퍼 맞추기</h2></header>
+    <p id="hold-say" class="reg-say" role="status"></p>
+    <div id="hold-box" class="hold-box">
+      <div><b>높이</b><span id="hold-z"></span><span class="hold-row"><button type="button" class="btn" data-z="5">5 mm 위로</button><button type="button" class="btn" data-z="1">1 mm 위로</button><button type="button" class="btn" data-z="-1">1 mm 아래로</button><button type="button" class="btn" data-z="-5">5 mm 아래로</button></span></div>
+      <div><b>잡기</b><label>JRT 파지위치 <select id="hold-grip"></select></label><span class="hold-row"><button type="button" class="btn" id="hold-close">닫아 보기</button><button type="button" class="btn" id="hold-open">벌리기</button></span></div>
+      <p>얼마나 닫을지와 힘은 JRT 프로그램에서 고른 파지위치 번호의 위치와 토크를 바꿔 저장한 뒤 「닫아 보기」로 확인합니다.</p>
+    </div>
+    <footer><button type="button" id="hold-save" class="btn btn-primary">이 값으로 저장</button><button type="button" id="hold-up" class="btn">벌리고 올라가서 끝내기</button><button type="button" id="hold-stop" class="btn btn-stop">정지</button></footer>
+  </dialog>
 
   <!-- 찍은 사진 모음: 그때 앱이 무엇으로 봤는지 같이 보여 준다. 등록한 물건과 사진을 다른 노트북으로 옮기는 곳 -->
   <dialog id="photos" class="reg photos" aria-labelledby="ph-title">
@@ -274,6 +286,7 @@
           <li><button type="button" class="btn" data-test="robot">로봇 상태 읽기</button><span>지금 끝단 자세와 관절값을 읽습니다.</span></li>
           <li><button type="button" class="btn" data-test="camera">사진 한 장 찍기</button><span>카메라 연결을 확인합니다. 연습에서는 연습 장면을 새로 만듭니다.</span></li>
           <li><button type="button" class="btn" data-test="gripper">그리퍼 열고 닫기</button><span>그리퍼가 열림 → 닫힘 → 열림으로 움직입니다. 손을 빼고 누르세요.</span></li>
+          <li><button type="button" class="btn btn-primary" data-hold>잡기 직전에 멈추기</button><span>그리퍼를 벌린 채 물건 앞까지 내려가 멈춥니다. 벌림, 힘, 높이를 맞추고 물건마다 저장합니다.</span></li>
         </ul>
         <div id="test-notice" class="notice" role="status" hidden></div>
     </section>
@@ -309,6 +322,7 @@
   <script src="app.js"></script>
   <script src="register.js"></script>
   <script src="photos.js"></script>
+  <script src="hold.js"></script>
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
   <script type="module" src="twin.js"></script>
 </body>

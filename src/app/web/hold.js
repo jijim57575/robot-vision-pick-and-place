@@ -1,0 +1,61 @@
+"use strict";
+// 그리퍼 맞추기. 로봇이 그리퍼를 벌린 채 잡는 높이까지 내려가 멈추면, 높이와 파지위치 번호를 맞춰 물건마다 저장한다.
+
+function holdSay(text, kind = "") {
+  $("#hold-say").textContent = text;
+  $("#hold-say").dataset.kind = kind;
+}
+
+function holdDraw(d) {
+  $("#hold-title").textContent = d.item ? `그리퍼 맞추기: ${d.item}` : "그리퍼 맞추기";
+  $("#hold-z").textContent = d.on ? `윗면에서 ${d.depth} mm 아래, 작업대에서 ${d.from_table} mm 위` : "";
+  document.querySelectorAll("#hold button:not(#hold-up):not(#hold-stop), #hold select").forEach((b) => { b.disabled = !d.on; });
+  document.querySelectorAll("[data-z]").forEach((b) => { b.disabled = !d.on || d.closed || (Number(b.dataset.z) < 0 ? d.depth >= d.deep : d.depth <= d.low); });
+  $("#hold-up").textContent = d.on ? "벌리고 올라가서 끝내기" : "닫기";
+}
+
+async function holdRun(text, path, body) {
+  holdSay(text);
+  document.querySelectorAll("#hold button:not(#hold-stop)").forEach((b) => { b.disabled = true; });
+  const data = await busy(text, () => api(path, body)), now = data.ok ? data : await api("/api/hold");
+  $("#hold-up").disabled = false;
+  holdDraw(now);
+  if (!data.ok) holdSay(data.reason, "fail");
+  return data;
+}
+
+async function holdStart() {
+  if (state.busy || state.cont) return;
+  const now = await api("/api/hold");
+  if (!now.on && !(await confirmDialog("로봇이 물건 앞까지 내려갑니다", "그리퍼를 벌린 채 잡는 높이에서 멈춥니다. 물건은 잡지 않습니다.", ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "맞출 물건이 작업대에 있고 놓을 칸이 정해져 있습니다"], "네, 내려갑니다"))) return;
+  $("#hold").showModal();
+  const data = now.on ? now : await holdRun("사진을 찍고 물건 앞으로 가는 중입니다", "/api/hold/start", { confirm: true, estop_ok: true });
+  if (!data.ok) return;
+  holdDraw(data);
+  $("#hold-grip").value = data.grip || 1;
+  holdSay("벌린 채 멈췄습니다. 손을 넣기 전에 비상정지를 누르세요", "warn");
+}
+
+$("#hold-grip").replaceChildren(...Array.from({ length: 10 }, (_, i) => el("option", { value: i + 1, textContent: `${i + 1}번` })));
+document.querySelectorAll("[data-hold]").forEach((b) => b.addEventListener("click", holdStart));
+document.querySelectorAll("[data-z]").forEach((b) => b.addEventListener("click", async () => {
+  if ((await holdRun("높이를 바꾸는 중입니다", "/api/hold/do", { act: "z", value: Number(b.dataset.z) })).ok) holdSay("높이를 바꿨습니다", "ok");
+}));
+$("#hold-close").addEventListener("click", async () => {
+  if ((await holdRun("닫는 중입니다", "/api/hold/do", { act: "close", value: Number($("#hold-grip").value) })).ok) holdSay("닫았습니다. 물건이 밀리거나 눌리지 않는지 보세요. 높이를 바꾸려면 먼저 벌리세요");
+});
+$("#hold-open").addEventListener("click", async () => {
+  if ((await holdRun("벌리는 중입니다", "/api/hold/do", { act: "open" })).ok) holdSay("벌렸습니다", "ok");
+});
+$("#hold-save").addEventListener("click", async () => {
+  const d = await holdRun("저장하는 중입니다", "/api/hold/save", { grip: Number($("#hold-grip").value) });
+  if (d.ok) holdSay(`${d.item}: 파지위치 ${d.grip}번, 윗면에서 ${d.saved_depth} mm 아래로 저장했습니다. 다음부터 이 값으로 잡습니다`, "ok");
+});
+$("#hold-up").addEventListener("click", async () => {
+  if (!(await api("/api/hold")).on) return $("#hold").close();
+  const d = await holdRun("벌리고 올라가는 중입니다", "/api/hold/do", { act: "up" });
+  if (d.ok) $("#hold").close();
+  return undefined;
+});
+$("#hold-stop").addEventListener("click", () => stop());
+$("#hold").addEventListener("cancel", (e) => e.preventDefault());  // Esc로 닫으면 로봇이 내려가 있는 채로 화면만 사라진다

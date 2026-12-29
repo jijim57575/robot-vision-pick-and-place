@@ -273,9 +273,130 @@ def load_robot_io(root: Path | None = None) -> ModuleType:
     return _load_move_path(root).robot_io
 
 
-def connect_gripper(real: bool, limits, robot, root: Path | None = None, name: str | None = None):
-    """그리퍼에 접속하는 단 하나의 자리. 지금은 gripper gripper_io. 전동 그리퍼(JEGK) 어댑터는 여기만 바꾼다. name은 집을 물체 이름이다(파지 위치 번호를 고른다)."""
-    return _load_gripper_io(root).connect_gripper(real, limits, robot, name)
+def connect_gripper(real: bool, limits, robot, root: Path | None = None, name: str | None = None, preset: int | None = None):
+    """그리퍼에 접속하는 단 하나의 자리. 지금은 gripper gripper_io. 전동 그리퍼(JEGK) 어댑터는 여기만 바꾼다. name은 집을 물체 이름이다(파지 위치 번호를 고른다). preset은 물건마다 맞춰 저장한 번호로, 있으면 name보다 앞선다."""
+    gripper = _load_gripper_io(root).connect_gripper(real, limits, robot, name)
+    use_preset(gripper, preset, root)
+    return gripper
+
+
+def use_preset(gripper, preset: int | None, root: Path | None = None) -> None:
+    signals = _load_gripper_io(root).GRIP_SIGNALS
+    if preset in signals and hasattr(gripper, "_grip"):
+        gripper._grip = signals[preset]
+        print(f"물건에 맞춘 파지 위치 {preset}번으로 잡습니다.")
+
+
+# ---------- 그리퍼 맞추기: 벌린 채 잡기 직전 자리에서 멈춘다 ----------
+
+_HOLD: dict = {}
+HOLD_MM_S = 10.0  # 멈춰 서서 높이를 바꿀 때의 속도
+
+
+def holding() -> bool:
+    return bool(_HOLD)
+
+
+def hold_view() -> dict:
+    """화면에 보일 지금 상태. 멈춰 있지 않으면 on이 False."""
+    if not _HOLD:
+        return {"on": False}
+    return {"on": True, "closed": _HOLD["closed"], "depth": round(_HOLD["top"] - _HOLD["pose"].z_mm, 1), "from_table": round(_HOLD["pose"].z_mm - _HOLD["table"], 1), "low": round(_HOLD["top"] - _HOLD["high"], 1), "deep": round(_HOLD["top"] - _HOLD["low"], 1)}
+
+
+def hold(token: str, real: bool, root: Path) -> dict:
+    """마지막 plan의 길로 그리퍼를 벌린 채 집는 높이까지 가서 닫지 않고 멈춘다. DO를 모두 꺼 두어 JRT 프로그램으로도 조절할 수 있다."""
+    p = _latest
+    if not p or p["used"] or not token or token != p["token"] or p["real"] != real:
+        return {"ok": False, "reason": MISMATCH}
+    p["used"] = True
+    move_path, gripper_io, checks = _load_move_path(root), _load_gripper_io(root), _load_grasp_check(root)
+    changed = _inputs_changed(move_path, p) if real else ""
+    if changed:
+        return {"ok": False, "reason": f"{changed} 로봇은 움직이지 않았습니다."}
+    robot_io, limits = move_path.robot_io, p["limits"]
+    robot = None
+    try:
+        NOW["where"] = "로봇 연결"
+        robot = _ROBOT.pop("r", None) if real else None
+        if robot is not None:
+            try:
+                robot.joints_deg()
+            except Exception:  # noqa: BLE001  끊겼으면 새로 접속
+                with contextlib.suppress(Exception):
+                    robot.close()
+                robot = None
+        robot = robot or robot_io.connect(real, limits)
+        gripper = connect_gripper(real, limits, robot, root, p["cls"], p["grip"])
+        _require_start(robot_io, robot, limits, real)
+        getattr(gripper, "release_once", gripper.release)()
+        NOW["where"] = "물건 위로 가는 중"
+        (_, above, speed), (_, grip, _) = p["path"][0], p["path"][GRIP_AT - 1]
+        robot_io.move_to(robot, limits, above, speed)
+        time.sleep(gripper_wait_s(root))  # 내려가기 전에 다 벌어지게 한다
+        NOW["where"] = "벌린 채 내려가는 중"
+        robot_io.move_to(robot, limits, dataclasses.replace(grip, z_mm=grip.z_mm + SLOW_LAST_MM), speed)
+        robot_io.move_to(robot, limits, grip, HOLD_MM_S)
+    except (robot_io.SafetyError, SystemExit) as e:
+        if robot is not None:
+            robot.close()
+        return {"ok": False, "reason": f"{e} 그리퍼는 닫지 않았습니다. 「촬영 대기 자세로 보내기」로 올리세요."}
+    top, table = p["target"]["z_mm"], p["target"]["table_z_mm"]
+    low = max(limits.z_min_mm, table + checks.FLOOR_CLEAR_MM + 1, top - (gripper_io.JAW_LENGTH_MM or 38.0) + 1)
+    _HOLD.update(robot=robot, gripper=gripper, robot_io=robot_io, limits=limits, pose=grip, top=top, table=table, low=min(low, grip.z_mm), high=max(top - 3, grip.z_mm), closed=False, root=root)
+    _signals_off()
+    return {"ok": True, "reason": ""}
+
+
+def _signals_off() -> None:
+    """그리퍼 신호를 모두 끈다. 신호가 켜져 있으면 JRT 프로그램의 조작이 먹지 않는다. 그리퍼는 신호가 켜지는 순간에만 움직이므로 지금 자리에 그대로 있다."""
+    if hasattr(_HOLD["gripper"], "_send"):
+        _HOLD["gripper"]._send((0, 0, 0, 0))
+
+
+def hold_do(act: str, value: float = 0) -> str:
+    """멈춰 있는 동안의 조작. close는 value번 파지 위치로 닫고, open은 벌리고, z는 value mm만큼 위아래로 움직이고, up은 벌린 뒤 올라가 촬영 대기 자세로 간다. 못 하면 이유."""
+    h = _HOLD
+    if not h:
+        return "잡기 직전에 멈춰 있지 않습니다."
+    wait = gripper_wait_s(h["root"])
+    try:
+        if act == "close":
+            use_preset(h["gripper"], int(value), h["root"])
+            h["gripper"].grip()
+            h["closed"] = True
+            time.sleep(wait)
+            _signals_off()
+        elif act == "open":
+            h["gripper"].release()
+            time.sleep(wait)
+            h["closed"] = False
+            _signals_off()
+        elif act == "z":
+            if h["closed"]:
+                return "그리퍼를 닫은 채로는 높이를 바꾸지 않습니다. 먼저 「벌리기」를 누르세요."
+            z = min(max(h["pose"].z_mm + value, h["low"]), h["high"])
+            if abs(z - h["pose"].z_mm) < 0.05:
+                return "더 움직일 수 없는 높이입니다." + (" 손가락이 작업대에 가깝습니다." if value < 0 else "")
+            pose = dataclasses.replace(h["pose"], z_mm=z)
+            h["robot_io"].move_to(h["robot"], h["limits"], pose, HOLD_MM_S)
+            h["pose"] = pose
+        elif act == "up":
+            NOW["where"] = "벌리고 올라가는 중"
+            h["gripper"].release()  # JRT 프로그램에서 닫았을 수도 있으므로 늘 벌리고 올라간다
+            time.sleep(wait)
+            h["robot_io"].move_home(h["robot"], h["limits"])
+            robot = h["robot"]
+            _HOLD.clear()
+            _ROBOT["r"] = robot  # 연결은 다음 동작에 이어 쓴다
+    except Exception as e:  # noqa: BLE001  비상정지, 정지 요청, 끊긴 연결 모두 이유만 돌려준다
+        try:
+            h["robot"].joints_deg()
+        except Exception:  # noqa: BLE001  연결이 끊겼으면 더 조작할 수 없으니 놓아주고, 새로 접속해 올릴 수 있게 한다
+            _HOLD.clear()
+            return f"{e} 로봇 연결이 끊겼습니다. 물건 앞에 서 있으니 「설정」의 「촬영 대기 자세로 보내기」로 올리세요."
+        return str(e)
+    return ""
 
 
 def gripper_wait_s(root: Path | None = None) -> float:
@@ -446,15 +567,15 @@ def _load_grasp_check(root: Path | None) -> ModuleType:
     return _modules[key]
 
 
-def _lower_for_grip(root: Path | None, real: bool, settings: dict, name: str, target: dict, spot: dict, path: list[tuple]) -> tuple[list[tuple], float | None]:
+def _lower_for_grip(root: Path | None, real: bool, settings: dict, name: str, target: dict, spot: dict, path: list[tuple], own: float | None = None) -> tuple[list[tuple], float | None]:
     """pick_settings.json에 GRIP_DEPTH_MM이 있으면 gripper grasp_check.py로 깊이를 검사하고 2번·5번을 윗면 − 깊이로 내린다. (경로, 쓴 깊이 또는 None).
 
-    gripper gripper_io.py의 GRIP_DEPTH_BY_CLASS에 물체 이름이 있으면 그 깊이가 앞선다.
+    gripper gripper_io.py의 GRIP_DEPTH_BY_CLASS에 물체 이름이 있으면 그 깊이가 앞서고, 물건마다 맞춰 저장한 깊이(own)가 있으면 그것이 가장 앞선다.
     놓을 때도 같은 깊이로 내려야 물체 바닥이 작업대에 닿는다. 놓을 곳 높이는 release_top이 정한다."""
     if settings.get("GRIP_DEPTH_MM") is None:
         return path, None
     checks, gripper_io = _load_grasp_check(root), _load_gripper_io(root)
-    depth = checks.checked_depth(checks.fit_depth(gripper_io.grip_depth(name, settings["GRIP_DEPTH_MM"]), target.get("height_mm")), target.get("height_mm"), gripper_io.JAW_LENGTH_MM, real)
+    depth = checks.checked_depth(checks.fit_depth(own or gripper_io.grip_depth(name, settings["GRIP_DEPTH_MM"]), target.get("height_mm")), target.get("height_mm"), gripper_io.JAW_LENGTH_MM, real)
     return checks.lower_to_depth(path, {GRIP_AT: target["z_mm"], RELEASE_AT: checks.release_top(target["z_mm"], spot["z_mm"])}, depth), depth
 
 
@@ -579,8 +700,11 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             path = move_path.grip_path(target, spot, limits)
             used["GRIP_SHIFT_MM"] = shift
             print(f"집는 가운데 옮김({name}): 턱 하나 방향 {single:.0f}°의 반대로 {shift:g} mm")
+        if dest is not None and dest.get("turn_deg"):  # 자동 촬영: 놓을 때 손목을 돌려 물건 방향을 바꾼다
+            rx, ry, rz = path[RELEASE_AT - 1][1].rotation_deg
+            path = [(name_, dataclasses.replace(pose, rotation_deg=(rx, ry, rz + dest["turn_deg"])) if n > GRIP_AT + 1 else pose, speed) for n, (name_, pose, speed) in enumerate(path, 1)]
         _lap("색 판정·놓을 곳·경로 계산")
-        path, depth = _lower_for_grip(root, real, settings, name, target, spot, path)
+        path, depth = _lower_for_grip(root, real, settings, name, target, spot, path, (dest or {}).get("depth"))
         _lap("집는 깊이 검사")
         if depth is not None:
             used["GRIP_DEPTH_MM"] = depth
@@ -607,7 +731,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
     _latest.clear()
     _latest.update(
         token=token, used=False, real=real, root=root, path=path, limits=limits, target=target, raw=raw, offset=offset, nooffset=nooffset, slot=slot, spot=spot,
-        cls=name, settings=settings, overrides=used, expected_s=round(sum(r["expected_s"] or 0.0 for r in rows), 1),
+        cls=name, grip=(dest or {}).get("grip"), settings=settings, overrides=used, expected_s=round(sum(r["expected_s"] or 0.0 for r in rows), 1),
     )
     return {"token": token, "path": rows, "slot": slot, "overrides_used": used, "ok": True, "reason": "", **grip}
 
@@ -667,7 +791,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
             robot = robot_io.connect(real, limits)
         _lap("로봇 연결")
         run.where = "그리퍼 연결"
-        gripper = connect_gripper(real, limits, robot, p["root"], p["cls"])
+        gripper = connect_gripper(real, limits, robot, p["root"], p["cls"], p["grip"])
         _lap("그리퍼 연결")
         steps = {GRIP_AT: (gripper.grip, True), RELEASE_AT: (gripper.release, False)}
         run.where = "홈 포즈 확인"

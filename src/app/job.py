@@ -42,6 +42,7 @@ MODEL_CLASSES = (1, 2, 3)  # 처음 모델이 배운 모양. 그 위 번호는 v
 SIZE_TOL_MM = 8.0
 SIZE_BONUS = 5.0  # 모양과 색이 비슷한 물건이 둘이면 크기까지 맞는 쪽을 이만큼 앞세운다(검정 테이프와 검은 타이어)
 TALL_MM = (11.0, 80.0)  # 손으로 적는 높이의 범위. 11 mm보다 낮으면 손가락이 작업대에 닿지 않게 집을 수 없다
+TEACH_TURNS = (0, 40, -40, 20, -20, 60, -60, 30)  # 자동 촬영에서 자리마다 놓을 때 손목을 돌리는 각도. 자리 수도 이것으로 정한다
 LESSON_MAX, LESSON_FAR = 12, (40.0, 20.0)  # 물건마다 모아 두는 학습 사진 수. 자리(px)나 각도(도)가 이만큼 다를 때만 새로 모은다
 GRIP_MM = (36.0, 100.0)  # 이 그리퍼로 잡을 수 있는 짧은 변의 최소, 긴 변의 최대. 턱은 지름 35~111 mm로 움직인다
 COLOR_MAX = 13.0  # 밝기를 맞춘 뒤에도 등록한 색과의 차이가 이보다 크면 모르는 물체
@@ -221,6 +222,10 @@ def clean(data: dict, root: Path = ROOT) -> dict:
             if not TALL_MM[0] <= it["tall"] <= TALL_MM[1]:
                 raise ValueError(f"「{name}」의 높이는 {TALL_MM[0]:.0f}~{TALL_MM[1]:.0f} mm로 적으세요.")
             made["tall"] = round(float(it["tall"]), 1)
+        if it.get("grip") in range(1, 11) and not isinstance(it["grip"], bool):  # 이 물건을 잡을 때 쓰는 JRT 파지 위치 번호와 집는 깊이. 「그리퍼 맞추기」에서 저장한다
+            made["grip"] = it["grip"]
+        if _num(it.get("depth")) and 3 <= it["depth"] <= 60:
+            made["depth"] = round(float(it["depth"]), 1)
         if it.get("learn"):  # AI에게 새로 가르칠 물건. seen은 배우기 전 모델이 이 물건을 부른 번호
             made["learn"], made["seen"] = True, it["seen"] if it.get("seen") in (*MODEL_CLASSES, NEW_CLASS) else NEW_CLASS
         if re.fullmatch(r"data:image/jpeg;base64,[A-Za-z0-9+/=]{1,60000}", str(it.get("photo") or "")):
@@ -449,9 +454,9 @@ def shift(offset: dict, x: float, y: float) -> tuple[float, float]:
     return tuple(offset.get(f"{k}_mm", 0.0) + offset.get(f"{k}_per_y", 0.0) * t + offset.get(f"{k}_per_x", 0.0) * s for k in ("dx", "dy"))
 
 
-def calib_points(floor: np.ndarray, root: Path = ROOT, count: int = 9) -> list[dict]:
+def calib_points(floor: np.ndarray, root: Path = ROOT, count: int = 9, edge: float = CALIB_EDGE_MM) -> list[dict]:
     """테이프를 놓아 볼 자리(사진에서 보일 곳). 사진 끝에서 CALIB_EDGE_MM 안쪽이고 로봇 몸에서 CALIB_GAP_MM 넘게 떨어진 곳에서 고르게 고른다."""
-    near = open_points(Eye(root), floor, root)
+    near = open_points(Eye(root), floor, root, edge)
     if not near:
         return []
     mid = np.mean([p["seen"] for p in near], axis=0)
@@ -461,11 +466,11 @@ def calib_points(floor: np.ndarray, root: Path = ROOT, count: int = 9) -> list[d
     return chosen
 
 
-def open_points(eye: Eye, floor: np.ndarray, root: Path) -> list[dict]:
+def open_points(eye: Eye, floor: np.ndarray, root: Path, edge: float = CALIB_EDGE_MM) -> list[dict]:
     """사진 안쪽이고 로봇 몸과 부딪히지 않아 물건을 놓을 수 있는 점들."""
     near = []
     h, w = floor.shape[:2]
-    m = CALIB_EDGE_MM * eye.px_per_mm()
+    m = edge * eye.px_per_mm()
     for v in np.arange(m, h - m + 1, 35):
         for u in np.arange(m, w - m + 1, 35):
             p = eye.on_table(floor, u, v)
