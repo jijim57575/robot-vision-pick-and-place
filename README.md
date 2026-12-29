@@ -7,7 +7,7 @@
 | **진행 상황** | [지금 상태와 할 일, 날짜별 기록](https://github.com/jijim57575/robot-vision-pick-and-place/issues/14) |
 | **조원 안내** | [할 일과 시험 순서](docs/today.md) · [코드 이해하기](docs/understand.md) |
 | **바뀐 내용** | [수정 내역](CHANGES.md) |
-| **설계와 기록** | [상세 설계 문서](docs/design.md) · [문제 기록(이슈)](https://github.com/jijim57575/robot-vision-pick-and-place/issues?q=is%3Aissue) · [시간 측정 원본](logs) |
+| **설계와 기록** | [상세 설계 문서](docs/design.md) · [한계와 개선 방향](docs/limits.md) · [문제 기록(이슈)](https://github.com/jijim57575/robot-vision-pick-and-place/issues?q=is%3Aissue) · [시간 측정 원본](logs) |
 | **이 페이지** | [문제 해결](#문제-해결) · [화면](#화면) · [설비](#설비-구성) · [구조](#설계-구조) · [기획 요약](#기획-요약) · [한계](#지금의-한계) · [맡은 일과 출처](#맡은-일과-출처) |
 
 우리는 **소량 주문이 많은 창고**에서 **사람이 주문마다 물건을 골라 담는 일**을 대신하는 회사예요.
@@ -166,6 +166,8 @@ uv run --no-sync python app.py
 ![설비 구성: 위에서 본 그림](images/plan_cell.png)
 
 ## 지금의 한계
+
+카메라, 그리퍼, 로봇, 작업대별 한계와 바꿀 방법은 [한계와 개선 방향](docs/limits.md)에 자세히 적었습니다.
 
 - 새 물건은 빈 작업대와 다른 높이와 색으로 찾습니다. 작업대와 색이 비슷하고 높이도 안 재어지면 못 찾을 수 있습니다. 새 물건 학습은 실제 로봇에서 다시 시험해야 합니다.
 - 그리퍼 완료 신호를 읽지 않습니다. 놓았는지는 다음 사진으로 확인합니다.
