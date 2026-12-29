@@ -15,6 +15,7 @@
 import csv
 import re
 import importlib.util
+import io
 import os
 import subprocess
 import json
@@ -24,6 +25,7 @@ import threading
 import time
 import traceback
 import webbrowser
+import zipfile
 from datetime import datetime
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -50,6 +52,9 @@ HOME_RZ_DEG = -95.16  # 촬영 자세의 손목 각도. 사진 각도와는 상�
 TABLE_Z_MM = 7.6  # 작업대(타공판) 윗면의 로봇 좌표 높이. 카메라가 처지기 전 빈 작업대 사진에서 잰 값
 HOST = "127.0.0.1"
 PORT = 8765
+LEARN_MIN = 4  # 학습에 필요한 사진 수. vision/learn.py의 MIN_LESSONS와 같다
+PACK_MAX = 400 * 1024 * 1024  # 「가져오기」로 받는 파일의 크기 상한
+PACK_NAME = re.compile(r"(lessons|photos/\d{8})/[0-9_a-z]{1,40}\.(jpg|png|json)")
 BODY_MAX = 64 * 1024
 OBJECT_MM = 3.0  # 연습 장면 지우기: 바닥보다 이만큼 높거나 depth가 빈 픽셀을 물체로 본다
 BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
@@ -174,6 +179,7 @@ class App:
         self.stage_s: dict[str, float] = {}
         self.camera_light, self.camera_last = lights.CameraLight(), None  # 상태등: 카메라 응답 기록, 마지막으로 읽은 카메라 상태
         self.stage = ""  # 지금 도는 비전 단계 이름. 화면의 진행 표시가 읽는다
+        self.learning: dict = {"on": False, "step": 0, "all": 0, "say": "", "kind": ""}  # 새 물건 학습 진행
         self.cal: dict = {}  # 위치 보정 진행 상태
         self.runs: list[dict] = []  # 앱을 켠 뒤 「동작」 한 번마다 한 줄. 작업자·「작업 기록」 화면이 쓴다
 
@@ -808,8 +814,16 @@ class App:
         if color is None or not asked or any(a.get("n") not in seen for a in asked):
             raise Reply("사진이 바뀌었습니다. 다시 찍고 등록하세요.")
         for k, a in enumerate(asked):
-            o, spot = seen[a["n"]], a.get("spot")
-            if o["class"] == job.NEW_CLASS and not (job.GRIP_MM[0] <= o["size"][0] and o["size"][1] <= job.GRIP_MM[1]):
+            o, spot, tall = seen[a["n"]], a.get("spot"), a.get("tall")
+            learn = o["class"] not in job.MODEL_CLASSES or bool(o.get("item"))  # 이미 다른 물건으로 알아본 것을 새 이름으로 등록하면 그것도 가르칠 물건이다
+            tall = float(tall) if job._num(tall) else None
+            if o.get("flat") and tall is None:
+                raise Reply("카메라가 이 물건의 높이를 재지 못했습니다. 자로 잰 높이(mm)를 적으세요.")
+            if tall is not None and (o.get("flat") or abs(tall - o["size"][2]) > 2):  # 손으로 적은 높이를 앞으로도 쓴다
+                o.update(size=[*o["size"][:2], tall], filled=bool(o.get("flat")), flat=False)
+            else:
+                tall = None
+            if learn and not (job.GRIP_MM[0] <= o["size"][0] and o["size"][1] <= job.GRIP_MM[1]):
                 raise Reply(f"크기가 {o['size'][0]:.0f} × {o['size'][1]:.0f} mm라 지금 그리퍼로 잡을 수 없습니다. {job.GRIP_MM[0]:.0f}~{job.GRIP_MM[1]:.0f} mm인 물건만 됩니다.")
             if spot == "auto":
                 spot = next((s["id"] for s in work["spots"] if not any(s["id"] in i["spots"] for i in work["items"])), None)
@@ -817,12 +831,155 @@ class App:
                 i["spots"] = [s for s in i["spots"] if s != spot]
             work["items"].append({
                 "id": f"i{time.time_ns() // 1_000_000}{k}", "name": a.get("name"), "class": o["class"], "color": o["shown"], "samples": [o["sample"]],
-                "size": o["size"], "photo": job.photo(color, o["outline"]), "spots": [spot] if spot else [], "on": True,
+                "size": o["size"], "photo": job.photo(color, o["outline"]), "spots": [spot] if spot else [], "on": True, "tall": tall,
+                "learn": learn, "seen": o["class"] if o["class"] in job.MODEL_CLASSES else job.NEW_CLASS,
             })
+        job.view_path(self.root, self.real).write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
         reply = self.save_job({"job": work})
-        for a in asked:
-            job.keep_lesson(color, seen[a["n"]], str(a.get("name")).strip(), self.root)
+        for item, a in zip(job.load(self.root)["items"][-len(asked):], asked):
+            if item.get("learn"):
+                job.keep_lesson(color, seen[a["n"]], item, self.root)
         return reply
+
+    # ---------- 새 물건 가르치기 ----------
+
+    def learn_state(self, _body: dict) -> dict:
+        """가르칠 물건과 모인 사진 수, 학습 진행."""
+        kept, known = job.lessons(self.root), job.load(self.root)["items"]
+        items = [{"id": i["id"], "name": i["name"], "count": len(kept.get(i["id"], [])), "done": i["class"] not in (*job.MODEL_CLASSES, job.NEW_CLASS)} for i in known if i.get("learn")]
+        return {"ok": True, "need": LEARN_MIN, "most": job.LESSON_MAX, "items": items, **{k: v for k, v in self.learning.items() if k != "proc"}}
+
+    def learn_start(self, _body: dict) -> dict:
+        if not any(i["count"] >= LEARN_MIN for i in self.learn_state({})["items"]):
+            raise Reply(f"사진이 {LEARN_MIN}장 모인 새 물건이 없습니다. 자리와 방향을 바꿔 더 찍으세요.")
+        self.learning = {"on": True, "step": 0, "all": 0, "say": "준비하는 중입니다", "kind": "", "started": time.time()}
+        threading.Thread(target=self._learn, daemon=True).start()
+        return self.learn_state({})
+
+    def learn_stop(self, _body: dict) -> dict:
+        proc = self.learning.get("proc")
+        if self.learning.get("on"):
+            self.learning["cancel"] = True
+            if proc is not None:
+                proc.terminate()
+        return {"ok": True}
+
+    def _learn(self) -> None:
+        """vision/learn.py를 돌리고, 합격하면 모델을 바꾼다. 도는 동안 잠가서 촬영과 로봇 동작을 막는다. 앞 모델은 날짜를 붙여 남긴다."""
+        now = self.learning
+        with self.lock:
+            try:
+                self._close_worker()  # GPU 메모리를 비운다. 끝나면 새 모델로 다시 켠다
+                vision, lines, result = self.root / "vision", [], None
+                proc = now["proc"] = subprocess.Popen([sys.executable, "-u", "learn.py", *(["--cpu"] if os.environ.get("LEARN_CPU") else [])], cwd=vision, env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+                if now.get("cancel"):
+                    proc.terminate()
+                for line in proc.stdout:
+                    if line.startswith("@@STEP"):
+                        step, count = (int(x) for x in line.split()[1:3])
+                        now.update(step=step, all=count, say="배우는 중입니다" if step < count else "시험하는 중입니다")
+                    elif line.startswith("@@RESULT"):
+                        result = json.loads(line[8:])
+                    else:
+                        lines.append(line)
+                        print(line, end="", flush=True)
+                code = proc.wait()
+                (self.root / "app" / "learn.log").write_text("".join(lines) + json.dumps(result, ensure_ascii=False), encoding="utf-8")
+                if now.get("cancel"):
+                    now.update(kind="warn", say="학습을 멈췄습니다. 지금 모델은 그대로입니다")
+                elif code or result is None:
+                    now.update(kind="fail", say=next((x.strip() for x in reversed(lines) if x.strip()), "알 수 없는 오류") + " 지금 모델은 그대로입니다")
+                else:
+                    score = f"새 물건 {result['new']['there']}개 중 {result['new']['found']}개, 알던 물건 {result['after']['there']}개 중 {result['after']['found']}개를 맞혔습니다"
+                    if result["ok"]:
+                        self._swap_model(result["ids"])
+                        now.update(kind="ok", say=f"다 배웠습니다. 시험에서 {score}")
+                    else:
+                        now.update(kind="warn", say=f"시험에 떨어져 지금 모델을 그대로 씁니다. {score}. 사진을 더 모아 다시 하세요")
+            except Exception as e:  # noqa: BLE001  이유를 화면에 보인다
+                traceback.print_exc()
+                now.update(kind="fail", say=f"학습하지 못했습니다: {type(e).__name__}: {e}")
+            finally:
+                now["on"] = False
+        self._get_worker()
+
+    def _swap_model(self, ids: dict[str, int]) -> None:
+        vision, work = self.root / "vision", job.load(self.root)
+        old = vision / f"model_{datetime.now():%Y%m%d_%H%M%S}.pt"
+        (vision / "model.pt").rename(old)
+        try:
+            (vision / "model_new.pt").rename(vision / "model.pt")
+        except OSError:
+            old.rename(vision / "model.pt")
+            raise
+        for item in work["items"]:
+            item["class"] = ids.get(item["id"], item["class"])
+        job.save(job.clean(work, self.root), self.root)
+
+    def _close_worker(self) -> None:
+        """비전 상주 프로그램을 차례대로 끝낸다. 카메라를 놓은 뒤에 끝나야 다음에 바로 연결된다."""
+        w, App._worker = App._worker, None
+        if w is not None and w.poll() is None:
+            try:
+                w.stdin.close()
+                w.wait(20)
+            except (OSError, subprocess.TimeoutExpired):
+                w.kill()
+
+    # ---------- 사진 모음, 노트북끼리 옮기기 ----------
+
+    def photos(self, _body: dict) -> dict:
+        """최근에 찍은 사진과 그때의 판단. 새 것부터 100장."""
+        made = []
+        for path in sorted((self.root / "app" / "photos").glob("*/*.json"), reverse=True)[:100]:
+            one = _read_json(path)
+            if one:
+                made.append({"key": f"{path.parent.name}/{path.stem}", "time": f"{path.parent.name[4:6]}/{path.parent.name[6:]} {path.stem[:2]}:{path.stem[2:4]}:{path.stem[4:6]}", "states": job.STATES, **one})
+        return {"ok": True, "photos": made}
+
+    def pack(self) -> bytes:
+        """등록한 물건, 학습 사진, 최근 사진 200장을 압축 파일 하나로. 모델과 로봇 보정값은 노트북마다 달라 넣지 않는다."""
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+            z.writestr("items.json", json.dumps(job.load(self.root)["items"], ensure_ascii=False))
+            for path in sorted((self.root / "app" / "lessons").glob("*.*")):
+                z.write(path, f"lessons/{path.name}")
+            for shot in sorted((self.root / "app" / "photos").glob("*/*.json"))[-200:]:
+                for path in shot.parent.glob(f"{shot.stem}*"):
+                    z.write(path, f"photos/{path.parent.name}/{path.name}")
+        return out.getvalue()
+
+    def unpack(self, data: bytes) -> dict:
+        """pack으로 만든 파일을 더한다. 이미 있는 물건과 사진은 그대로 둔다. 정한 이름과 모양의 파일만 받는다."""
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                if sum(i.file_size for i in z.infolist()) > 4 * PACK_MAX:
+                    raise Reply("파일이 너무 큽니다.")
+                items, files = json.loads(z.read("items.json")), {i.filename: z.read(i) for i in z.infolist() if PACK_NAME.fullmatch(i.filename)}
+        except (zipfile.BadZipFile, KeyError, ValueError):
+            raise Reply("이 앱에서 「내보내기」로 만든 파일이 아닙니다.") from None
+        work = job.load(self.root)
+        ids, names, added = {i["id"] for i in work["items"]}, {i["name"] for i in work["items"]}, []
+        for i in items if isinstance(items, list) else []:
+            if not isinstance(i, dict) or i.get("id") in ids or i.get("name") in names:
+                continue
+            if i.get("class") not in job.MODEL_CLASSES:  # 저쪽 모델이 배운 번호는 이쪽 모델에 없다
+                i["class"] = i.get("seen") or job.NEW_CLASS
+            added.append({**i, "spots": []})
+        try:
+            work = job.clean({**work, "items": [*work["items"], *added]}, self.root)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise Reply("파일 안의 물건 정보가 맞지 않습니다.") from None
+        count = 0
+        for name, raw in files.items():
+            path = self.root / "app" / name
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(raw)
+                count += name.endswith(".jpg")
+        job.save(work, self.root)
+        return {"ok": True, "reason": f"물건 {len(added)}개와 사진 {count}장을 가져왔습니다. 놓을 칸은 「설정」에서 정하세요"}
 
     def column(self, _body: dict) -> dict:
         """사진 오른쪽에 세로 세 칸을 만들고, 등록한 물건을 위에서부터 한 칸씩 배정한다. 앞 설정은 날짜를 붙여 남긴다."""
@@ -1197,6 +1354,8 @@ class App:
             raise Reply(f"빈 작업대를 찍지 못했습니다: {res[1] if res else App._worker_error}")
         self._worker_cmd("flush", [], "")
         floor.write_bytes(scene.read_bytes())
+        if self.image_path("table").exists():
+            self.image_path("table").replace(folder / "table_prev.png")  # 앞 자세에서 찍은 빈 작업대 사진과 색을 비교하지 않게 한다
         self._stage_fast("검출", ["pick_target.py", "job"], [self.root / "vision" / "target.json"])
         seen = len(self._view().get("objects", []))
         if seen:
@@ -1429,14 +1588,14 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state, "/api/learn": App.learn_state, "/api/photos": App.photos,
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
 }
 
 
@@ -1476,7 +1635,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _call(self, func, body: dict, locked: bool) -> None:
         if locked and not self.app.lock.acquire(blocking=False):
-            self._send(409, {"ok": False, "reason": BUSY})
+            self._send(409, {"ok": False, "reason": "AI가 새 물건을 배우는 중입니다. 끝난 뒤 다시 누르세요." if self.app.learning.get("on") else BUSY})
             return
         reply = None
         try:
@@ -1500,12 +1659,26 @@ class Handler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         if path in GET_ROUTES:
             self._call(GET_ROUTES[path], {}, locked=False)
+        elif path == "/api/pack":
+            self._file(self.app.pack(), "application/zip", f"robot_items_{datetime.now():%Y%m%d_%H%M}.zip")
+        elif re.fullmatch(r"/api/photo/\d{8}/\d{6}", path):
+            shot = self.app.root / "app" / "photos" / f"{path[11:]}.jpg"
+            self._file(shot.read_bytes(), "image/jpeg") if shot.exists() else self._send(404, {"ok": False, "reason": "사진이 없습니다."})
         elif path.startswith("/api/image/"):
             self._image(path.rsplit("/", 1)[-1])
         elif path.startswith("/api/"):
             self._send(404, {"ok": False, "reason": "없는 주소입니다."})
         else:
             super().do_GET()
+
+    def _file(self, data: bytes, kind: str, name: str = "") -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        if name:
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _image(self, name: str) -> None:
         path = self.app.image_path(name)
@@ -1531,7 +1704,16 @@ class Handler(SimpleHTTPRequestHandler):
         return data if isinstance(data, dict) else None
 
     def do_POST(self) -> None:
-        json_type = self.headers.get("Content-Type", "").split(";")[0].strip() == "application/json"
+        kind = self.headers.get("Content-Type", "").split(";")[0].strip()
+        json_type, path = kind == "application/json", urlparse(self.path).path
+        if path == "/api/unpack" and kind == "application/zip" and self._local_host() and self._same_origin():
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 < length <= PACK_MAX:
+                self._send(400, {"ok": False, "reason": "파일이 비었거나 너무 큽니다."})
+                return
+            data = self.rfile.read(length)
+            self._call(lambda app, _body: app.unpack(data), {}, locked=True)
+            return
         if not (self._local_host() and self._same_origin() and json_type):
             self._send(403, {"ok": False, "reason": "이 앱 화면에서 보낸 요청만 받습니다."})
             return
@@ -1546,7 +1728,7 @@ class Handler(SimpleHTTPRequestHandler):
         if body is None:
             self._send(400, {"ok": False, "reason": "요청 내용이 JSON 객체가 아닙니다."})
             return
-        self._call(func, body, locked=func not in (App.add_order, App.import_orders))  # 주문은 로봇이 움직이는 동안에도 받는다
+        self._call(func, body, locked=func not in (App.add_order, App.import_orders, App.learn_stop))  # 주문은 로봇이 움직이는 동안에도 받는다
 
 
 def make_server(app: App, port: int = PORT) -> ThreadingHTTPServer:

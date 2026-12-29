@@ -91,6 +91,11 @@
     <ol id="reg-steps" class="reg-steps"><li>놓고 찍기</li><li>이름과 칸</li><li>완료</li></ol>
     <p id="reg-say" class="reg-say" role="status"></p>
     <div id="reg-list" class="reg-list"></div>
+    <section id="reg-learn" class="reg-learn" hidden>
+      <div id="learn-items"></div>
+      <p id="learn-say" role="status"></p><progress id="learn-bar" max="1" value="0" hidden></progress>
+      <button type="button" id="learn-go" class="btn">AI 학습 시작</button>
+    </section>
     <footer><button type="button" id="reg-shoot" class="btn">사진 찍기</button><button type="button" id="reg-save" class="btn btn-primary" hidden>등록</button></footer>
   </dialog>
 
@@ -99,12 +104,20 @@
     <div id="mg-cards" class="mg-cards"></div>
     <div class="mg-body">
     <section class="pane scroll">
-      <h2>옮긴 기록 <span class="hint">앱을 켠 뒤부터. 놓은 뒤 다음 사진으로 제자리에 있는지 확인합니다</span> <button type="button" id="mg-save" class="btn btn-quiet">엑셀로 내보내기</button></h2>
+      <h2>옮긴 기록 <span class="hint">앱을 켠 뒤부터. 놓은 뒤 다음 사진으로 제자리에 있는지 확인합니다</span> <button type="button" id="mg-save" class="btn btn-quiet">엑셀로 내보내기</button><button type="button" id="ph-open" class="btn btn-quiet">찍은 사진 보기</button></h2>
       <table class="mg-table"><thead><tr><th scope="col">시각</th><th scope="col">물체</th><th scope="col">놓은 자리</th><th scope="col">결과</th><th scope="col" class="num">걸린 시간</th><th scope="col">멈춘 이유</th></tr></thead><tbody id="mg-runs"></tbody></table>
     </section>
     <section class="pane"><h2>실패 이유</h2><ul id="mg-why" class="mg-why"></ul></section>
     </div>
   </main>
+
+  <!-- 찍은 사진 모음: 그때 앱이 무엇으로 봤는지 같이 보여 준다. 등록한 물건과 사진을 다른 노트북으로 옮기는 곳 -->
+  <dialog id="photos" class="reg photos" aria-labelledby="ph-title">
+    <header><h2 id="ph-title">찍은 사진</h2><button type="button" id="ph-close" class="btn btn-quiet">닫기</button></header>
+    <p id="ph-say" class="reg-say" role="status"></p>
+    <div class="ph-body"><ol id="ph-list"></ol><svg id="ph-view" class="map" role="img" aria-label="고른 사진"></svg></div>
+    <footer><a class="btn" href="/api/pack" download>내보내기</a><button type="button" id="ph-in" class="btn">가져오기</button><input id="ph-file" type="file" accept=".zip" hidden></footer>
+  </dialog>
 
   <!-- 엔지니어: 탭으로 나눈 단계별 실행, 3D, 준비 점검, 장비 시험, 시간 기록 -->
   <div id="view-engineer" class="view eng" role="tabpanel" aria-labelledby="tab-engineer" hidden>
@@ -295,6 +308,7 @@
   <script src="timing.js"></script>
   <script src="app.js"></script>
   <script src="register.js"></script>
+  <script src="photos.js"></script>
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
   <script type="module" src="twin.js"></script>
 </body>

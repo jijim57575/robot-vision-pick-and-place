@@ -125,11 +125,11 @@ function paint() {
 
 // ---------- 작업자: 상태, 목록, 단계, 시간 ----------
 
-const STATE_TEXT = { todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", aside: "비켜 놓기", size: "크기 안 맞음", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
-const STATE_HELP = { close: "로봇에서 먼 쪽으로 옮기세요", aside: "→ 빈 곳에 잠깐", size: "지금 그리퍼로 잡을 수 없어요", unknown: "「물건 등록」에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
+const STATE_TEXT = { tall: "높이 모름", todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", aside: "비켜 놓기", size: "크기 안 맞음", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
+const STATE_HELP = { tall: "「물건 등록」에서 높이를 적어 주세요", close: "로봇에서 먼 쪽으로 옮기세요", aside: "→ 빈 곳에 잠깐", size: "지금 그리퍼로 잡을 수 없어요", unknown: "「물건 등록」에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
 
 function drawList() {
-  const rank = (o) => (work.moving === o.n ? 0 : { todo: 1, aside: 1, extra: 4, size: 2, full: 2, unknown: 2, edge: 2, close: 2, placed: 3, off: 4 }[o.state]);
+  const rank = (o) => (work.moving === o.n ? 0 : { todo: 1, aside: 1, extra: 4, size: 2, tall: 2, full: 2, unknown: 2, edge: 2, close: 2, placed: 3, off: 4 }[o.state]);
   const rows = [...(work.view.objects || [])].sort((a, b) => rank(a) - rank(b));
   $("#op-items").replaceChildren(...(rows.length ? rows.map((o) => {
     const item = itemOf(o.item), now = work.moving === o.n, dot = el("span", { className: "dot" });
@@ -253,12 +253,12 @@ function opPrepared(data) {
     return closeOrder();
   }
   if (data.ok) return state.cont ? undefined : opResult("ok", "물체를 찾았습니다", ["「설정」 화면에서 한 단계씩 실행하는 중입니다"]);
-  const left = (work.view.objects || []).filter((o) => ["unknown", "size", "full", "edge", "close"].includes(o.state));
+  const left = (work.view.objects || []).filter((o) => ["unknown", "tall", "size", "full", "edge", "close"].includes(o.state));
   if (data.done) {
     setStep(work.done ? 6 : -1);
     if (left.length) {
       const kind = left.find((o) => o.state === "unknown") || left[0];
-      const say = { unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하거나, 빼고 「계속하기」를 누르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
+      const say = { tall: ["높이를 모르는 물건이 있어요", "「물건 등록」에서 다시 등록하며 높이를 적어 주세요"], unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하거나, 빼고 「계속하기」를 누르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
       startLabel("계속하기");
       return opResult("warn", say[0], [say[1]]);
     }

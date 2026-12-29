@@ -22,6 +22,7 @@ import csv
 import importlib
 import json
 import sys
+import threading
 from pathlib import Path
 
 import cv2
@@ -138,10 +139,50 @@ NEW_RAISED_MM = 8.0  # 이보다 낮으면 타공판 구멍이나 잡음으로 �
 NEW_SIZE_PX = (75, 700)  # 짧은 변의 최소, 긴 변의 최대(px). 1 mm는 약 5 px
 
 
-def raised_objects(depth: np.ndarray, floor: np.ndarray, known: list[dict]) -> list[dict]:
-    """모델이 찾지 못한 물건. 학습 없이, 빈 작업대 depth보다 NEW_RAISED_MM 넘게 솟은 덩어리를 물건 하나로 본다."""
+NEW_COLOR_GAP = 15.0  # 빈 작업대 사진과 색이 이만큼(Lab) 다르면 무언가 놓인 곳으로 본다. 물건이 없는 곳의 차이는 90%가 4 아래다
+NEW_COLOR_MAX = 0.35  # 사진의 이 비율보다 많이 달라졌으면 조명이나 로봇 자세가 바뀐 것이라 색 비교를 쓰지 않는다
+FLAT_MM = 3.0  # 높이가 빈 작업대와 이 안에서 같으면 색이 달라도 그림자나 반사로 본다
+NO_HEIGHT = 0.05  # 마스크에서 솟은 것으로 재어진 비율이 이보다 작으면 높이를 못 잰 물건으로 본다
+
+
+def changed_color(color: np.ndarray, table: np.ndarray | None) -> np.ndarray | None:
+    """빈 작업대 사진(table)과 색이 달라진 곳. 검고 번들거리는 물건은 depth가 비어 높이로는 못 찾으므로 색도 본다. 비교할 수 없으면 None."""
+    if table is None or table.shape != color.shape:
+        return None
+    a, b = (cv2.GaussianBlur(x, (9, 9), 0).astype(np.float32) for x in (color, table))
+    a *= np.clip(np.median((b + 1) / (a + 1)), 0.6, 1.6)  # 조명이 전체로 밝아지거나 어두워진 만큼은 맞춘다
+    lab_a, lab_b = (cv2.cvtColor(np.clip(x, 0, 255) / 255, cv2.COLOR_BGR2LAB) for x in (a, b))
+    diff = np.linalg.norm(lab_a - lab_b, axis=2) > NEW_COLOR_GAP
+    if diff.mean() > NEW_COLOR_MAX:
+        print("빈 작업대 사진과 너무 달라 색 비교를 건너뜁니다. 조명이나 로봇 자세가 바뀌었으면 빈 작업대를 다시 찍으세요.")
+        return None
+    return diff
+
+
+def flat_measure(mask: np.ndarray, depth: np.ndarray, floor: np.ndarray) -> dict | None:
+    """measure와 같다. 높이가 거의 안 재어진 물건은 작업대 높이로 채워 재고 no_height를 True로 둔다."""
+    seen = np.isfinite(depth) & (depth > 0)
     with np.errstate(invalid="ignore"):
-        up = ((depth > 0) & (floor - depth > NEW_RAISED_MM)).astype(np.uint8)
+        up = seen & (floor - depth > NEW_RAISED_MM)
+    if up[mask > 0].mean() >= NO_HEIGHT:
+        o = measure(mask, depth)
+    else:
+        under = floor[(mask > 0) & (floor > 0)]
+        if not under.size:
+            return None
+        o = measure(mask, np.where(mask > 0, float(np.median(under)), depth))
+    if o:
+        o["no_height"] = bool(up[mask > 0].mean() < NO_HEIGHT)
+    return o
+
+
+def raised_objects(depth: np.ndarray, floor: np.ndarray, known: list[dict], changed: np.ndarray | None = None) -> list[dict]:
+    """모델이 찾지 못한 물건. 학습 없이, 빈 작업대보다 NEW_RAISED_MM 넘게 솟았거나 색이 달라진(changed) 덩어리를 물건 하나로 본다."""
+    with np.errstate(invalid="ignore"):
+        up = (depth > 0) & (floor - depth > NEW_RAISED_MM)
+        if changed is not None:
+            up = up | (changed & ~((depth > 0) & (np.abs(floor - depth) < FLAT_MM)))
+    up = up.astype(np.uint8)
     up = cv2.morphologyEx(up, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
     for o in known:  # 이미 찾은 물체와 그 옆면
         cv2.drawContours(up, [cv2.convexHull(o["contour"])], -1, 0, cv2.FILLED)
@@ -154,7 +195,7 @@ def raised_objects(depth: np.ndarray, floor: np.ndarray, known: list[dict]) -> l
             continue
         mask = np.zeros(depth.shape, np.uint8)
         cv2.drawContours(mask, [blob], -1, 1, cv2.FILLED)
-        o = measure(mask, depth)
+        o = flat_measure(mask, depth, floor)
         if o:
             o["label"], o["score"] = NEW_LABEL, 1.0
             found.append(o)
@@ -210,8 +251,17 @@ def choose_by_job(objects: list[dict], color: np.ndarray, depth: np.ndarray, cla
         how = json.loads(Path("pick_choice.json").read_text(encoding="utf-8")).get("pick", "score")
     except (OSError, ValueError):
         how = "score"
+    raw = depth.copy()
     view, target, dest = job.judge(objects, color, depth, floor, classes, in_roi, how)
+    if target is not None:
+        cv2.imwrite(str(DEPTH_PATH), depth)  # 손으로 적은 높이로 채운 곳이 있으면 다음 단계(좌표변환)도 그 높이를 쓴다
     (CAP / "job_view.json").write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
+    if not PRACTICE and not (CAP / "left_uv.json").exists():  # 새로 찍은 사진일 때만. 이어서 옮길 때의 사진은 앱이 고쳐 그린 것이다
+        items = {i["id"]: i for i in job.load()["items"] if i.get("learn")}
+        for o in view["objects"]:
+            if o["item"] in items and o["inside"]:
+                job.keep_lesson(color, o, items[o["item"]])
+        threading.Thread(target=job.keep_photo, args=(color.copy(), raw, view)).start()
     print("판단:", ", ".join(f"{o['name']} {view['states'][o['state']]}" for o in view["objects"]) or "물체 없음")
     return target, dest
 
@@ -301,18 +351,19 @@ def main() -> None:
     masks, labels, scores = detect(model, color, dev)
     lap("검출(추론)")
 
+    floor = cv2.imread(str(CAP / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED) if JOB else None
+    floor = floor if floor is not None and floor.shape == depth.shape else None
     objects = []
     for mask, label, score in zip(masks, labels, scores):
-        o = measure(mask, depth)
+        o = measure(mask, depth) if floor is None else flat_measure(mask, depth, floor)
         if o is None:
             print(f"제외: 클래스 {label} 점수 {score:.2f} (마스크 안이 모두 빈 픽셀)")
             continue
         o["label"], o["score"] = int(label), float(score)
         objects.append(o)
 
-    floor = cv2.imread(str(CAP / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED) if JOB else None
-    if floor is not None and floor.shape == depth.shape:
-        objects += raised_objects(depth, floor, objects)
+    if floor is not None:
+        objects += raised_objects(depth, floor, objects, changed_color(color, cv2.imread(str(CAP / "table.png"))))
         classes = {**classes, NEW_LABEL: NEW_NAME}
     if JOB:  # 같은 사진으로 이어서 옮길 때: 물건이 떠난 자리에 남은 그림 흔적은 물건이 아니다
         try:

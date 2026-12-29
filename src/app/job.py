@@ -38,7 +38,11 @@ CALIB_GAP_MM = 60.0  # 위치 보정은 로봇 몸에서 이만큼 떨어진 곳
 RAISED_MM = 6.0  # 빈 작업대보다 이만큼 높으면 무언가 놓여 있다
 RELEASE_GAP_MM = 3.0  # 바닥에서 이만큼 띄워 놓는다(누르지 않게)
 NEW_CLASS = 9  # 모델이 배우지 않은 물건(vision/pick_target.py의 NEW_LABEL). 색에 크기와 높이까지 맞아야 같은 물건으로 본다
+MODEL_CLASSES = (1, 2, 3)  # 처음 모델이 배운 모양. 그 위 번호는 vision/learn.py가 새로 가르친 물건이다
 SIZE_TOL_MM = 8.0
+SIZE_BONUS = 5.0  # 모양과 색이 비슷한 물건이 둘이면 크기까지 맞는 쪽을 이만큼 앞세운다(검정 테이프와 검은 타이어)
+TALL_MM = (11.0, 80.0)  # 손으로 적는 높이의 범위. 11 mm보다 낮으면 손가락이 작업대에 닿지 않게 집을 수 없다
+LESSON_MAX, LESSON_FAR = 12, (40.0, 20.0)  # 물건마다 모아 두는 학습 사진 수. 자리(px)나 각도(도)가 이만큼 다를 때만 새로 모은다
 GRIP_MM = (36.0, 100.0)  # 이 그리퍼로 잡을 수 있는 짧은 변의 최소, 긴 변의 최대. 턱은 지름 35~111 mm로 움직인다
 COLOR_MAX = 13.0  # 밝기를 맞춘 뒤에도 등록한 색과의 차이가 이보다 크면 모르는 물체
 LIGHT_L = 50.0  # 색을 비교할 때 맞추는 밝기
@@ -46,7 +50,7 @@ LIGHT_FREE = 30.0  # 밝기가 이만큼 다른 것까지는 조명 차이로 �
 # 위치 보정을 하기 전에만 쓴다. 로봇이 (x, y)에 놓은 테이프가 사진 계산에서는 이만큼 옆에 보인다. 실제 사진의 테이프 두 개로 쟀다: (+9.9, +1.8), (+11.0, +1.4)
 SEEN_MM = (10.5, 1.6)
 STATES = {
-    "aside": "잠깐 비켜 놓기", "extra": "이번 주문에 없음", "size": "그리퍼에 안 맞는 크기",
+    "tall": "높이를 모름", "aside": "잠깐 비켜 놓기", "extra": "이번 주문에 없음", "size": "그리퍼에 안 맞는 크기",
     "todo": "옮길 물체", "placed": "놓음", "unknown": "모르는 물체", "off": "안 옮김", "full": "빈자리 없음", "edge": "사진 끝에 걸림", "close": "로봇 몸에 가까움",
 }
 
@@ -200,7 +204,7 @@ def clean(data: dict, root: Path = ROOT) -> dict:
         if name in [x["name"] for x in items]:
             raise ValueError(f"「{name}」이 이미 있습니다. 다른 이름을 쓰세요.")
         samples = [[round(float(c), 1) for c in s] for s in (it.get("samples") or [])[-8:] if len(s) == 3 and all(_num(c) for c in s)]
-        if it.get("class") not in (1, 2, 3, NEW_CLASS) or not samples:
+        if it.get("class") not in range(1, NEW_CLASS + 1) or not samples:
             raise ValueError(f"「{name}」의 모양이나 색이 없습니다. 사진에서 물체를 눌러 다시 추가하세요.")
         mine = [s for s in dict.fromkeys(it.get("spots") or []) if s in ids]
         for s in mine:
@@ -211,8 +215,14 @@ def clean(data: dict, root: Path = ROOT) -> dict:
         made = {"id": str(it["id"])[:20], "name": name, "class": it["class"], "color": color, "samples": samples, "spots": mine, "on": bool(it.get("on", True))}
         if len(it.get("size") or []) == 3 and all(_num(v) for v in it["size"]):
             made["size"] = [round(float(v), 1) for v in it["size"]]
-        elif it["class"] == NEW_CLASS:
+        elif it["class"] not in MODEL_CLASSES:
             raise ValueError(f"「{name}」의 크기가 없습니다. 사진을 다시 찍고 추가하세요.")
+        if _num(it.get("tall")):
+            if not TALL_MM[0] <= it["tall"] <= TALL_MM[1]:
+                raise ValueError(f"「{name}」의 높이는 {TALL_MM[0]:.0f}~{TALL_MM[1]:.0f} mm로 적으세요.")
+            made["tall"] = round(float(it["tall"]), 1)
+        if it.get("learn"):  # AI에게 새로 가르칠 물건. seen은 배우기 전 모델이 이 물건을 부른 번호
+            made["learn"], made["seen"] = True, it["seen"] if it.get("seen") in (*MODEL_CLASSES, NEW_CLASS) else NEW_CLASS
         if re.fullmatch(r"data:image/jpeg;base64,[A-Za-z0-9+/=]{1,60000}", str(it.get("photo") or "")):
             made["photo"] = it["photo"]
         items.append(made)
@@ -254,17 +264,19 @@ def color_gap(one: list[float], two: list[float]) -> float:
     return math.dist(same_light(one), same_light(two)) + max(0.0, abs(one[0] - two[0]) - LIGHT_FREE)
 
 
-def match(job: dict, label: int, color: list[float], size: list[float] | None = None) -> dict | None:
-    """모양이 같고 색이 가장 가까운 물체. 가까운 것도 COLOR_MAX보다 다르면 None(모르는 물체)."""
-    best, best_d = None, COLOR_MAX
+def match(job: dict, label: int, color: list[float], size: list[float] | None = None, flat: bool = False) -> dict | None:
+    """모양이 같고 색이 가장 가까운 물체. 가까운 것도 COLOR_MAX보다 다르면 None(모르는 물체). flat = 높이를 못 잰 물체라 높이는 비교하지 않는다."""
+    best, best_d = None, math.inf
     for item in job["items"]:
-        if item["class"] != label:
+        if item["class"] != label and not (label == NEW_CLASS and item["class"] not in MODEL_CLASSES):  # 새로 배운 물건을 모델이 놓쳐도 크기와 색으로 알아본다
             continue
-        if label == NEW_CLASS and not (size and all(abs(a - b) <= SIZE_TOL_MM for a, b in zip(size, item["size"]))):
+        same = bool(size and item.get("size")) and all(abs(a - b) <= SIZE_TOL_MM for a, b in list(zip(size, item["size"]))[: 2 if flat or item.get("tall") else 3])
+        if not same and (label not in MODEL_CLASSES or item.get("learn")):
             continue
         d = min(color_gap(color, s) for s in item["samples"])
-        if d <= best_d:
-            best, best_d = item, d
+        bonus = SIZE_BONUS if same and flat == bool(item.get("tall")) else 0.0  # 검정 테이프는 종이 심지의 높이가 재어지고, 검은 타이어는 높이가 비어 있다
+        if d <= COLOR_MAX and d - bonus < best_d:
+            best, best_d = item, d - bonus
     return best
 
 
@@ -275,8 +287,13 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
     """찾은 물체마다 무엇인지, 어디로 갈지 정한다. (화면용 기록, 이번에 집을 물체, 놓을 자리)를 돌려준다."""
     eye = Eye(root)
     lab = cv2.cvtColor(color.astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
-    rows = []
+    rows, job = [], load(root)
     for n, o in enumerate(objects):
+        if o["label"] not in MODEL_CLASSES or o.get("no_height"):  # 높이를 손으로 적어 둔 물건이면 그 높이로 채운다
+            size = [side * o["z_top"] / eye.k["fx"] for side in sorted(o["rect"][1])] + [0.0]
+            one = match(job, o["label"], band_color(lab, o["region"], min(o["rect"][1]))[0], size, True)
+            if one and one.get("tall"):
+                fill_height(o, one["tall"], depth, floor, eye)
         sample, shown = band_color(lab, o["region"], min(o["rect"][1]))
         p = eye.to_base(o["u"], o["v"], o["z_top"])
         seen_floor = floor[(o["region"] > 0) & (floor > 0)]
@@ -285,10 +302,24 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
         outline = cv2.approxPolyDP(o["contour"], 3, True).reshape(-1, 2)
         rows.append({
             "n": n, "class": o["label"], "class_name": names.get(o["label"], str(o["label"])), "score": round(o["score"], 2), "u": round(o["u"], 1), "v": round(o["v"], 1),
-            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "shown": shown, "size": size, "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])),
+            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "shown": shown, "size": size, "flat": bool(o.get("no_height")), "filled": bool(o.get("filled")), "angle": round(float(o["angle"]), 1), "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])),
         })
     view, dest = assign(rows, depth, floor, how, root)
     return view, objects[view["chosen"]] if dest else None, dest
+
+
+def fill_height(o: dict, tall: float, depth: np.ndarray, floor: np.ndarray, eye: Eye) -> None:
+    """높이가 안 재어진 물건 o의 depth를 작업대 + tall로 채우고, 옆면 때문에 치우친 윤곽 중심을 윗면 중심으로 고친다. depth를 고쳐 쓴다."""
+    inside = o["region"] > 0
+    base = float(np.median(floor[inside & (floor > 0)]))
+    depth[inside] = np.where(floor[inside] > 0, floor[inside], base) - tall
+    want = np.array(cv2.minAreaRect(o["contour"])[0])  # 윤곽은 밑면과 윗면이 겹친 모양이라 중심이 둘의 가운데에 온다
+    u, v = want
+    for _ in range(4):
+        x, y, z = eye.to_base(u, v, base - tall)
+        low = np.array(eye.to_pixel(x, y, z - tall))
+        u, v = want + (np.array([u, v]) - low) / 2
+    o.update(u=float(u), v=float(v), z=base - tall, z_top=base - tall, no_height=False, filled=True)
 
 
 def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, root: Path = ROOT) -> tuple[dict, dict | None]:
@@ -300,7 +331,8 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         items = {k: {**i, "on": True, "spots": [s for s, x in want.items() if x == k]} for k, i in items.items()}
     owner = {s: i for i in items.values() for s in i["spots"]}
     for o in rows:
-        item = match(job, o["class"], o["sample"], o.get("size")) or match(job, o["class"], o.get("wide", o["sample"]), o.get("size"))  # 예전에 등록한 색은 더 안쪽까지 본 색이다
+        dark = bool(o.get("flat") or o.get("filled"))
+        item = match(job, o["class"], o["sample"], o.get("size"), dark) or match(job, o["class"], o.get("wide", o["sample"]), o.get("size"), dark)  # 예전에 등록한 색은 더 안쪽까지 본 색이다
         o.update(item=item and item["id"], name=item["name"] if item else f"모르는 {o['class_name']}", state="", spot=None)
     px = eye.px_per_mm()
     spots = []
@@ -335,7 +367,9 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
             o["state"] = "extra"
         elif not item["on"]:
             o["state"] = "off"
-        elif o["class"] == NEW_CLASS and not (GRIP_MM[0] <= o["size"][0] and o["size"][1] <= GRIP_MM[1]):
+        elif o.get("flat"):  # 높이를 모르면 얼마나 내려가야 할지 알 수 없다
+            o["state"] = "tall"
+        elif (o["class"] not in MODEL_CLASSES or item.get("learn")) and not (GRIP_MM[0] <= o["size"][0] and o["size"][1] <= GRIP_MM[1]):
             o["state"] = "size"
         elif not o["inside"]:
             o["state"] = "edge"
@@ -508,13 +542,44 @@ def photo(color: np.ndarray, outline: list) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(data.tobytes()).decode() if ok else ""
 
 
-def keep_lesson(color: np.ndarray, o: dict, name: str, root: Path = ROOT) -> None:
-    """나중에 AI 모델을 다시 학습시킬 때 쓰도록 사진과 물건 외곽선을 남긴다. 사람이 외곽선을 그리지 않아도 된다."""
+def lessons(root: Path = ROOT) -> dict[str, list[dict]]:
+    """물건 id마다 모아 둔 학습 사진(윤곽 json)."""
+    found: dict[str, list[dict]] = {}
+    for path in sorted((root / "app" / "lessons").glob("*.json")):
+        try:
+            one = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if one.get("item") and (path.parent / str(one.get("image"))).exists():
+            found.setdefault(one["item"], []).append(one)
+    return found
+
+
+def keep_lesson(color: np.ndarray, o: dict, item: dict, root: Path = ROOT) -> bool:
+    """AI 모델을 추가 학습시킬 때 쓰도록 사진과 물건 외곽선을 남긴다. 사람이 외곽선을 그리지 않아도 된다. 앞에 모은 것과 자리도 각도도 비슷하면 남기지 않는다."""
+    old = lessons(root).get(item["id"], [])
+    turn = lambda x: abs((x - o.get("angle", 0.0) + 90) % 180 - 90)  # noqa: E731
+    if len(old) >= LESSON_MAX or any(math.dist(x["at"], (o["u"], o["v"])) < LESSON_FAR[0] and turn(x["angle"]) < LESSON_FAR[1] for x in old):
+        return False
     folder = root / "app" / "lessons"
     folder.mkdir(exist_ok=True)
-    stem = f"{datetime.now():%Y%m%d_%H%M%S}_{o['n']}"
-    cv2.imwrite(str(folder / f"{stem}.png"), color)
-    (folder / f"{stem}.json").write_text(json.dumps({"image": f"{stem}.png", "name": name, "outline": o["outline"]}, ensure_ascii=False), encoding="utf-8")
+    stem = f"{datetime.now():%Y%m%d_%H%M%S_%f}_{o['n']}"
+    cv2.imencode(".jpg", color, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tofile(str(folder / f"{stem}.jpg"))
+    (folder / f"{stem}.json").write_text(json.dumps({"image": f"{stem}.jpg", "item": item["id"], "name": item["name"], "at": [o["u"], o["v"]], "angle": o.get("angle", 0.0), "outline": o["outline"]}, ensure_ascii=False), encoding="utf-8")
+    return True
+
+
+def keep_photo(color: np.ndarray, depth: np.ndarray, view: dict, root: Path = ROOT) -> None:
+    """찍은 사진과 앱의 판단을 app/photos/날짜에 남긴다. 다음 촬영이 덮어써도 왜 그렇게 판단했는지 다시 볼 수 있다."""
+    now = datetime.now()
+    folder = root / "app" / "photos" / f"{now:%Y%m%d}"
+    folder.mkdir(parents=True, exist_ok=True)
+    stem, odd = f"{now:%H%M%S}", not view["objects"] or any(o["state"] in ("unknown", "size", "tall") for o in view["objects"])
+    cv2.imencode(".jpg", color, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tofile(str(folder / f"{stem}.jpg"))
+    if odd:  # 모르는 물건이 있으면 높이도 남긴다(0.1 mm 단위, 0은 못 잰 곳)
+        cv2.imencode(".png", (np.nan_to_num(depth, nan=0.0, posinf=0.0, neginf=0.0).clip(0, 6500) * 10).astype(np.uint16))[1].tofile(str(folder / f"{stem}_depth.png"))
+    rows = [{k: o.get(k) for k in ("name", "class_name", "score", "state", "size", "flat", "sample", "outline")} for o in view["objects"]]
+    (folder / f"{stem}.json").write_text(json.dumps({"size": view["size"], "objects": rows, "odd": odd}, ensure_ascii=False), encoding="utf-8")
 
 
 # ---------- 연습 장면 ----------
