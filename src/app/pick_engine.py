@@ -220,15 +220,29 @@ def away() -> bool:
     return "pose" in _AWAY
 
 
+TUCK_PRESET = 1  # 사진을 찍기 전에 그리퍼를 다물 때 쓰는 파지 위치 번호. 벌린 손가락이 사진 아래쪽에 찍혀 물건으로 보이지 않게 한다. None이면 다물지 않는다
+TUCK_SPARE_S = 0.5  # 다물었던 그리퍼가 다 벌어진 뒤 물건으로 내려가게 더 기다리는 시간(s)
+
+
+def _tuck(gripper, root: Path | None) -> None:
+    """빈 그리퍼를 다문다. 물건을 놓고 올라온 뒤에만 부른다."""
+    if TUCK_PRESET is not None:
+        use_preset(gripper, TUCK_PRESET, root)
+        gripper.grip()
+
+
 def return_home(root: Path | None, real: bool) -> str:
     """연달아 옮기던 로봇을 촬영 대기 자세로 돌려보낸다. 못 가면 이유를 돌려준다."""
     robot_io = load_robot_io(root)
     limits = robot_io.load_limits((root or ROOT) / "calibration" / "robot.json")
     robot = (_ROBOT.pop("r", None) if real else None) or robot_io.connect(real, limits)
+    empty = bool(_AWAY)  # 물건을 놓고 올라온 자리에서 돌아가는 길이면 그리퍼가 비어 있다
     _AWAY.clear()
     try:
+        if real and empty:
+            _tuck(connect_gripper(real, limits, robot, root), root)
         robot_io.move_home(robot, limits, xy_free=True)
-    except robot_io.SafetyError as e:
+    except (robot_io.SafetyError, SystemExit) as e:
         robot.close()
         return str(e)
     if real:
@@ -841,11 +855,14 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
         _lap("홈 포즈 확인")
         getattr(gripper, "release_once", gripper.release)()  # 시작할 때는 재전송 없이
         _lap("그리퍼 열기 신호")
+        opened = time.monotonic()
         run.started = True
         for n, (name, pose, speed) in enumerate(path, 1):
             run.where = f"경유점 {n}({name})로 가는 중"
             start = time.monotonic()
             free = n >= move_path.PLACE_FROM
+            if n == 2 and real:  # 사진을 찍느라 다물었던 그리퍼가 다 벌어진 다음에 내려간다
+                time.sleep(max(0.0, gripper_io.JEGK_MOVE_S + TUCK_SPARE_S - (time.monotonic() - opened)))
             if n in steps and speed > SLOW_MM_S:  # 집기와 놓기 직전 SLOW_LAST_MM는 천천히 내려간다
                 robot_io.move_to(robot, limits, dataclasses.replace(pose, z_mm=pose.z_mm + SLOW_LAST_MM), speed, xy_free=free)
                 speed = SLOW_MM_S
@@ -868,6 +885,8 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
             _AWAY["pose"] = path[-1][1]
         else:
             run.where = "홈 포즈로 돌아오는 중"
+            if real:
+                _tuck(gripper, p["root"])
             robot_io.move_home(robot, limits, xy_free=True)  # 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
             _lap("홈 복귀")
         run.done = True

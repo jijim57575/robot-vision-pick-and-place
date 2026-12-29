@@ -40,6 +40,7 @@ RELEASE_GAP_MM = 3.0  # 바닥에서 이만큼 띄워 놓는다(누르지 않게
 NEW_CLASS = 9  # 모델이 배우지 않은 물건(vision/pick_target.py의 NEW_LABEL). 색에 크기와 높이까지 맞아야 같은 물건으로 본다
 MODEL_CLASSES = (1, 2, 3)  # 처음 모델이 배운 모양. 그 위 번호는 vision/learn.py가 새로 가르친 물건이다
 SIZE_TOL_MM = 8.0
+TAPE_CLASS, TAPE_BIG_MM = 2, 10.0  # 테이프(지름 43 mm)보다 이만큼 더 크면 테이프로 보지 않는다
 SIZE_BONUS = 5.0  # 모양과 색이 비슷한 물건이 둘이면 크기까지 맞는 쪽을 이만큼 앞세운다(검정 테이프와 검은 타이어)
 TALL_MM = (11.0, 80.0)  # 손으로 적는 높이의 범위. 11 mm보다 낮으면 손가락이 작업대에 닿지 않게 집을 수 없다
 TEACH_TURNS = (0, 40, -40, 20, -20, 60, -60, 30)  # 자동 촬영에서 자리마다 놓을 때 손목을 돌리는 각도. 자리 수도 이것으로 정한다
@@ -273,13 +274,15 @@ def match(job: dict, label: int, color: list[float], size: list[float] | None = 
     """모양이 같고 색이 가장 가까운 물체. 가까운 것도 COLOR_MAX보다 다르면 None(모르는 물체). flat = 높이를 못 잰 물체라 높이는 비교하지 않는다."""
     if label not in MODEL_CLASSES and label != NEW_CLASS:  # AI가 이 물건만 따로 배웠다. 자리마다 달라 보이는 색과 크기로 다시 의심하지 않는다
         return next((i for i in job["items"] if i["class"] == label), None)
-    best, best_d = None, math.inf
+    best, best_d, big = None, math.inf, 2 * TAPE_R_MM + TAPE_BIG_MM
     for item in job["items"]:
         blind = flat and bool(item.get("tall") and item.get("learn"))  # 이 물건처럼 높이가 안 재어진다. AI가 다른 이름을 붙였어도 크기가 같으면 이 물건인지 본다(테이프는 종이 심지의 높이가 재어진다)
         if item["class"] != label and not blind and not (label == NEW_CLASS and item["class"] not in MODEL_CLASSES):  # 새로 배운 물건을 모델이 놓쳐도 크기와 색으로 알아본다
             continue
         same = bool(size and item.get("size")) and all(abs(a - b) <= SIZE_TOL_MM for a, b in list(zip(size, item["size"]))[: 2 if flat or item.get("tall") else 3])
         if not same and (label not in MODEL_CLASSES or item.get("learn")):
+            continue
+        if size and label == TAPE_CLASS and (max(size[:2]) > big) != (max((item.get("size") or [0])[:2]) > big):  # 테이프보다 훨씬 큰 물건(바퀴)과 테이프는 색이 같아도 다른 물건이다
             continue
         d = min(color_gap(color, s) for s in item["samples"])
         sure = same and flat == bool(item.get("tall"))
@@ -309,7 +312,7 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
         seen_floor = floor[(o["region"] > 0) & (floor > 0)]
         high = float(np.median(seen_floor)) - o["z_top"] if seen_floor.size else 0.0
         size = [round(side * o["z_top"] / eye.k["fx"], 1) for side in sorted(o["rect"][1])] + [round(high, 1)]
-        outline = cv2.approxPolyDP(o["contour"], 3, True).reshape(-1, 2)
+        outline = cv2.approxPolyDP(o["contour"], 0.5 if o.get("grown") else 3, True).reshape(-1, 2)
         rows.append({
             "n": n, "class": o["label"], "class_name": names.get(o["label"], str(o["label"])), "score": round(o["score"], 2), "u": round(o["u"], 1), "v": round(o["v"], 1),
             "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "shown": shown, "size": size, "flat": bool(o.get("no_height")), "filled": bool(o.get("filled")), "angle": round(float(o["angle"]), 1), "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])),
@@ -343,7 +346,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
     for o in rows:
         dark = bool(o.get("flat") or o.get("filled"))
         item = match(job, o["class"], o["sample"], o.get("size"), dark) or match(job, o["class"], o.get("wide", o["sample"]), o.get("size"), dark)  # 예전에 등록한 색은 더 안쪽까지 본 색이다
-        o.update(item=item and item["id"], name=item["name"] if item else f"모르는 {o['class_name']}", state="", spot=None)
+        o.update(item=item and item["id"], name=item["name"] if item else "모르는 물건" if o["class"] == TAPE_CLASS and max(o["size"][:2]) > 2 * TAPE_R_MM + TAPE_BIG_MM else f"모르는 {o['class_name']}", state="", spot=None)
     px = eye.px_per_mm()
     spots = []
     for s in job["spots"]:

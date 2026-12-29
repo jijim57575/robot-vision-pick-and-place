@@ -147,6 +147,92 @@ SHAPE_FIT, SHAPE_SHOWN = 0.25, 0.4  # 등록한 모양과 맞춰 볼 때: 안쪽
 NO_HEIGHT = 0.05  # 마스크에서 솟은 것으로 재어진 비율이 이보다 작으면 높이를 못 잰 물건으로 본다
 
 
+ALIGN_TILE_PX, ALIGN_REACH_PX = 48, 17  # 빈 작업대 사진을 지금 사진에 맞출 때 보는 조각의 반 크기와 찾는 범위. 타공판 구멍 간격이 약 30 px라 그 반을 조금 넘게만 본다
+SHIFT: dict = {"mm": 0.0}  # 빈 작업대 사진이 지금 사진과 어긋난 거리(mm). 화면에 알린다
+
+
+def _pattern(image: np.ndarray) -> np.ndarray:
+    """타공판 무늬만 남긴 흑백 사진. 밝기 차이는 지운다."""
+    g = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (0, 0), 2).astype(np.float32)
+    mid = cv2.GaussianBlur(g, (0, 0), 18)
+    return (g - mid) / (np.sqrt(cv2.GaussianBlur((g - mid) ** 2, (0, 0), 18)) + 3)
+
+
+def aligned_table(color: np.ndarray, table: np.ndarray | None) -> np.ndarray | None:
+    """빈 작업대 사진(table)을 지금 사진(color)의 구멍 무늬에 겹치게 옮긴 것. 카메라나 작업대가 몇 mm만 밀려도 구멍마다 색이 달라진 것으로 보이기 때문이다. 맞추지 못하면 그대로 돌려준다."""
+    SHIFT["mm"] = 0.0
+    if table is None or table.shape != color.shape:
+        return table
+    a, b, half, reach = _pattern(color), _pattern(table), ALIGN_TILE_PX, ALIGN_REACH_PX
+    h, w = a.shape
+    here, there = [], []
+    for y in range(half + reach, h - half - reach, 90):
+        for x in range(half + reach + 16, w - half - reach, 100):
+            score = cv2.matchTemplate(b[y - half - reach:y + half + reach, x - half - reach:x + half + reach], a[y - half:y + half, x - half:x + half], cv2.TM_CCOEFF_NORMED)
+            _, best, _, (mx, my) = cv2.minMaxLoc(score)
+            if best > 0.9 and 0 < mx < 2 * reach and 0 < my < 2 * reach:  # 물건이 놓인 곳은 무늬가 달라 점수가 낮다
+                here.append((x, y))
+                there.append((x + mx - reach, y + my - reach))
+    if len(here) < 12:
+        return table
+    here, there = np.array(here, np.float32), np.array(there, np.float32)
+    move, ok = cv2.findHomography(here, there, cv2.RANSAC, 2.0)
+    if move is None or ok.sum() < 0.7 * len(here):
+        return table
+    SHIFT["mm"] = round(float(np.median(np.linalg.norm(there - here, axis=1))) / PX_PER_MM, 1)
+    if SHIFT["mm"] > 1:
+        print(f"빈 작업대 사진이 지금과 {SHIFT['mm']} mm 어긋나 있어 맞춰서 비교합니다. 빈 작업대를 다시 찍고 위치를 확인하세요.")
+    return cv2.warpPerspective(table, move, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+
+
+PX_PER_MM = 5.4  # 어긋난 거리를 mm로 알릴 때만 쓰는 어림값
+BIG_ROUND_MM = 53.0  # 바깥 지름이 이보다 클 때만 넓힌다. 테이프는 43 mm다
+ROUND_EVIDENCE = 0.6  # 물건 테두리를 찾을 때, 빈 작업대와 이만큼 다르면 물건으로 본다
+
+
+def whole_round(o: dict, ev: np.ndarray, fx: float) -> bool:
+    """모델이 둥근 물건의 안쪽만 잡았으면(바퀴의 검은 고무처럼) 빈 작업대와 달라진 곳까지 넓혀 원 하나로 다시 잡는다. 고쳤으면 True.
+
+    달라진 곳의 바깥 테두리가 원 하나에 잘 맞을 때만 고친다."""
+    short, long = sorted(o["rect"][1])
+    if short < 0.75 * long:
+        return False
+    r0, (h, w) = float(short + long) / 4, ev.shape
+    solid = cv2.morphologyEx((ev > ROUND_EVIDENCE).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))  # 구멍 하나하나의 점은 지운다
+    _, marks = cv2.connectedComponents(solid | o["region"].astype(np.uint8))
+    whole = (marks == np.bincount(marks[o["region"] > 0]).argmax()).astype(np.uint8)
+    edge = max(cv2.findContours(whole, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea).reshape(-1, 2).astype(float)
+    edge = edge[(edge[:, 0] > 3) & (edge[:, 0] < w - 4) & (edge[:, 1] > 3) & (edge[:, 1] < h - 4)]  # 사진 끝에서 잘린 곳은 테두리가 아니다
+    if len(edge) < 60:
+        return False
+    rng, best, circle = np.random.default_rng(0), 0.0, None
+    for _ in range(300):
+        q = edge[rng.integers(0, len(edge), 3)]
+        m = np.column_stack([2 * q, np.ones(3)])
+        if abs(np.linalg.det(m)) < r0 * r0:  # 세 점이 거의 한 줄
+            continue
+        c = np.linalg.solve(m, (q ** 2).sum(1))
+        r = float(np.sqrt(max(c[2] + c[0] ** 2 + c[1] ** 2, 0)))
+        good = np.abs(np.hypot(edge[:, 0] - c[0], edge[:, 1] - c[1]) - r) < 0.04 * r
+        if 1.06 * r0 < r < 1.6 * r0 and good.mean() > best:
+            best, circle = float(good.mean()), good
+    if best < 0.65:
+        return False
+    on = edge[circle]
+    c = np.linalg.lstsq(np.column_stack([2 * on, np.ones(len(on))]), (on ** 2).sum(1), rcond=None)[0]
+    middle, r = (float(c[0]), float(c[1])), float(np.sqrt(c[2] + c[0] ** 2 + c[1] ** 2))
+    if not 1.06 * r0 < r < 1.6 * r0 or 2 * r * o["z_top"] / fx < BIG_ROUND_MM:  # 테이프는 AI가 잡은 중심이 더 정확하다. 옆면까지 넓히지 않는다
+        return False
+    turn = np.radians(np.arange(0, 360, 5))
+    outline = np.column_stack([middle[0] + r * np.cos(turn), middle[1] + r * np.sin(turn)])
+    contour = np.round(outline).astype(np.int32).reshape(-1, 1, 2)
+    region = cv2.fillPoly(np.zeros(ev.shape, np.uint8), [contour], 1)
+    print(f"둥근 물건의 바깥까지 넓혔습니다: 지름 {2 * r0:.0f} → {2 * r:.0f} px")
+    top = o["z_top"]
+    o.update(contour=contour, region=region, u=middle[0], v=middle[1], z_top=top, rect=((middle[0], middle[1]), (2 * r, 2 * r), 0.0), area=float(region.sum()), grown=True)
+    return True
+
+
 def changed_color(color: np.ndarray, table: np.ndarray | None) -> np.ndarray | None:
     """빈 작업대 사진(table)과 색이 달라진 곳. 검고 번들거리는 물건은 depth가 비어 높이로는 못 찾으므로 색도 본다. 비교할 수 없으면 None."""
     if table is None or table.shape != color.shape:
@@ -226,6 +312,9 @@ def flat_measure(mask: np.ndarray, depth: np.ndarray, floor: np.ndarray) -> dict
     return o
 
 
+EDGE_PX = 12  # 높이가 안 재어진 덩어리가 사진 끝에 이만큼 가까우면 물건으로 세지 않는다
+
+
 def raised_objects(depth: np.ndarray, floor: np.ndarray, known: list[dict], changed: np.ndarray | None = None) -> list[dict]:
     """모델이 찾지 못한 물건. 학습 없이, 빈 작업대보다 NEW_RAISED_MM 넘게 솟았거나 색이 달라진(changed) 덩어리를 물건 하나로 본다."""
     with np.errstate(invalid="ignore"):
@@ -246,6 +335,9 @@ def raised_objects(depth: np.ndarray, floor: np.ndarray, known: list[dict], chan
         mask = np.zeros(depth.shape, np.uint8)
         cv2.drawContours(mask, [blob], -1, 1, cv2.FILLED)
         o = flat_measure(mask, depth, floor)
+        x, y, w, h = cv2.boundingRect(blob)
+        if o and o["no_height"] and (x < EDGE_PX or y < EDGE_PX or x + w > depth.shape[1] - EDGE_PX or y + h > depth.shape[0] - EDGE_PX):  # 사진 끝에 걸린 그리퍼 손가락이나 작업대 구석의 그림자. 물건이라도 잘려 있어 집을 수 없다
+            continue
         if o:
             o["label"], o["score"] = NEW_LABEL, 1.0
             found.append(o)
@@ -362,7 +454,7 @@ def choose_taught(objects: list[dict], color: np.ndarray, depth: np.ndarray, flo
         target = min(near, key=lambda o: np.hypot(o["u"] - u, o["v"] - v), default=None)
         whole = target is not None and all(abs(a / px - b) < TEACH_SIZE_MM for a, b in zip(sorted(target["rect"][1]), want))
         if not whole:
-            table, before = cv2.imread(str(CAP / "table.png")), cv2.imread(str(CAP / "teach_prev.png"))
+            table, before = aligned_table(color, cv2.imread(str(CAP / "table.png"))), cv2.imread(str(CAP / "teach_prev.png"))
             refs = [table] if table is not None and table.shape == color.shape else []
             if before is not None and before.shape == color.shape and np.hypot(*(np.array(json.loads((CAP / "teach_prev.json").read_text(encoding="utf-8"))) - (u, v))) > (want[1] + 60) * px:
                 refs.append(before)  # 앞 사진에서는 이 자리가 비어 있었다. 조명이 똑같아 가장 믿을 만하다
@@ -497,8 +589,13 @@ def main() -> None:
         objects.append(o)
 
     if floor is not None:
-        table = cv2.imread(str(CAP / "table.png"))
+        table = aligned_table(color, cv2.imread(str(CAP / "table.png")))
         changed = changed_color(color, table)
+        if table is not None and table.shape == color.shape and any(o["label"] in (2,) for o in objects):
+            ev, fx = evidence(color, depth, floor, [table]), json.loads((Path(__file__).resolve().parent.parent / "calibration" / "intrinsics.json").read_text(encoding="utf-8"))["fx"]
+            for o in objects:
+                if o["label"] == 2:  # 테이프로 본 둥근 물건
+                    whole_round(o, ev, fx)
         fresh = raised_objects(depth, floor, objects, changed)
         if changed is not None:  # 어두운 곳의 검은 물건은 윤곽이 끊기므로 밝기 비율로 한 번 더 보고, 훨씬 온전하게 잡힌 쪽을 쓴다
             for o in raised_objects(depth, floor, objects, evidence(color, depth, floor, [table]) > 0.75):
