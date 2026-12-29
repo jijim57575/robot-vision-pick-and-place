@@ -151,8 +151,26 @@ async function loadLights() {
     li.setAttribute("aria-label", `${l.name}: ${l.text} (${LIGHT_TEXT[l.kind]})`);
     return li;
   }));
+  showNewer(data);
   setTimeout(loadLights, 5000);
 }
+
+/** 앱을 켠 뒤 새 버전이 설치됐으면 단추를 보여 준다. 누르기 전까지는 켤 때의 버전으로 계속 일한다. */
+function showNewer(data) {
+  if (!data.ok) return;
+  if (state.born && state.born !== data.born) { location.reload(); return; }  // 앱이 다시 켜졌다
+  state.born = data.born;
+  const box = $("#newer");
+  box.hidden = !data.newer;
+  box.disabled = state.busy || state.cont;
+}
+
+async function applyNewer() {
+  if (!(await confirmDialog("새 버전을 적용합니다", "앱이 스스로 껐다 켜집니다. AI를 다시 읽는 데 30초쯤 걸립니다. 로봇은 움직이지 않습니다.", [], "지금 적용"))) return;
+  const data = await api("/api/restart", {});
+  if (data.ok) { $("#newer").disabled = true; $("#newer").textContent = "다시 켜는 중"; }
+}
+$("#newer").addEventListener("click", applyNewer);
 
 // ---------- 연속 모드  ----------
 // 촬영 → 동작 → 다시 촬영 … 을 목표 물체가 없을 때까지 되풀이한다. 확인 창은 시작할 때 한 번만 뜬다.

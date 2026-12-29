@@ -46,11 +46,12 @@ function regDraw() {
     let name = base;
     for (let k = 2; used.includes(name); k += 1) name = `${base} ${k}`;
     used.push(name);
-    const input = el("input", { value: name, maxLength: 16 }), spot = regSpots(taken), on = el("input", { type: "checkbox", checked: !bad && !old, disabled: bad });
+    const input = el("input", { value: name, maxLength: 16 }), spot = regSpots(taken), on = el("input", { type: "checkbox", checked: !bad && !old && !(o.flat && fresh.some((x) => isNew(x) && !x.flat)), disabled: bad });
     const tall = el("input", { type: "number", min: 11, max: 80, step: 1, value: o.flat ? "" : Math.round(o.size[2]), placeholder: "자로 잰 높이" });
     const card = el("article", { className: bad ? "bad" : "" }, regPhoto(o), el("div", {},
       el("label", {}, "이름", input), el("label", {}, "놓을 칸", spot), el("label", {}, "높이 mm", tall),
       el("p", { textContent: [`크기 ${o.size[0].toFixed(0)} × ${o.size[1].toFixed(0)} mm`, o.flat && "검거나 번들거려 높이를 못 쟀습니다. 자로 재어 적으세요", old && `지금은 「${o.name}」로 봅니다. 아니면 「등록」을 켜세요`, bad && "지금 그리퍼로 잡을 수 없는 크기입니다"].filter(Boolean).join(". ") })), el("label", { className: "use" }, on, "등록"));
+    card.flat = o.flat;
     card.read = () => (on.checked ? { n: o.n, name: input.value, spot: spot.value, tall: tall.value === "" ? null : Number(tall.value) } : null);
     return card;
   }));
@@ -146,6 +147,11 @@ function setupRegister() {
   $("#reg-save").addEventListener("click", async () => {
     const made = [...$("#reg-list").children].map((c) => c.read()).filter(Boolean);
     if (!made.length) return regStep(1, "등록할 물건을 하나는 고르세요", "warn");
+    const empty = [...$("#reg-list").children].find((c) => (c.read() || {}).tall === null && c.flat);
+    if (empty) {
+      empty.querySelector("input[type=number]").focus();
+      return regStep(1, `「${empty.read().name}」의 높이(mm)를 자로 재어 적으세요. 등록할 물건이 아니면 「등록」을 끄세요`, "warn");
+    }
     const data = await api("/api/job/add", { new: made });
     if (!data.ok) return regStep(1, data.reason, "fail");
     state.plan = null;

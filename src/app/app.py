@@ -12,6 +12,10 @@
 - 실제 장비 모드는 「동작」 한 번마다 demo_log.csv에 한 줄을 더한다(시연 기록). 연습 모드는 demo_log.csv를 건드리지 않는다
 """
 
+import frozen
+
+frozen.keep()  # 다른 파일을 불러오기 전에 부른다
+
 import csv
 import re
 import importlib.util
@@ -57,6 +61,7 @@ PACK_MAX = 400 * 1024 * 1024  # 「가져오기」로 받는 파일의 크기 �
 PACK_NAME = re.compile(r"(lessons|photos/\d{8})/[0-9_a-z]{1,40}\.(jpg|png|json)")
 BODY_MAX = 64 * 1024
 OBJECT_MM = 3.0  # 연습 장면 지우기: 바닥보다 이만큼 높거나 depth가 빈 픽셀을 물체로 본다
+BORN = time.time_ns()  # 화면이 앱이 다시 켜졌는지 알아보는 번호
 BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
 NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
 
@@ -331,6 +336,17 @@ class App:
             self._drop_worker()
             return None
 
+    def close(self) -> None:
+        """다시 켜기 전에 카메라와 로봇 연결을 놓는다."""
+        w = App._worker
+        if w is not None and w.poll() is None:
+            try:
+                w.stdin.close()  # 상주 프로그램이 카메라를 끊고 스스로 끝난다
+                w.wait(10)
+            except (OSError, subprocess.TimeoutExpired):
+                w.kill()
+        pick_engine.release_robot()
+
     @staticmethod
     def _drop_worker() -> None:
         """상주 프로그램을 확실히 끝낸다. 살려 두면 카메라를 계속 잡고 있어 다음 연결이 실패한다."""
@@ -395,7 +411,7 @@ class App:
         gripper = light("그리퍼", "off", "눈으로 확인", "앱은 그리퍼 완료 신호를 읽지 않습니다. 열림과 집힘은 눈으로 확인하세요.")
         if not self.real:
             rest = [light(n, "off", "연습", "연습 모드라 실제 장비에 연결하지 않습니다.") for n in ("카메라", "로봇", "펜던트", "그리퍼")]
-            return {"ok": True, "lights": [*rest, ai]}
+            return {"ok": True, "lights": [*rest, ai], "newer": frozen.newer(), "born": BORN}
         if alive and not App._io_lock.locked():  # 촬영·검출 중이면 끝나기를 기다리지 않고 마지막 값을 쓴다
             data = self.camera({})
             self.camera_last = data if data.get("ok") else None
@@ -415,7 +431,21 @@ class App:
             pendant = light("펜던트", "ok", "연결됨", "앞 회의 연결을 그대로 씁니다.")
         else:
             pendant = light("펜던트", "off", "동작할 때 연결", "펜던트에서 브리지 스크립트를 실행해 두세요. 「동작」할 때 연결합니다.")
-        return {"ok": True, "lights": [camera, robot, pendant, gripper, ai]}
+        return {"ok": True, "lights": [camera, robot, pendant, gripper, ai], "newer": frozen.newer(), "born": BORN}
+
+    # ---------- 새 버전 적용 ----------
+    server: ClassVar[ThreadingHTTPServer | None] = None
+    again: ClassVar[bool] = False
+
+    def restart(self, _body: dict) -> dict:
+        """앱을 스스로 껐다가 다시 켠다. 로봇이 물건 위에서 기다리는 중이면 하지 않는다."""
+        if pick_engine.away():
+            raise Reply("로봇이 촬영 대기 자세가 아닙니다. 「촬영 대기 자세로 보내기」를 누른 뒤 다시 하세요.")
+        if "ROBOT_APP_CHILD" not in os.environ or App.server is None:
+            raise Reply("이 방법으로 켠 앱은 스스로 다시 켤 수 없습니다. 터미널에서 Ctrl+C를 누른 뒤 다시 실행하세요.")
+        App.again = True
+        threading.Timer(0.5, App.server.shutdown).start()
+        return {"ok": True}
 
     def _failed_checks(self) -> str:
         """준비 점검에서 실패한 항목 번호들. 없으면 빈 문자열."""
@@ -824,7 +854,7 @@ class App:
             learn = o["class"] not in job.MODEL_CLASSES or bool(o.get("item"))  # 이미 다른 물건으로 알아본 것을 새 이름으로 등록하면 그것도 가르칠 물건이다
             tall = float(tall) if job._num(tall) else None
             if o.get("flat") and tall is None:
-                raise Reply("카메라가 이 물건의 높이를 재지 못했습니다. 자로 잰 높이(mm)를 적으세요.")
+                raise Reply(f"「{a.get('name')}」의 높이를 카메라가 재지 못했습니다. 자로 잰 높이(mm)를 적으세요. 등록할 물건이 아니면 「등록」을 끄세요.")
             if tall is not None and (o.get("flat") or abs(tall - o["size"][2]) > 2):  # 손으로 적은 높이를 앞으로도 쓴다
                 o.update(size=[*o["size"][:2], tall], filled=bool(o.get("flat")), flat=False)
             else:
@@ -1865,7 +1895,7 @@ GET_ROUTES = {
 }
 POST_ROUTES = {
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
-    "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
+    "/api/restart": App.restart, "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
     "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/grip/set": App.set_grip_table, "/api/grip/auto": App.grip_auto, "/api/grip/jaw": App.move_jaw, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/photos/upload": App.upload, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
@@ -1944,7 +1974,12 @@ class Handler(SimpleHTTPRequestHandler):
         elif path.startswith("/api/"):
             self._send(404, {"ok": False, "reason": "없는 주소입니다."})
         else:
-            super().do_GET()
+            name = "index.html" if path == "/" else path.lstrip("/")
+            data = frozen.web_file(name)  # 켜 둔 동안 파일이 바뀌어도 켤 때의 화면을 준다
+            if data is None:
+                super().do_GET()
+            else:
+                self._file(data, self.guess_type(name))
 
     def _file(self, data: bytes, kind: str, name: str = "") -> None:
         self.send_response(200)
@@ -2024,7 +2059,7 @@ def main() -> None:
     if not real and not app.image_path("table").exists():  # 연습: 빈 작업대 그림과 첫 장면을 만들어 둔다
         name, folder, args, outs = app._stages()[0]
         app.run_all.run_stage(folder, args, outs)
-    server = make_server(app, port)
+    App.server = server = make_server(app, port)
     url = f"http://{HOST}:{server.server_address[1]}/"
     print(f"픽앤플레이스 앱 — {'실제 장비' if real else '연습'} 모드{', calibration 보정 없음(nooffset)' if nooffset else ''}: {url}  (끝내려면 이 창에서 Ctrl+C)")
     if "--no-browser" not in args:
@@ -2035,7 +2070,41 @@ def main() -> None:
         print("앱을 끝냈습니다.")
     finally:
         server.server_close()
+    if App.again:
+        app.close()
+        os._exit(AGAIN)
+
+
+AGAIN = 75  # 이 코드로 끝나면 다시 켜라는 뜻이다
+
+
+def _watch_parent() -> None:
+    """앱을 켠 프로그램이 사라지면 같이 끝난다. 남으면 카메라와 포트를 계속 잡고 있다."""
+    while os.read(0, 1024):  # sys.stdin으로 기다리면 앱을 끌 때 잠금이 걸려 오류가 난다
+        pass
+    os._exit(0)
+
+
+def run_again() -> int:
+    """앱을 자식 프로그램으로 켜고, 다시 켜 달라고 하면 다시 켠다."""
+    args = sys.argv[1:]
+    while True:
+        child = subprocess.Popen([sys.executable, str(HERE / "app.py"), *args], env={**os.environ, "ROBOT_APP_CHILD": "1"}, stdin=subprocess.PIPE)
+        while True:
+            try:
+                code = child.wait()
+                break
+            except KeyboardInterrupt:  # Ctrl+C는 자식도 함께 받는다. 끝나기를 기다린다
+                continue
+        if code != AGAIN:
+            return code
+        print("새 버전으로 다시 켭니다.", flush=True)
+        args = [*[a for a in args if a != "--no-browser"], "--no-browser"]  # 열려 있는 화면을 그대로 쓴다
 
 
 if __name__ == "__main__":
-    main()
+    if "ROBOT_APP_CHILD" in os.environ:
+        threading.Thread(target=_watch_parent, daemon=True).start()
+        main()
+    else:
+        sys.exit(run_again())

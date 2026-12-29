@@ -25,7 +25,7 @@ body { font-synthesis: none; font-variant-numeric: tabular-nums; letter-spacing:
 .light-name { font-weight: 400; } .light-text { display: block !important; text-align: right; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; }
 .lamp { width: 0.6rem; height: 0.6rem; border-radius: 50%; box-shadow: none; } .light.off .lamp { border: 1.5px solid #9b9b94; }
 .light.ok { --lamp: #1f9d55; } .light.run { --lamp: var(--ink); } .light.warn { --lamp: #e0a800; background: none; } .light.fail { --lamp: #fff; padding: 0.42rem 1.1rem; border-radius: 0; background: var(--red); color: #fff; } .light.fail .light-text { color: #fff; }
-.top .btn-ghost { margin: 0.7rem 1.1rem 0.5rem; min-height: 2.2rem; border-color: var(--line); color: var(--ink-2); font-weight: 400; } .top .btn-ghost:hover:not(:disabled) { background: #e6e6e0; }
+.top .btn-ghost { margin: 0.7rem 1.1rem 0.5rem; min-height: 2.2rem; border-color: var(--line); color: var(--ink-2); font-weight: 400; } .top .btn-ghost:hover:not(:disabled) { background: #e6e6e0; } .top #newer { background: #fff3c4; border-color: var(--ink); color: var(--ink); font-weight: 600; margin-bottom: 0; }
 .top .btn-stop { margin: 0 1.1rem 1.1rem; min-height: 4.2rem; font-size: 1.45rem; }
 
 /* ---------- 버튼과 입력 ---------- */
