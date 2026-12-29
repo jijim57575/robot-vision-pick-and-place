@@ -102,9 +102,23 @@ function drawMap(svg, edit) {
     } else if (o.state === "placed") tag(g, o.u, o.v + 14, "✓", "#1d6b3a");
     else if (o.state !== "todo") tag(g, o.u, o.v + 14, STATE_TEXT[o.state], "#8a5a00");
   }
+  if (!edit && work.jaws) drawJaws(svg);
   const defs = svgAdd(svg, "defs", {});
   const m = svgAdd(defs, "marker", { id: "arrow", viewBox: "0 0 10 10", refX: 7, refY: 5, markerWidth: 4, markerHeight: 4, orient: "auto" });
   svgAdd(m, "path", { d: "M0 0L10 5L0 10z", fill: "#fff" });
+}
+
+/** 집지 못한 이유를 사진 위에 그린다: 벌린 손가락 세 개가 내려갈 자리. 다른 것에 닿는 손가락은 빨강, 닿는 곳은 동그라미. */
+function drawJaws(svg) {
+  const { rows, at } = work.jaws, g = svgAdd(svg, "g", { class: "jaws" });
+  for (const j of rows) {
+    const mid = [0, 1].map((k) => j.corner.reduce((sum, c) => sum + c[k], 0) / 4);
+    svgAdd(g, "line", { x1: at[0], y1: at[1], x2: mid[0], y2: mid[1], class: j.bad ? "bad" : "" });
+    svgAdd(g, "polygon", { points: j.corner.map((c) => c.join(",")).join(" "), class: j.bad ? "bad" : "" });
+  }
+  const hits = rows.filter((j) => j.hit);
+  hits.forEach((j) => svgAdd(g, "circle", { cx: j.hit[0], cy: j.hit[1], r: 34 }));
+  if (hits.length) tag(g, hits[0].hit[0], hits[0].hit[1] + (hits[0].hit[1] > 120 ? -52 : 84), "여기 닿음", "#c81e1e");
 }
 
 async function loadJob(data) {
@@ -240,6 +254,7 @@ function cause(reason, fallback) {
 }
 
 function runBegin() {
+  work.jaws = null;
   work.firstRun = Math.max(0, ...(work.runs || []).map((r) => r.n));
   Object.assign(work, { done: 0, all: 0, began: Date.now(), ended: 0 });
   drawList();
@@ -294,6 +309,8 @@ function opMoving(plan) {
 }
 
 function opPrepared(data) {
+  work.jaws = data.jaws || null;
+  paint();
   if (data.stage === "칸") {
     startLabel("계속하기");
     return opResult("warn", `${data.left.join(", ")} 칸에 물건이 남아 있어요`, ["꺼내고 「계속하기」를 누르세요"]);
@@ -308,8 +325,9 @@ function opPrepared(data) {
     setStep(work.done ? 6 : -1);
     if (left.length) {
       const kind = left.find((o) => o.state === "unknown") || left[0];
-      const say = { tall: ["높이를 모르는 물건이 있어요", "「물건 등록」에서 다시 등록하며 높이를 적어 주세요"], unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하거나, 빼고 「계속하기」를 누르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
+      const say = { tall: ["높이를 모르는 물건이 있어요", "「물건 등록」에서 다시 등록하며 높이를 적어 주세요"], unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하세요. 이미 등록한 물건이면 그 이름을 고르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
       startLabel("계속하기");
+      if (kind.state === "full" && kind.block) return opResult("warn", `${kind.name}: ${kind.block[0]} 칸 옆에 ${kind.block[1]}가 있어요`, [`${kind.block[1]}를 칸에서 멀리 옮기고 「계속하기」를 누르세요`]);
       return opResult("warn", say[0], [say[1]]);
     }
     const lost = lostRuns()[0];
@@ -322,6 +340,10 @@ function opPrepared(data) {
   setStep(-1);
   const detail = [data.stage, data.reason].filter(Boolean).join(": ");
   if (data.need_home) return opResult("warn", "로봇이 시작 자리에 없습니다", [HELD, "아래 「촬영 대기 자세로 보내기」를 누르세요"], detail);
+  if (data.jaws && data.jaws.who) {
+    const [, how] = cause(data.reason, "");
+    return opResult("warn", `${data.jaws.mine}: 손가락이 ${data.jaws.who}에 닿아요`, how, data.raw);
+  }
   const [title, why] = cause(data.reason, { 촬영: "사진을 찍지 못했습니다", 검출: "물건을 찾다가 멈췄습니다", 좌표: "위치를 계산하지 못했습니다", 경로: "이 물체는 집을 수 없습니다" }[data.stage] || "멈췄습니다");
   return opResult(data.stage === "경로" ? "warn" : "fail", title, why, detail);
 }

@@ -62,6 +62,7 @@ PACK_NAME = re.compile(r"(lessons|photos/\d{8})/[0-9_a-z]{1,40}\.(jpg|png|json)"
 BODY_MAX = 64 * 1024
 OBJECT_MM = 3.0  # 연습 장면 지우기: 바닥보다 이만큼 높거나 depth가 빈 픽셀을 물체로 본다
 BORN = time.time_ns()  # 화면이 앱이 다시 켜졌는지 알아보는 번호
+BIG_MM, BIG_GRIP = 53, 2  # 이보다 굵은 물건은 파지위치 2번으로 잡는다. JRT 프로그램의 2번에 타이어용 폭을 저장해 두었다. 「장비 시험」에 파지위치 표를 적으면 그 표를 따른다
 BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
 NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
 
@@ -517,7 +518,33 @@ class App:
         stages.append({"name": "경로", "ok": p["ok"], "reason": p["reason"], "seconds": round(time.monotonic() - t0, 1)})  # 경로 시간도 화면에
         base = _read_json(self.root / "calibration" / "base_target.json") or {}
         found = _read_json(self.target_path) if self.target_path else None
+        if not p["ok"] and pick_engine.JAWS:
+            p.update(self._touching(p["reason"]))
         return {**p, "stage": "" if p["ok"] else "경로", "stages": stages, "target": found, "base": base, "moved": self.moved}
+
+    def _touching(self, why: str) -> dict:
+        """그리퍼 손가락이 무엇에 닿는지. 사진에 그릴 손가락 자리(px)와, 어느 물건을 어느 쪽으로 옮기면 되는지를 돌려준다."""
+        found, eye, view = pick_engine.JAWS, job.Eye(self.root), self._view()
+        spot = lambda x, y, z=None: [round(v, 1) for v in eye.to_pixel(x, y, found["z_mm"] if z is None else z)]  # noqa: E731
+        jaws = [{"no": j["no"], "bad": j["bad"], "corner": [spot(*c) for c in j["corner"]], "hit": j["hit"] and spot(*j["hit"])} for j in found["jaws"]]
+        rows = view.get("objects", [])
+        mine = next((o for o in rows if o["n"] == view.get("chosen")), None)
+        name, who = mine["name"] if mine else "이 물건", None
+        for j in (j for j in jaws if j["hit"] and mine):
+            near = [(cv2.pointPolygonTest(np.array(o["outline"], np.int32), tuple(j["hit"]), True), o["n"], o) for o in rows if o is not mine]
+            if near and max(near)[0] > -30:  # 윤곽에서 30 px(약 5 mm) 안이면 그 물건이다
+                who = max(near)[2]
+                break
+        made = {"jaws": {"rows": jaws, "at": spot(found["x_mm"], found["y_mm"]), "mine": name, "who": who and who["name"]}, "raw": why}
+        if who:
+            du, dv = who["u"] - mine["u"], who["v"] - mine["v"]
+            gap = math.hypot(who["x_mm"] - mine["x_mm"], who["y_mm"] - mine["y_mm"])
+            move = max(10, found["reach_mm"] + max(who["size"][:2]) / 2 + 5 - gap)
+            way = ("오른쪽" if du > 0 else "왼쪽") if abs(du) >= abs(dv) else ("아래쪽" if dv > 0 else "위쪽")
+            made["reason"] = f"집기 전 검사: 사진의 빨간 손가락이 「{who['name']}」에 닿습니다. 「{who['name']}」 위치를 사진에서 {way}으로 {math.ceil(move / 10)} cm 옮기고 다시 시작하세요."
+        elif any(j["hit"] for j in jaws):
+            made["reason"] = "집기 전 검사: 사진의 빨간 손가락 자리에 등록되지 않은 것이 있습니다. 그것을 치우거나 물건을 빈 곳으로 옮기고 다시 시작하세요."
+        return made
 
     # ---------- 동작 ----------
 
@@ -863,6 +890,13 @@ class App:
                 raise Reply(f"크기가 {o['size'][0]:.0f} × {o['size'][1]:.0f} mm라 지금 그리퍼로 잡을 수 없습니다. {job.GRIP_MM[0]:.0f}~{job.GRIP_MM[1]:.0f} mm인 물건만 됩니다.")
             if spot == "auto":
                 spot = next((s["id"] for s in work["spots"] if not any(s["id"] in i["spots"] for i in work["items"])), None)
+            known = next((i for i in work["items"] if i["name"] == str(a.get("name") or "").strip()), None)
+            if known is not None:  # 이미 등록한 물건을 못 알아봤을 때: 새로 만들지 않고 이번 크기와 색을 그 물건에 더한다. 칸과 파지위치는 그대로다
+                if o["class"] in job.MODEL_CLASSES and o["class"] != known["class"]:
+                    raise Reply(f"「{known['name']}」과 모양이 다릅니다. 다른 이름으로 등록하세요.")
+                known["samples"] = [*known["samples"][-7:], o["sample"]]
+                known.update({"class": o["class"] if known["class"] in job.MODEL_CLASSES else known["class"], "size": o["size"], "photo": job.photo(color, o["outline"]), "on": True, "learn": bool(known.get("learn") or learn)}, **({"tall": tall} if tall is not None else {}))
+                continue
             for i in work["items"]:
                 i["spots"] = [s for s in i["spots"] if s != spot]
             work["items"].append({
@@ -872,7 +906,9 @@ class App:
             })
         job.view_path(self.root, self.real).write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
         reply = self.save_job({"job": work})
-        for item, a in zip(job.load(self.root)["items"][-len(asked):], asked):
+        by_name = {i["name"]: i for i in job.load(self.root)["items"]}
+        for a in asked:
+            item = by_name.get(str(a.get("name") or "").strip()[:16], {})
             if item.get("learn"):
                 job.keep_lesson(color, seen[a["n"]], item, self.root)
         return reply
@@ -909,7 +945,7 @@ class App:
             item_id = next((o["item"] for o in view.get("objects", []) if o["n"] == view.get("chosen")), None)
         item = next((i for i in job.load(self.root)["items"] if i["id"] == item_id), {})
         own = {k: item[k] for k in ("grip", "depth") if k in item}
-        auto = None if "grip" in own else self._auto_grip(item)
+        auto = None if "grip" in own else self._auto_grip(item) or (BIG_GRIP if not self._grip_table() and item.get("class") != 3 and (self._width(item) or 0) > BIG_MM else None)
         return {**own, **({"grip": auto} if auto else {})}
 
     def _grip_table(self) -> dict[int, float]:

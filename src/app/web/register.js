@@ -48,11 +48,17 @@ function regDraw() {
     used.push(name);
     const input = el("input", { value: name, maxLength: 16 }), spot = regSpots(taken), on = el("input", { type: "checkbox", checked: !bad && !old && !(o.flat && fresh.some((x) => isNew(x) && !x.flat)), disabled: bad });
     const tall = el("input", { type: "number", min: 11, max: 80, step: 1, value: o.flat ? "" : Math.round(o.size[2]), placeholder: "자로 잰 높이" });
+    const near = work.job.items.find((i) => i.size && !rows.some((x) => x.item === i.id) && (i.class > 3) === (o.class > 3) && [0, 1].every((k) => Math.abs(i.size[k] - o.size[k]) < 20));
+    const which = el("select", {}, el("option", { value: "", textContent: "새 물건" }), ...work.job.items.filter((i) => (i.class > 3) === (o.class > 3)).map((i) => el("option", { value: i.name, textContent: `등록한 「${i.name}」` })));
+    if (near) which.value = near.name;
     const card = el("article", { className: bad ? "bad" : "" }, regPhoto(o), el("div", {},
-      el("label", {}, "이름", input), el("label", {}, "놓을 칸", spot), el("label", {}, "높이 mm", tall),
+      el("label", {}, "무엇인가", which), el("label", { className: "only-new" }, "이름", input), el("label", { className: "only-new" }, "놓을 칸", spot), el("label", {}, "높이 mm", tall),
       el("p", { textContent: [`크기 ${o.size[0].toFixed(0)} × ${o.size[1].toFixed(0)} mm`, o.flat && "검거나 번들거려 높이를 못 쟀습니다. 자로 재어 적으세요", old && `지금은 「${o.name}」로 봅니다. 아니면 「등록」을 켜세요`, bad && "지금 그리퍼로 잡을 수 없는 크기입니다"].filter(Boolean).join(". ") })), el("label", { className: "use" }, on, "등록"));
     card.flat = o.flat;
-    card.read = () => (on.checked ? { n: o.n, name: input.value, spot: spot.value, tall: tall.value === "" ? null : Number(tall.value) } : null);
+    const swap = () => card.querySelectorAll(".only-new").forEach((x) => { x.hidden = Boolean(which.value); });  // 이미 등록한 물건이면 이름과 칸은 그대로 두고, 이번에 본 크기와 색만 더한다
+    which.addEventListener("change", swap);
+    swap();
+    card.read = () => (on.checked ? { n: o.n, name: which.value || input.value, spot: spot.value, tall: tall.value === "" ? null : Number(tall.value) } : null);
     return card;
   }));
   const count = rows.filter(isNew).length;
@@ -159,7 +165,7 @@ function setupRegister() {
     await loadJob(data);
     await loadOrders();
     opIdle();
-    $("#reg-list").replaceChildren(...work.job.items.slice(-made.length).map((i) => el("article", {}, el("img", { src: i.photo, alt: "" }), el("div", {}, el("strong", { textContent: i.name }), el("p", { textContent: i.spots.length ? `${spotName(i.spots[0])} 칸` : "칸은 나중에" })))));
+    $("#reg-list").replaceChildren(...work.job.items.filter((i) => made.some((m) => m.name.trim() === i.name)).map((i) => el("article", {}, el("img", { src: i.photo, alt: "" }), el("div", {}, el("strong", { textContent: i.name }), el("p", { textContent: i.spots.length ? `${spotName(i.spots[0])} 칸` : "칸은 나중에" })))));
     drawLearn();
     return regStep(3, "등록했습니다. 「주문하기」 화면에 바로 나옵니다", "ok");
   });

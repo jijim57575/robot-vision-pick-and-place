@@ -186,18 +186,23 @@ def aligned_table(color: np.ndarray, table: np.ndarray | None) -> np.ndarray | N
 
 
 PX_PER_MM = 5.4  # 어긋난 거리를 mm로 알릴 때만 쓰는 어림값
+CUT_PX = 8  # 윤곽이 사진 끝에 이만큼 가까우면 잘린 것으로 본다
 BIG_ROUND_MM = 53.0  # 바깥 지름이 이보다 클 때만 넓힌다. 테이프는 43 mm다
 ROUND_EVIDENCE = 0.6  # 물건 테두리를 찾을 때, 빈 작업대와 이만큼 다르면 물건으로 본다
 
 
-def whole_round(o: dict, ev: np.ndarray, fx: float) -> bool:
-    """모델이 둥근 물건의 안쪽만 잡았으면(바퀴의 검은 고무처럼) 빈 작업대와 달라진 곳까지 넓혀 원 하나로 다시 잡는다. 고쳤으면 True.
+def whole_round(o: dict, ev: np.ndarray, fx: float, least: float = 1.06) -> bool:
+    """모델이 둥근 물건의 안쪽만 잡았으면(바퀴의 검은 고무처럼) 빈 작업대와 달라진 곳까지 넓혀 원 하나로 다시 잡는다. 고쳤으면 True. least = 지금 반지름의 이 배보다 커야 고친다.
 
     달라진 곳의 바깥 테두리가 원 하나에 잘 맞을 때만 고친다."""
     short, long = sorted(o["rect"][1])
-    if short < 0.75 * long:
+    h, w = ev.shape
+    x0, y0, bw, bh = cv2.boundingRect(o["contour"])
+    cut = min(x0, y0, w - x0 - bw, h - y0 - bh) < CUT_PX  # 사진 끝에서 잘린 물건. 보이는 테두리만으로 원을 채운다
+    if short < (0.45 if cut else 0.75) * long:
         return False
-    r0, (h, w) = float(short + long) / 4, ev.shape
+    r0 = float(long) / 2 if cut else float(short + long) / 4
+    least = 0.9 if cut else least
     solid = cv2.morphologyEx((ev > ROUND_EVIDENCE).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))  # 구멍 하나하나의 점은 지운다
     _, marks = cv2.connectedComponents(solid | o["region"].astype(np.uint8))
     whole = (marks == np.bincount(marks[o["region"] > 0]).argmax()).astype(np.uint8)
@@ -214,14 +219,16 @@ def whole_round(o: dict, ev: np.ndarray, fx: float) -> bool:
         c = np.linalg.solve(m, (q ** 2).sum(1))
         r = float(np.sqrt(max(c[2] + c[0] ** 2 + c[1] ** 2, 0)))
         good = np.abs(np.hypot(edge[:, 0] - c[0], edge[:, 1] - c[1]) - r) < 0.04 * r
-        if 1.06 * r0 < r < 1.6 * r0 and good.mean() > best:
+        if least * r0 < r < 1.6 * r0 and good.mean() > best:
             best, circle = float(good.mean()), good
     if best < 0.65:
         return False
     on = edge[circle]
     c = np.linalg.lstsq(np.column_stack([2 * on, np.ones(len(on))]), (on ** 2).sum(1), rcond=None)[0]
+    if cut and np.ptp(np.unwrap(np.sort(np.arctan2(on[:, 1] - c[1], on[:, 0] - c[0])))) < np.pi:  # 반 바퀴도 안 보이면 굵기를 믿을 수 없다
+        return False
     middle, r = (float(c[0]), float(c[1])), float(np.sqrt(c[2] + c[0] ** 2 + c[1] ** 2))
-    if not 1.06 * r0 < r < 1.6 * r0 or 2 * r * o["z_top"] / fx < BIG_ROUND_MM:  # 테이프는 AI가 잡은 중심이 더 정확하다. 옆면까지 넓히지 않는다
+    if not least * r0 < r < 1.6 * r0 or not cut and 2 * r * o["z_top"] / fx < BIG_ROUND_MM:  # 테이프는 AI가 잡은 중심이 더 정확하다. 옆면까지 넓히지 않는다
         return False
     turn = np.radians(np.arange(0, 360, 5))
     outline = np.column_stack([middle[0] + r * np.cos(turn), middle[1] + r * np.sin(turn)])
@@ -602,6 +609,10 @@ def main() -> None:
                 same = [x for x in fresh if (x["region"] & o["region"]).any()]
                 if not same or (len(same) == 1 and o["area"] > 1.25 * same[0]["area"]):
                     fresh = [x for x in fresh if not any(x is y for y in same)] + [o]
+        if table is not None and table.shape == color.shape and fresh:  # AI가 놓친 둥근 물건도 원으로 맞춰야 등록한 크기와 같게 나온다
+            ev, fx = evidence(color, depth, floor, [table]), json.loads((Path(__file__).resolve().parent.parent / "calibration" / "intrinsics.json").read_text(encoding="utf-8"))["fx"]
+            for o in fresh:
+                whole_round(o, ev, fx, 0.95)
         objects += fresh
         classes = {**classes, NEW_LABEL: NEW_NAME}
     if JOB:  # 같은 사진으로 이어서 옮길 때: 물건이 떠난 자리에 남은 그림 흔적은 물건이 아니다

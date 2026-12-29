@@ -62,6 +62,9 @@ figure.pane { display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .thing polygon { fill: none; stroke-width: 7; }
 .thing.unknown polygon, .thing.edge polygon, .thing.full polygon { stroke-dasharray: 14 12; }
 .thing.now polygon { stroke-width: 14; stroke: #fff; filter: drop-shadow(0 0 14px #55b8ff); animation: blink 1s ease-in-out infinite; }
+.jaws polygon { fill: rgba(255, 255, 255, 0.35); stroke: #fff; stroke-width: 6; } .jaws line { stroke: #fff; stroke-width: 5; stroke-dasharray: 14 12; }
+.jaws .bad { stroke: #ff2b2b; } .jaws polygon.bad { fill: rgba(255, 43, 43, 0.55); } .jaws circle { fill: none; stroke: #ff2b2b; stroke-width: 9; animation: blink 1s ease-in-out infinite; }
+label.only-new[hidden] { display: none; }
 .way { stroke: #fff; stroke-width: 12; stroke-dasharray: 30 18; animation: run-way 0.8s linear infinite; }
 @keyframes run-way { to { stroke-dashoffset: -48; } }
 .op-list { padding: 0.75rem 0.9rem; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 0.5rem; }

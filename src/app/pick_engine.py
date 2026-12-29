@@ -643,6 +643,71 @@ def _grasp_check(root: Path | None, move_path: ModuleType, raw: dict, path: list
     _load_grasp_check(root).check(_dirs(root)[0], raw["x_mm"], raw["y_mm"], grip.z_mm, jaw0_deg, jaw.JAW_OPEN_DIAMETER_MM, jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM, jaw.JAW_CLOSED_DIAMETER_MM)
 
 
+JAWS: dict = {}  # 마지막 집기 전 검사에서 걸린 손가락. 화면이 카메라 사진 위에 그린다
+TURNS_DEG = (10, -10, 20, -20, 30, -30, 40, -40, 50, -50, 60)  # 턱 셋이 120°마다 있어 60°까지만 돌려 보면 모든 방향을 본 것이다
+TURN_SPARE_MM = 4.0  # 손목을 돌려 피할 때 손가락 둘레에 더 두는 여유
+
+
+def _turned(path: list[tuple], turn: float) -> list[tuple]:
+    """집는 1~3번만 손목을 turn° 돌린 경로. 놓을 때는 원래 방향이다."""
+    out = []
+    for n, (name, pose, speed) in enumerate(path, 1):
+        rx, ry, rz = pose.rotation_deg
+        out.append((name, dataclasses.replace(pose, rotation_deg=(rx, ry, rz + turn)) if n <= GRIP_AT + 1 else pose, speed))
+    return out
+
+
+def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: dict, path: list[tuple], is_round: bool) -> tuple[list[tuple], float]:
+    """세 손가락이 내려가고 닫힐 자리를 본다. 다른 물건에 걸리면 손목을 돌려 비는 방향을 찾는다. (경로, 돌린 각도). 어느 방향도 안 되면 걸린 곳을 JAWS에 남기고 SystemExit."""
+    JAWS.clear()
+    checks, jaw = _load_grasp_check(root), _load_gripper_io(root)
+    sizes = (jaw.JAW_OPEN_DIAMETER_MM, jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM, jaw.JAW_CLOSED_DIAMETER_MM)
+    try:
+        _grasp_check(root, move_path, raw, path)
+        return path, 0.0
+    except SystemExit as e:
+        if any(s is None for s in sizes):
+            raise
+        why = e
+    open_d, thick, width, closed = sizes
+    points, mine = checks.scene_points(_dirs(root)[0])
+    close = np.hypot(points[0] - raw["x_mm"], points[1] - raw["y_mm"]) < open_d / 2 + thick + 30  # 손가락이 닿을 수 있는 곳만 본다
+    points, mine = points[:, close], mine[close]
+    grip = path[GRIP_AT - 1][1]
+
+    def look(turn: float, spare: float) -> list[str]:
+        first = grip.rotation_deg[2] + turn + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
+        at = (points, mine, raw["x_mm"], raw["y_mm"], grip.z_mm, first)
+        return checks.blocked_jaws(*at, open_d - spare, thick + spare, width + spare) + checks.blocked_paths(*at, open_d, width + spare, closed)
+
+    if is_round:
+        for spare in (TURN_SPARE_MM, 0.0):
+            for turn in TURNS_DEG:
+                if look(turn, spare):
+                    continue
+                made = _turned(path, turn)
+                try:
+                    move_path.check_path(made, limits)
+                    _check_reach(root, real, move_path, limits, made)
+                    _check_clearance(root, move_path, limits, made)
+                except (SystemExit, move_path.robot_io.SafetyError):
+                    continue
+                print(f"옆 물건을 피하려고 손목을 {turn:+d}° 돌려 집습니다.")
+                return made, float(turn)
+    best = min((0, *TURNS_DEG), key=lambda t: len(look(t, 0.0))) if is_round else 0  # 가장 덜 걸리는 방향을 그려 준다
+    first = grip.rotation_deg[2] + best + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
+    high, rows = points[2] > grip.z_mm, []
+    for n, (deg, (_, along, across)) in enumerate(zip(checks.jaw_directions(first), checks._jaw_views(points, raw["x_mm"], raw["y_mm"], first)), 1):
+        c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        corner = [[round(raw["x_mm"] + a * c - b * s, 1), round(raw["y_mm"] + a * s + b * c, 1)] for a, b in ((open_d / 2, -width / 2), (open_d / 2 + thick, -width / 2), (open_d / 2 + thick, width / 2), (open_d / 2, width / 2))]
+        hit = np.flatnonzero(high & ~mine & (np.abs(across) <= width / 2) & (along >= closed / 2) & (along <= open_d / 2 + thick))
+        bad = any(line.startswith(f"턱 {n}(") for line in look(best, 0.0))
+        spot = [round(float(v), 1) for v in np.median(points[:, hit], axis=1)] if bad and hit.size else None
+        rows.append({"no": n, "corner": corner, "bad": bad, "hit": spot})
+    JAWS.update(x_mm=raw["x_mm"], y_mm=raw["y_mm"], z_mm=grip.z_mm, reach_mm=open_d / 2 + thick, jaws=rows)
+    raise why
+
+
 def _rows(move_path: ModuleType, path: list[tuple]) -> list[dict]:
     seconds = move_path.segment_seconds(path)
     return [
@@ -779,7 +844,9 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         elif real:
             raise SystemExit("촬영 대기 자세가 없어 충돌 거리를 계산하지 못합니다.")
         if real:
-            _grasp_check(root, move_path, check_raw, path)
+            path, turn = _avoid(root, real, move_path, limits, check_raw, path, target.get("yaw_base_deg") is None)
+            if turn:
+                used["TURN_DEG"] = turn
             _lap("집기 전 검사(턱 자리)")
         rows = _rows(move_path, path)
         grip = {"grip_rz_deg": round(path[0][1].rotation_deg[2], 1)}
