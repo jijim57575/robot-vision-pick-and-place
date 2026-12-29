@@ -242,7 +242,17 @@ print("\n@@READY", flush=True)
 _mods: dict = {}
 
 
+def code_times() -> dict:
+    """앱을 켠 뒤 바뀌면 안 되는 파일의 수정 시각. pick_target.py는 앱이 목표를 바꿀 때 스스로 고치므로 뺀다."""
+    return {p.name: p.stat().st_mtime_ns for p in [*(CODE / "app").glob("*.py"), vision / "detector.py"]}
+
+
+_code = code_times()
+
+
 def run_script(folder: Path, name: str, args: list[str]) -> None:
+    if code_times() != _code:  # 켜 둔 채 새 버전을 받으면 옛 코드와 새 코드가 섞여 엉뚱한 오류가 난다
+        raise SystemExit("프로그램이 새 버전으로 바뀌었습니다. 앱을 껐다가 다시 켜세요(터미널에서 Ctrl+C 뒤 다시 실행)")
     os.chdir(folder)
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
