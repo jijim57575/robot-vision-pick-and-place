@@ -191,7 +191,57 @@ function withTwin(request) {
   return Promise.all([request, drawn]).then(([data]) => data);
 }
 
+/** 이번 작업에서 놓은 뒤 확인에 실패하고 아직 다시 담지 못한 물건. times는 이어서 실패한 횟수다. */
+function lostRuns() {
+  const spots = {};
+  for (const r of (work.runs || []).filter((x) => x.n > (work.firstRun || 0) && x.ok && x.spot)) (spots[`${r.item}|${r.spot}`] ||= []).push(r);
+  return Object.values(spots).map((list) => {
+    const bad = [];
+    for (const r of [...list].reverse()) { if (r.seen === false) bad.push(r); else if (r.seen) break; }
+    return { item: list[0].item, times: bad.length, why: bad.length ? shortWhy(bad[0].reason) : "", all: bad.map((r) => `${r.time} ${r.slot}: ${r.reason}`).reverse().join("\n") };
+  }).filter((x) => x.times);
+}
+
+/** 「짧은 이름: 설명」에서 설명만. 없으면 그대로. */
+const shortWhy = (text) => text.replace(/^[^:.]{2,14}: /, "");
+
+/** 멈춘 이유를 큰 제목과 한 줄 설명으로 나눈다. 모르는 이유는 짐작하지 않고 원문을 보인다. */
+const CAUSES = [
+  [/비상정지가 눌/, "비상정지가 눌려 있어요"],
+  [/「정지」를 눌러|정지를 요청/, "「정지」를 눌러 멈췄어요"],
+  [/충돌 검사/, "그리퍼가 로봇 몸에 너무 가까워져요"],
+  [/도달 검사/, "로봇 팔이 닿지 않는 자리예요"],
+  [/집기 전 검사/, "그리퍼 손가락이 다른 것에 닿아요"],
+  [/손목 각도/, "손목이 돌아갈 수 있는 범위를 넘어요"],
+  [/최저 허용 높이|작업대에 닿습니다/, "너무 낮게 내려가야 해요"],
+  [/작업 범위/, "로봇 작업 범위 밖이에요"],
+  [/보정 크기/, "위치 보정값이 너무 커요"],
+  [/이미 물체를 놓았/, "놓을 칸이 이미 차 있어요"],
+  [/같은 자리입니다/, "집을 자리와 놓을 자리가 같아요"],
+  [/브리지 스크립트가 .*접속하지/, "펜던트가 노트북에 접속하지 않았어요"],
+  [/연결을 끊었|응답이 .*오지 않았/, "로봇과 연결이 끊겼어요"],
+  [/도착 미확인/, "로봇이 제시간에 도착하지 않았어요"],
+  [/로봇 연결 실패|로봇 상태/, "로봇에 연결하지 못했어요"],
+  [/카메라 SDK/, "카메라 프로그램이 설치되지 않았어요"],
+  [/카메라를 찾지/, "카메라를 찾지 못했어요"],
+  [/카메라 연결/, "카메라에 연결하지 못했어요"],
+  [/준비 점검/, "준비 점검에 통과하지 못한 것이 있어요"],
+  [/새 버전으로/, "앱을 껐다가 다시 켜야 해요"],
+  [/연습 (파일|값)/, "연습용 설정 파일이 들어 있어요"],
+  [/depth가|깊이/, "물건 높이를 재지 못했어요"],
+];
+
+function cause(reason, fallback) {
+  const text = (reason || "").trim(), found = CAUSES.find(([rule]) => rule.test(text));
+  const clean = text.replace(/^(안전|충돌|도달|집기 전) 검사: /, "").replace(/(아무 경유점으로도 움직이지|로봇은 움직이지) 않았습니다\.?/g, "").split("\n")[0].trim();
+  const parts = clean.match(/.+?(?:다|요|오)\.(?=\s|$)|.+$/g) || [];
+  let line = "";
+  for (const part of parts) { if (line && line.length + part.length > 110) break; line += part; }
+  return [found ? found[1] : fallback, [line.trim() || "이유를 받지 못했습니다. 터미널 창을 확인하세요"]];
+}
+
 function runBegin() {
+  work.firstRun = Math.max(0, ...(work.runs || []).map((r) => r.n));
   Object.assign(work, { done: 0, all: 0, began: Date.now(), ended: 0 });
   drawList();
 }
@@ -239,7 +289,8 @@ function opMoving(plan) {
   work.moving = work.view.chosen;
   lastWhere = "";
   const o = (work.view.objects || []).find((x) => x.n === work.moving);
-  opShow("run", `${o ? o.name : plan.base.name} → ${plan.slot.name} 자리`, ["로봇에 가까이 가지 마세요"]);
+  const again = lostRuns().find((x) => o && x.item === o.name);
+  opShow("run", `${o ? o.name : plan.base.name} → ${plan.slot.name} 자리`, [again ? `한 번 더 합니다. 앞에서는 ${again.why}` : "로봇에 가까이 가지 마세요"]);
   paint();
 }
 
@@ -262,14 +313,18 @@ function opPrepared(data) {
       startLabel("계속하기");
       return opResult("warn", say[0], [say[1]]);
     }
+    const lost = lostRuns()[0];
+    if (lost) {
+      startLabel("계속하기");
+      return opResult("warn", `${lost.item}: 칸에 담지 못했어요`, [lost.why], lost.all);
+    }
     return work.done ? opResult("ok", `${work.done}개 모두 옮겼습니다`, ["놓은 물체를 치우고 새 물체를 놓으세요"]) : opResult("warn", "옮길 물체가 없습니다", ["작업대에 물체를 놓고 다시 시작하세요"]);
   }
   setStep(-1);
   const detail = [data.stage, data.reason].filter(Boolean).join(": ");
   if (data.need_home) return opResult("warn", "로봇이 시작 자리에 없습니다", [HELD, "아래 「촬영 대기 자세로 보내기」를 누르세요"], detail);
-  if (data.stage === "촬영") return opResult("fail", "사진을 찍지 못했습니다", ["카메라 전원과 랜선을 확인하세요"], detail);
-  if (data.stage === "경로") return opResult("warn", "이 물체는 집을 수 없습니다", ["물체 가운데끼리 9 cm 넘게 벌리세요", "가운데로 옮기고 다시 시작하세요"], detail);
-  return opResult("fail", "멈췄습니다", ["담당자를 불러 주세요"], detail);
+  const [title, why] = cause(data.reason, { 촬영: "사진을 찍지 못했습니다", 검출: "물건을 찾다가 멈췄습니다", 좌표: "위치를 계산하지 못했습니다", 경로: "이 물체는 집을 수 없습니다" }[data.stage] || "멈췄습니다");
+  return opResult(data.stage === "경로" ? "warn" : "fail", title, why, detail);
 }
 
 function opExecuted(data) {
@@ -281,7 +336,10 @@ function opExecuted(data) {
     work.photo += 1;
     opResult("ok", `${o ? o.name : "물체"} 옮김`, [state.cont ? "다음 물체를 찾습니다" : "제자리에 놓였는지 보세요"]);
   } else if (state.stopAsked) opStopped(data.reason || "");
-  else opResult("fail", "로봇이 멈췄습니다", ["가까이 가지 말고 담당자를 불러 주세요"], data.reason || "");
+  else {
+    const [title, why] = cause(data.reason, "로봇이 멈췄습니다");
+    opResult("fail", title, why, `가까이 가지 말고 담당자를 불러 주세요.\n${data.reason || ""}`);
+  }
   paint();
 }
 
@@ -756,6 +814,7 @@ async function loadRuns() {
   data.runs.filter((r) => r.reason).forEach((r) => { const k = r.seen === false ? r.reason.split(":")[0] : /정지/.test(r.reason) ? "사람이 정지" : "로봇 멈춤"; why[k] = (why[k] || 0) + 1; });
   $("#mg-why").replaceChildren(...(Object.keys(why).length ? Object.entries(why).sort((a, b) => b[1] - a[1]).map(([k, n]) => el("li", {}, el("span", { textContent: k }), el("strong", { textContent: `${n}번` }))) : [el("li", { textContent: "없음" })]));
   work.runs = data.runs;
+  if (state.cont && !ordersNow()) work.done = data.runs.filter((r) => r.n > (work.firstRun || 0) && r.ok && r.seen !== false && work.job && work.job.spots.some((x) => x.id === r.spot)).length;  // 놓은 뒤 확인에 실패한 것은 뺀다
   $("#mg-cards").replaceChildren(card("전체", `${data.runs.length}회`), ...cards(), card("정확도", rate), card("평균 택타임", data.average_s === null ? "—" : `${data.average_s}초`));
   $("#mg-runs").replaceChildren(...(data.runs.length ? [...data.runs].reverse().map((r) => el("tr", {},
     el("td", { textContent: r.time }), el("td", { textContent: r.item || "—" }), el("td", { textContent: r.slot || "—" }),

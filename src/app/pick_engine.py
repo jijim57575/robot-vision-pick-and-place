@@ -238,6 +238,42 @@ def return_home(root: Path | None, real: bool) -> str:
     return ""
 
 
+def loosen(root: Path | None, real: bool) -> str:
+    """그리퍼를 벌려 잡은 힘을 푼 뒤 신호를 모두 끈다. 로봇은 움직이지 않는다. 못 하면 이유를 돌려준다.
+
+    JEGK는 스스로 잠기는 구조라 신호만 꺼서는 물건을 놓지 않는다. 모터 힘만 빼는 신호는 없어서 벌리는 것으로 푼다."""
+    robot_io = _load_move_path(root).robot_io
+    limits = robot_io.load_limits((root or ROOT) / "calibration" / "robot.json")
+    robot = (_ROBOT.pop("r", None) if real else None) or robot_io.connect(real, limits)
+    try:
+        gripper = connect_gripper(real, limits, robot, root)
+        gripper.release()
+        time.sleep(gripper_wait_s(root))
+        if hasattr(gripper, "_send"):
+            gripper._send((0, 0, 0, 0))  # 켜 둔 신호가 있으면 JRT 프로그램의 조작이 먹지 않는다
+    except (robot_io.SafetyError, SystemExit) as e:
+        robot.close()
+        return str(e)
+    if real:
+        _ROBOT["r"] = robot
+    else:
+        robot.close()
+    return ""
+
+
+GRIP_SPARE_MM = 4.0  # 물건 폭보다 이만큼은 더 닫히는 번호를 고른다. 덜 닫히면 물건이 빠진다
+
+
+def auto_preset(width_mm: float, table: dict, closed_mm: float) -> int | None:
+    """물건 폭에 맞는 파지 위치 번호. table은 번호마다 JRT에 저장한 위치(mm), closed_mm은 다 닫았을 때 턱 안쪽 지름이다.
+
+    물건보다 GRIP_SPARE_MM 넘게 더 닫히는 번호 가운데 가장 덜 조이는 것을 고른다. 그런 번호가 없으면 가장 많이 닫히는 번호."""
+    if len(table) < 2:  # 고를 것이 없다
+        return None
+    ok = [n for n in table if closed_mm + table[n] <= width_mm - GRIP_SPARE_MM]
+    return max(ok, key=lambda n: table[n]) if ok else min(table, key=lambda n: table[n])
+
+
 def _require_start(robot_io: ModuleType, robot, limits, real: bool) -> None:
     """첫 이동 전에 로봇이 있어야 할 곳에 있는지 본다. 보통은 홈, 연달아 옮길 때는 앞 물건을 놓고 올라온 자리다."""
     pose = _AWAY.pop("pose", None)

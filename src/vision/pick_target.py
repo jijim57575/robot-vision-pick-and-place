@@ -316,6 +316,36 @@ def choose_by_job(objects: list[dict], color: np.ndarray, depth: np.ndarray, cla
     return target, dest
 
 
+def place_name(u: float, v: float, w: int, h: int) -> str:
+    """사진에서 이 자리를 부르는 말. 예: 오른쪽 아래"""
+    side = "왼쪽" if u < w / 3 else "오른쪽" if u > w * 2 / 3 else "가운데"
+    return side + (" 위" if v < h / 3 else " 아래" if v > h * 2 / 3 else "")
+
+
+def why_lost(objects: list[dict], color: np.ndarray, ev: np.ndarray | None, table: np.ndarray | None, u: float, v: float, want: list[float], px: float) -> str:
+    """자동 촬영에서 놓은 자리(u, v)의 물건을 알아보지 못한 이유. 사진으로 알 수 있는 것과 사람이 확인할 것을 나눠 적는다."""
+    h, w = color.shape[:2]
+    where = f"사진 {place_name(u, v, w, h)}의 놓은 자리"
+    disk = cv2.circle(np.zeros((h, w), np.uint8), (round(u), round(v)), max(round(want[0] * px / 2), 5), 1, -1) > 0
+    near = [o for o in objects if np.hypot(o["u"] - u, o["v"] - v) < 45 * px]
+    shown = float((ev[disk] > 0.4).mean()) if ev is not None and disk.any() else 0.0
+    light = float(cv2.cvtColor(table if table is not None else color, cv2.COLOR_BGR2GRAY)[disk].mean()) if disk.any() else 255.0
+    dark = f" 이 자리는 어두워서(밝기 {light:.0f}/255) 검은 물건은 잘 안 보입니다." if light < 60 else ""
+    r = want[1] * px / 2
+    if min(u, v, w - u, h - v) < r:
+        return f"{where}가 사진 끝에 걸려 물건이 잘려 보입니다. 물건을 사진 가운데로 옮기고 이어서 하세요."
+    if near:
+        a, b = sorted(near[0]["rect"][1])
+        return f"{where}에 물건이 있지만 크기가 다르게 잡혔습니다(등록 {want[0]:.0f} × {want[1]:.0f} mm, 지금 {a / px:.0f} × {b / px:.0f} mm). 일부만 보이거나 넘어졌을 수 있습니다.{dark}"
+    if shown > 0.15:
+        return f"{where}에 물건의 일부(약 {100 * shown:.0f}%)만 보여 윤곽을 찾지 못했습니다.{dark}"
+    if objects:
+        o = min(objects, key=lambda o: np.hypot(o["u"] - u, o["v"] - v))
+        a, b = sorted(o["rect"][1])
+        return f"{where}는 비어 있고, {np.hypot(o['u'] - u, o['v'] - v) / px:.0f} mm 떨어진 곳에 {a / px:.0f} × {b / px:.0f} mm 물건이 보입니다. 굴러가거나 넘어진 것인지 확인하세요."
+    return f"{where}가 빈 작업대와 똑같이 보입니다. 물건이 그 자리에 있으면 작업대와 색이 비슷해 못 본 것이고, 없으면 그리퍼에 남았거나 사진 밖으로 떨어진 것입니다.{dark}"
+
+
 def choose_taught(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.ndarray) -> dict:
     """자동 촬영: 가르치는 물건 하나를 고르고, 높이를 못 쟀으면 등록할 때 적은 높이로 채운다.
 
@@ -338,14 +368,15 @@ def choose_taught(objects: list[dict], color: np.ndarray, depth: np.ndarray, flo
                 refs.append(before)  # 앞 사진에서는 이 자리가 비어 있었다. 조명이 똑같아 가장 믿을 만하다
             shapes = [np.array(x["outline"], float) for x in job.lessons().get(item["id"], [])[:3]]
             shapes = [s - (s.max(0) + s.min(0)) / 2 for s in shapes]
-            fit = find_shape(evidence(color, depth, floor, refs), shapes, u, v, round(45 * px)) if shapes and refs else None
+            ev = evidence(color, depth, floor, refs) if refs else None
+            fit = find_shape(ev, shapes, u, v, round(45 * px)) if shapes and refs else None
             moved = [o for o in objects if all(abs(a / px - b) < TEACH_SIZE_MM for a, b in zip(sorted(o["rect"][1]), want))]
             if fit is None and len(moved) == 1:  # 놓다가 미끄러졌다. 작업대에 그 물건 하나뿐이므로 보이는 자리에서 이어 간다
                 target = moved[0]
                 print("놓은 자리에서 벗어난 곳에 있는 물건을 찾았습니다")
             elif fit is None:
                 job.keep_photo(color, depth, {"size": [color.shape[1], color.shape[0]], "objects": []})
-                raise SystemExit("로봇이 놓은 자리에서 물건을 알아보지 못했습니다. 물건이 그 자리에 있는지 보세요. 사진은 「찍은 사진 보기」에 남았습니다.")
+                raise SystemExit(why_lost(objects, color, ev, table, u, v, want, px) + " 사진은 「찍은 사진 보기」에 남았습니다.")
             else:
                 mask = cv2.fillPoly(np.zeros(depth.shape, np.uint8), [np.round(fit[0]).astype(np.int32)], 1)
                 found = flat_measure(mask, depth, floor)
@@ -355,7 +386,7 @@ def choose_taught(objects: list[dict], color: np.ndarray, depth: np.ndarray, flo
                 target = found
     else:
         if len(objects) != 1:
-            raise SystemExit(f"사진에 물건이 {len(objects)}개 보입니다. 가르칠 물건 하나만 놓으세요.")
+            raise SystemExit("사진에서 물건을 찾지 못했습니다. 물건이 사진 안에 있는지, 「설정」에서 빈 작업대를 찍어 두었는지 확인하세요." if not objects else f"사진에 물건이 {len(objects)}개 보입니다. 가르칠 물건 하나만 놓으세요.")
         target = objects[0]
     if item.get("tall"):
         job.fill_height(target, item["tall"], depth, floor, job.Eye())
@@ -494,7 +525,7 @@ def main() -> None:
     target = choose(objects) if not JOB else None
     if ONLY:
         if len(objects) != 1:
-            raise SystemExit(f"사진에 물체가 {len(objects)}개 보입니다. 위치 보정은 테이프를 하나만 놓고 합니다.")
+            raise SystemExit("사진에서 테이프를 찾지 못했습니다. 그리퍼에 남아 있는지, 사진 밖에 있는지 확인하세요." if not objects else f"사진에 물체가 {len(objects)}개 보입니다. 위치 보정은 테이프를 하나만 놓고 합니다.")
         target = objects[0]
     elif TEACH:
         target = choose_taught(objects, color, depth, floor)

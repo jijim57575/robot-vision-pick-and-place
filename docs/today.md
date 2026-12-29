@@ -14,7 +14,7 @@
 | 6 | 새 물건 등록해 보기 | 20분 | 움직임 |
 | 7 | 결과 적기, 영상 찍기 | 20분 | |
 
-무엇을 만드는지는 [기획안 PDF](plan.pdf)에, 어제까지 바뀐 것은 [수정 내역](../CHANGES.md)에 있습니다.
+무엇을 만드는지는 [기획안](https://docs.google.com/document/d/16ZhLSyubUXHF8IYthR-a3EYY6YDzFIBc3amqNBBaR_U/edit)에, 어제까지 바뀐 것은 [수정 내역](../CHANGES.md)에 있습니다.
 
 ## 먼저 지킬 것
 

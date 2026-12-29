@@ -149,6 +149,8 @@ async function closeOrder() {
   const count = {};
   data.short.forEach((n) => { count[n] = (count[n] || 0) + 1; });
   startLabel("계속하기");
+  const lost = lostRuns()[0];
+  if (lost) return opResult("warn", `${lost.item}: 칸에 담지 못했어요`, [lost.why], lost.all);
   return opResult("warn", `${Object.entries(count).map(([n, c]) => `${n} ${c}개`).join(", ")}가 없어요`, ["작업대 왼쪽에 놓고 「계속하기」를 누르세요"]);
 }
 

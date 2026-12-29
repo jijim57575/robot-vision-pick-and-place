@@ -33,6 +33,7 @@ async function holdStart() {
   if (!data.ok) return;
   holdDraw(data);
   $("#hold-grip").value = data.grip || 1;
+  $("#hold-how").textContent = data.own ? "저장한 번호" : data.grip ? "폭에 맞춰 고른 번호" : "";
   holdSay("벌린 채 멈췄습니다. 손을 넣기 전에 비상정지를 누르세요", "warn");
 }
 
@@ -60,3 +61,41 @@ $("#hold-up").addEventListener("click", async () => {
 });
 $("#hold-stop").addEventListener("click", () => stop());
 $("#hold").addEventListener("cancel", (e) => e.preventDefault());  // Esc로 닫으면 로봇이 내려가 있는 채로 화면만 사라진다
+
+// ---------- 파지위치 자동 고르기와 힘 빼기 ----------
+
+function gripDraw(d) {
+  for (const input of $("#grip-form").querySelectorAll("input")) input.value = d.table[input.name] ?? "";
+  const few = Object.keys(d.table).length < 2;
+  $("#grip-say").textContent = few ? "아직 자동으로 고르지 않습니다. 저장한 번호가 없는 물건은 정해 둔 번호로 잡습니다." : d.items.map((i) => `${i.name}${i.width ? ` ${i.width.toFixed(0)} mm` : ""} → ${i.grip ? `${i.grip}번${i.own ? "(직접 저장)" : ""}` : "정해 둔 번호"}`).join(",  ");
+}
+
+async function gripLoad() {
+  const d = await api("/api/grip/table");
+  if (d.ok) gripDraw(d);
+}
+
+$("#grip-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const table = {};
+  for (const input of $("#grip-form").querySelectorAll("input")) if (input.value !== "") table[input.name] = Number(input.value);
+  const d = await api("/api/grip/set", { table });
+  if (d.ok) gripDraw(d);
+  else $("#grip-say").textContent = d.reason;
+});
+$("#grip-auto").addEventListener("click", async () => {
+  if (!(await confirmDialog("물건마다 저장한 파지위치 번호를 지웁니다", "모든 물건을 폭에 맞춰 자동으로 고릅니다. 높이는 그대로 둡니다.", [], "지우고 자동으로"))) return;
+  const d = await api("/api/grip/auto", {});
+  if (d.ok) gripDraw(d);
+});
+document.querySelector("[data-sub=test]").addEventListener("click", gripLoad);
+
+async function loosen() {
+  if (state.busy || state.cont) return;
+  if (!(await confirmDialog("그리퍼 힘을 뺍니다", "그리퍼가 벌어집니다. 로봇은 움직이지 않습니다.", ["잡고 있는 물건은 바로 떨어집니다. 작업대 가까이에 있거나 손으로 받치고 있습니다", "손가락이 턱 사이에 없습니다"], "힘 빼기"))) return;
+  const d = await busy("그리퍼 힘을 빼는 중", () => api("/api/grip/loosen", { confirm: true, estop_ok: true }));
+  notice($("#test-notice"), d.ok ? "ok" : "fail", d.ok ? "그리퍼 힘을 뺐습니다" : "힘을 빼지 못했습니다", d.reason || "", d.detail || "");
+  if (d.ok) opIdle();
+  else opResult("fail", "그리퍼 힘을 빼지 못했습니다", [d.reason || ""], d.detail || "");
+}
+document.querySelectorAll("[data-loosen]").forEach((b) => b.addEventListener("click", loosen));

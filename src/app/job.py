@@ -423,6 +423,32 @@ def step_aside(order: list[dict], spots: list[dict], items: dict, floor: np.ndar
     return None, None
 
 
+HERE_MM = 20.0  # 집기 전 자리와 이만큼 안이면 그대로 있는 것으로 본다
+
+
+def why_missing(view: dict, spot: dict, run: dict, eye: Eye) -> str:
+    """놓은 뒤 사진에서 run의 물건이 spot에 없는 이유. 사진으로 알 수 있는 것만 쓰고, 구분할 수 없으면 확인할 것을 적는다. 「짧은 이름: 설명」 모양이다."""
+    name, aim = run["item"], eye.seen(spot["x_mm"], spot["y_mm"])
+    far = lambda o, at: math.dist((o["x_mm"], o["y_mm"]), at)  # noqa: E731
+    here = min((o for o in view["objects"] if far(o, aim) < AT_SPOT_MM), key=lambda o: far(o, aim), default=None)
+    if here is not None and here["state"] == "unknown":
+        return f"알아보지 못함: 칸에 물건이 있지만 「{name}」인지 알아보지 못했습니다. 색이나 크기가 등록한 것과 다르게 찍혔습니다"
+    if here is not None and here["name"] != name:
+        return f"다른 물건으로 보임: 칸에 있는 물건을 「{here['name']}」로 알아봤습니다"
+    before = run.get("others") or []  # 옮기기 전부터 따로 있던 같은 물건은 뺀다
+    same = [o for o in view["objects"] if o["name"] == name and o["state"] != "placed" and all(far(o, at) > HERE_MM for at in before)]
+    if same:
+        o = min(same, key=lambda o: far(o, aim))
+        if run.get("from") and far(o, run["from"]) < HERE_MM:
+            return "집지 못함: 물건이 집기 전 자리에 그대로 있습니다. 집는 높이나 파지위치를 확인하세요"
+        if far(o, aim) < 60:
+            return f"벗어나서 놓임: 칸에서 {far(o, aim):.0f} mm 떨어져 있습니다. 놓을 때 밀렸거나 굴렀습니다"
+        return f"칸 밖에 있음: 칸에서 {far(o, aim):.0f} mm 떨어진 곳에 있습니다. 옮기다 떨어졌거나 놓은 뒤 굴러간 것으로 보입니다"
+    if spot.get("full"):
+        return f"윤곽을 못 찾음: 칸에 무언가 있지만 「{name}」의 윤곽을 찾지 못했습니다. 일부만 보이거나 어두워서 그럴 수 있습니다"
+    return "사진에 안 보임: 칸이 비어 있고 다른 곳에도 보이지 않습니다. 그리퍼에 남아 있는지, 사진 밖으로 떨어졌는지 확인하세요"
+
+
 def view_path(root: Path, real: bool) -> Path:
     return root / "vision" / "captures" / ("" if real else "sample") / "job_view.json"
 

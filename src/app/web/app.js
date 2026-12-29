@@ -175,9 +175,9 @@ async function continuous(ask) {
       await prepare(state.stay);
       if (state.stay && !(state.plan && state.plan.ok) && !state.stopAsked) await prepare();  // 앞 사진으로 더 옮길 것이 없으면 돌아가 다시 찍는다
       if (!state.plan || !state.plan.ok) break;  // 목표 물체 없음이나 경로 실패면 멈춘다(이유는 알림 상자)
-      const last = (work.runs || []).slice(-2);
-      if (work.done >= 2 && last.length === 2 && last.every((r) => r.seen === false)) {  // 계속 되풀이하지 않는다
-        opResult("fail", "두 번 이어서 놓쳤어요", ["집는 자리와 그리퍼를 확인하도록 담당자를 불러 주세요"], last[1].reason);
+      const twice = lostRuns().find((x) => x.times >= 2);
+      if (twice) {  // 같은 물건을 한 번 더 해 봐도 안 되면 계속 되풀이하지 않는다
+        opResult("fail", `${twice.item}: 두 번 해도 못 담았어요`, [twice.why], twice.all);
         break;
       }
       $("#estop").checked = true;
@@ -428,7 +428,7 @@ function refreshButtons() {
   const blocked = running || state.readyFailed > 0;
   $("#prepare").disabled = $("#continuous").disabled = blocked;
   for (const id of ["#pick-how", "#cam-keep", "#timing-reset", "#estop"]) $(id).disabled = running;
-  document.querySelectorAll("[data-home]").forEach((b) => { b.disabled = running; });
+  document.querySelectorAll("[data-home], [data-loosen]").forEach((b) => { b.disabled = running; });
   $("#op-start").hidden = running;
   $("#op-stop").hidden = !running;
   const dead = state.real && state.lights.some((l) => l.kind === "fail");  // 장비 불빛이 하나라도 빨강이면 시작하지 못한다
