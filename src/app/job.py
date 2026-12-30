@@ -435,7 +435,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         else:
             mine = [s for sid in item["spots"] for s in spots if s["id"] == sid]
             o["state"] = "extra" if want and mine and all(s["id"] in given or s["holds"] is not None for s in mine) else "full"  # 주문한 만큼 이미 담았거나 담을 것이 정해졌으면 남는 물건이다. 칸이 막힌 것과 다르다
-            for s in (s for want in item["spots"] for s in spots if s["id"] == want):
+            for s in sorted(mine, key=lambda s: s["x_mm"]):  # 로봇에 가까운 칸부터 채운다. 턱 하나가 +X 쪽으로 벌어져, 먼 칸에 타이어가 먼저 있으면 놓고 벌릴 때 1.5 mm쯤 닿는다. 가까운 칸부터면 4.5 mm 남는다(12/30 계산)
                 near = [x for x in rows if x is not o and x["state"] != "placed" and not in_next(x, s) and math.dist((x["x_mm"], x["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM]
                 if near and "block" not in o:
                     o["block"] = [s["name"], near[0]["name"]]  # 칸 옆에 있어 못 놓게 하는 물건. 화면이 이유로 보여 준다
@@ -445,7 +445,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
                     break
     sits = lambda o: any(math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM for s in job["spots"])  # noqa: E731
     alone = lambda o: min((math.dist((o["x_mm"], o["y_mm"]), (x["x_mm"], x["y_mm"])) for x in rows if x is not o), default=999.0)  # noqa: E731  막힌 물건이 있으면 가장 떨어져 있는 것부터 해 본다
-    ready = sorted((o for o in order if o["state"] == "todo"), key=lambda o: (not sits(o), -alone(o) if skipped else 0))  # 남의 자리를 막고 있는 물건부터 옮기면 뒤 물건이 들어갈 자리가 생긴다
+    ready = sorted((o for o in order if o["state"] == "todo"), key=lambda o: (not sits(o), -alone(o) if skipped else 0, next(s["x_mm"] for s in spots if s["id"] == o["spot"])))  # 남의 자리를 막고 있는 물건부터 옮기면 뒤 물건이 들어갈 자리가 생긴다
     chosen, away = (ready[0], None) if ready else step_aside(order, spots, items, floor, depth, eye, root)
     dest = away or next(({k: s[k] for k in ("id", "name", "x_mm", "y_mm", "z_mm")} for s in spots if chosen and s["id"] == chosen["spot"]), None)
     view = {"size": [depth.shape[1], depth.shape[0]], "objects": rows, "spots": spots, "chosen": chosen and chosen["n"], "states": STATES}
