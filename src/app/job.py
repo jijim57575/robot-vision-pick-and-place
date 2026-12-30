@@ -172,19 +172,64 @@ def order_now(root: Path = ROOT) -> dict:
         return {}
 
 
-def jaw_room(a: dict, b: dict, root: Path = ROOT, r_mm: float = TAPE_R_MM) -> float:
-    """자리 a에 놓고 턱을 벌릴 때 자리 b에 있는 물건(반지름 r_mm, 기본은 테이프)까지 남는 거리(mm). 음수면 닿는다."""
+def jaw_first(root: Path = ROOT) -> float | None:
+    """놓을 때 첫째 턱이 향하는 방향(베이스 기준 °). 설정을 못 읽으면 None."""
     try:
         rz = json.loads((root / "calibration" / "robot.json").read_text(encoding="utf-8"))["tool_rotation_deg"][2]
-        first = json.loads((root / "settings.json").read_text(encoding="utf-8"))["move_path"]["JAW_OFFSET_FROM_TOOL_X_DEG"]
+        return rz + json.loads((root / "settings.json").read_text(encoding="utf-8"))["move_path"]["JAW_OFFSET_FROM_TOOL_X_DEG"]
     except (OSError, ValueError, KeyError, IndexError):
-        return -1.0
+        return None
+
+
+def room_at(a: dict, b: dict, first_deg: float, r_mm: float) -> float:
+    """첫째 턱이 first_deg를 향하게 자리 a에 놓고 벌릴 때, 자리 b에 있는 반지름 r_mm 물건까지 남는 거리(mm). 음수면 닿는다."""
     dx, dy, room = b["x_mm"] - a["x_mm"], b["y_mm"] - a["y_mm"], math.inf
     for n in range(3):
-        t = math.radians(rz + first + 120 * n)
+        t = math.radians(first_deg + 120 * n)
         along, side = dx * math.cos(t) + dy * math.sin(t), -dx * math.sin(t) + dy * math.cos(t)
         room = min(room, math.hypot(along - min(max(along, 0.0), JAW_OUT_MM), side - min(max(side, -JAW_HALF_MM), JAW_HALF_MM)) - r_mm)
     return room
+
+
+def jaw_room(a: dict, b: dict, root: Path = ROOT) -> float:
+    """자리 a에 손목을 돌리지 않고 놓고 턱을 벌릴 때 자리 b에 있는 테이프까지 남는 거리(mm). 음수면 닿는다."""
+    first = jaw_first(root)
+    return -1.0 if first is None else room_at(a, b, first, TAPE_R_MM)
+
+
+PLACE_TURNS = (0, 10, -10, 20, -20, 30, -30, 40, -40, 50, -50, 60)  # 놓을 때 손목을 돌려 볼 각도(°). 턱 셋이 120°마다 있어 60°까지면 모든 방향이다
+ROOM_GOOD_MM = 12.0  # 이만큼 남으면 충분하다. 벌릴 때 손가락 위쪽 팔이 손가락보다 넓어, 계산으로 4.5 mm 남아도 옆 타이어를 살짝 건드렸다(12/30)
+
+
+class PlaceOrder:
+    """어느 칸부터, 손목을 몇 도 돌려 놓아야 이미 놓인 옆 물건에 손가락이 가장 안 닿는지 계산한다."""
+
+    def __init__(self, root: Path, radius: dict[str, float], spins: dict[str, bool]) -> None:
+        self.first, self.radius, self.spins, self.memo = jaw_first(root), radius, spins, {}  # 칸 id마다 거기 놓을(놓인) 물건의 반지름과, 돌려 놓아도 되는(둥근) 물건인지
+
+    def best(self, s: dict, filled: list[dict]) -> tuple[float, int]:
+        """filled 칸이 찬 상태에서 s에 놓을 때 (남는 거리, 손목을 돌릴 각도). 충분하면 가장 적게 돌린다."""
+        if not filled or self.first is None:
+            return ROOM_GOOD_MM, 0
+        key = (s["id"], *sorted(t["id"] for t in filled))
+        if key not in self.memo:
+            turns = PLACE_TURNS if self.spins.get(s["id"]) else (0,)
+            rooms = [(min(ROOM_GOOD_MM, min(room_at(s, t, self.first + turn, self.radius.get(t["id"], TAPE_R_MM)) for t in filled)), turn) for turn in turns]
+            self.memo[key] = sorted(rooms, key=lambda x: -x[0])
+        return self.memo[key][0]
+
+    def turns(self, s: dict, filled: list[dict]) -> list[int]:
+        """옆 물건에 닿지 않는 각도들. 여유가 큰 것부터."""
+        self.best(s, filled)
+        return [t for room, t in self.memo.get((s["id"], *sorted(x["id"] for x in filled)), [(0, 0)]) if room >= 0]
+
+    def worst(self, s: dict, filled: list[dict], left: list[dict]) -> float:
+        """s에 먼저 놓고 남은 칸(left)을 가장 좋은 순서로 채울 때, 그 가운데 가장 좁은 여유(mm)."""
+        now = self.best(s, filled)[0]
+        rest = [t for t in left if t["id"] != s["id"]]
+        if not rest or len(rest) > 5:
+            return now
+        return min(now, max(self.worst(t, [*filled, s], rest) for t in rest))
 
 
 def column_spots(floor: np.ndarray, root: Path = ROOT, count: int = 3) -> list[dict]:
@@ -376,6 +421,12 @@ def fill_height(o: dict, tall: float, depth: np.ndarray, floor: np.ndarray, eye:
     o.update(u=float(u), v=float(v), z=base - tall, z_top=base - tall, no_height=False, filled=True)
 
 
+def spot_radius(item: dict | None) -> float:
+    """칸에 놓을 물건의 반지름(mm). 크기를 모르면 테이프로 본다."""
+    size = (item or {}).get("size")
+    return max(size[:2]) / 2 if size else TAPE_R_MM
+
+
 def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, root: Path = ROOT) -> tuple[dict, dict | None]:
     """잰 물체(rows)를 지금 설정과 맞춰 할 일과 자리를 정한다. 설정만 바꿨을 때는 사진을 다시 찍지 않고 이것만 다시 한다."""
     job, eye = load(root), Eye(root)
@@ -418,6 +469,9 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         return x.get("size", [0, 0])[1] <= 2 * TAPE_R_MM + 5 and any(t["id"] != s["id"] and math.dist((x["x_mm"], x["y_mm"]), eye.seen(t["x_mm"], t["y_mm"])) < IN_SPOT_MM for t in job["spots"])
 
     order = sorted((o for o in rows if not o["state"]), key=ORDERS.get(how, ORDERS["score"]))
+    filled, empty = [s for s in spots if s["holds"] is not None], [s for s in spots if not s["full"] and s["item"]]
+    plan = PlaceOrder(root, {s["id"]: spot_radius(items.get(s["item"])) for s in spots}, {s["id"]: (items.get(s["item"]) or {}).get("class") != 3 for s in spots})
+    rank = {s["id"]: n for n, s in enumerate(sorted(empty, key=lambda s: -plan.worst(s, filled, empty)))}  # 옆 물건에 가장 안 닿는 순서. 여유가 같으면 설정에 적힌 칸 순서
     given: set[str] = set()
     for o in order:
         item = items.get(o["item"])
@@ -440,22 +494,24 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         else:
             mine = [s for sid in item["spots"] for s in spots if s["id"] == sid]
             o["state"] = "extra" if want and mine and all(s["id"] in given or s["holds"] is not None for s in mine) else "full"  # 주문한 만큼 이미 담았거나 담을 것이 정해졌으면 남는 물건이다. 칸이 막힌 것과 다르다
-            tight = lambda s: next((t for t in spots if t["id"] != s["id"] and t["holds"] is not None and jaw_room(s, t, root, max((items.get(t["item"]) or {}).get("size", [2 * TAPE_R_MM])[:2]) / 2) < 0), None)  # noqa: E731  놓고 벌릴 때 턱이 닿는 옆 칸
-            for s in sorted(mine, key=lambda s: s["x_mm"]):  # 로봇에 가까운 칸부터 채운다. 턱 하나가 +X 쪽으로 벌어져, 먼 칸에 타이어가 먼저 있으면 놓고 벌릴 때 1.5 mm쯤 닿는다. 가까운 칸부터면 4.5 mm 남는다(12/30 계산)
+            for s in sorted(mine, key=lambda s: rank.get(s["id"], 99)):
                 near = [x for x in rows if x is not o and x["state"] != "placed" and not in_next(x, s) and math.dist((x["x_mm"], x["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM]
                 if near and "block" not in o:
                     o["block"] = [s["name"], near[0]["name"]]  # 칸 옆에 있어 못 놓게 하는 물건. 화면이 이유로 보여 준다
-                if not s["full"] and not near and tight(s) and "block" not in o:
-                    o["block"] = [s["name"], f"{tight(s)['name']} 칸의 {items[tight(s)['item']]['name']}"]
-                if not s["full"] and s["id"] not in given and not near and not tight(s):
+                tight = s["id"] in rank and plan.best(s, filled)[0] < 0  # 어느 쪽으로 돌려도 손가락이 옆 칸 물건에 닿는다
+                if not s["full"] and not near and tight and "block" not in o:
+                    o["block"] = [s["name"], "옆 칸에 놓인 물건"]
+                if not s["full"] and s["id"] not in given and not near and not tight:
                     o["state"], o["spot"] = "todo", s["id"]
                     given.add(s["id"])
                     break
     sits = lambda o: any(math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM for s in job["spots"])  # noqa: E731
     alone = lambda o: min((math.dist((o["x_mm"], o["y_mm"]), (x["x_mm"], x["y_mm"])) for x in rows if x is not o), default=999.0)  # noqa: E731  막힌 물건이 있으면 가장 떨어져 있는 것부터 해 본다
-    ready = sorted((o for o in order if o["state"] == "todo"), key=lambda o: (not sits(o), -alone(o) if skipped else 0, next(s["x_mm"] for s in spots if s["id"] == o["spot"])))  # 남의 자리를 막고 있는 물건부터 옮기면 뒤 물건이 들어갈 자리가 생긴다
+    ready = sorted((o for o in order if o["state"] == "todo"), key=lambda o: (not sits(o), -alone(o) if skipped else 0, rank.get(o["spot"], 99)))  # 남의 자리를 막고 있는 물건부터 옮기면 뒤 물건이 들어갈 자리가 생긴다
     chosen, away = (ready[0], None) if ready else step_aside(order, spots, items, floor, depth, eye, root)
     dest = away or next(({k: s[k] for k in ("id", "name", "x_mm", "y_mm", "z_mm")} for s in spots if chosen and s["id"] == chosen["spot"]), None)
+    if dest and not away and chosen["spot"] in rank:
+        dest["turns_deg"] = plan.turns(next(s for s in spots if s["id"] == chosen["spot"]), filled)
     view = {"size": [depth.shape[1], depth.shape[0]], "objects": rows, "spots": spots, "chosen": chosen and chosen["n"], "states": STATES}
     return view, dest
 
