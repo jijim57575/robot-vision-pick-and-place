@@ -20,7 +20,7 @@ GRIPPER_DOS가 서로 다른 DO 번호 네 개가 아니거나, 위치 번호가
 import time
 from typing import Protocol
 
-GRIPPER_DOS: tuple[int, int, int, int] | None = (1, 0, 2, 3)  # 우리 장비는 입력 1과 2의 선이 서로 바뀐 것으로 보여 (1, 0)으로 둔다(대기 1번을 부르면 2번 폭으로 벌어졌음, 12/30). 배선을 바로잡으면 (0, 1, 2, 3)으로 되돌린다. 그리퍼 입력 1~4에 물린 컨트롤러 일반 DO 번호(0~7) 네 개. 기본 배선은 (0, 1, 2, 3)이다 (시작 전에 넣는다)
+GRIPPER_DOS: tuple[int, int, int, int] | None = (1, 0, 2, 3)  # 우리 장비는 OUT-1 선이 DO 1에, OUT-2 선이 DO 0에 꽂혀 있어 (1, 0)으로 둔다(12/30 제어기 사진으로 확인. OUT-3은 DO 2, OUT-4는 DO 3, OUT-5는 DO 4인데 그리퍼 입력은 4개라 쓰지 않는다). 배선을 바로잡으면 (0, 1, 2, 3)으로 되돌린다. 그리퍼 입력 1~4에 물린 컨트롤러 일반 DO 번호(0~7) 네 개. 기본 배선은 (0, 1, 2, 3)이다 (시작 전에 넣는다)
 WAIT_PRESET = 1  # 열 때 부르는 대기 위치 번호(1~5). JRT GUI의 「대기위치 n」
 GRIP_PRESET = 1  # 닫을 때 부르는 파지 위치 번호(1~10). JRT GUI의 「파지위치 n」에 물체에 맞는 속도와 토크를 저장한다
 OFFSET_ADD_BY_CLASS: dict[str, tuple[float, float]] = {"타이레놀": (0.0, 18.0)}  # offset.json 보정 뒤 물체별로 더 옮길 X, Y(mm). 키가 다른 물체는 보정이 다를 수 있다. +Y로 더 가려면 Y를 +로
