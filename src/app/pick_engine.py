@@ -347,10 +347,12 @@ def load_robot_io(root: Path | None = None) -> ModuleType:
     return _load_move_path(root).robot_io
 
 
-def connect_gripper(real: bool, limits, robot, root: Path | None = None, name: str | None = None, preset: int | None = None):
-    """그리퍼에 접속하는 단 하나의 자리. 지금은 gripper gripper_io. 전동 그리퍼(JEGK) 어댑터는 여기만 바꾼다. name은 집을 물체 이름이다(파지 위치 번호를 고른다). preset은 물건마다 맞춰 저장한 번호로, 있으면 name보다 앞선다."""
+def connect_gripper(real: bool, limits, robot, root: Path | None = None, name: str | None = None, preset: int | None = None, wait: int | None = None):
+    """그리퍼에 접속하는 단 하나의 자리. wait는 이 물건을 집고 놓을 때 벌리는 대기 위치 번호로, 없으면 WAIT_PRESET이다. 지금은 gripper gripper_io. 전동 그리퍼(JEGK) 어댑터는 여기만 바꾼다. name은 집을 물체 이름이다(파지 위치 번호를 고른다). preset은 물건마다 맞춰 저장한 번호로, 있으면 name보다 앞선다."""
     gripper = _load_gripper_io(root).connect_gripper(real, limits, robot, name)
     use_preset(gripper, preset, root)
+    if wait and hasattr(gripper, "_wait"):
+        gripper._wait = _load_gripper_io(root).WAIT_SIGNALS[wait]
     return gripper
 
 
@@ -413,7 +415,7 @@ def hold(token: str, real: bool, root: Path) -> dict:
         NOW["where"] = "로봇 연결"
         robot = _take() if real else None
         robot = robot or robot_io.connect(real, limits)
-        gripper = connect_gripper(real, limits, robot, root, p["cls"], p["grip"])
+        gripper = connect_gripper(real, limits, robot, root, p["cls"], p["grip"], p["wait"])
         _require_start(robot_io, robot, limits, real)
         open_for(gripper, None, root)
         NOW["where"] = "물건 위로 가는 중"
@@ -429,7 +431,7 @@ def hold(token: str, real: bool, root: Path) -> dict:
         return {"ok": False, "reason": f"{e} 그리퍼는 닫지 않았습니다. 「촬영 대기 자세로 보내기」로 올리세요."}
     top, table = p["target"]["z_mm"], p["target"]["table_z_mm"]
     low = max(limits.z_min_mm, table + checks.FLOOR_CLEAR_MM + 1, top - (gripper_io.JAW_LENGTH_MM or 38.0) + 1)
-    _HOLD.update(robot=robot, gripper=gripper, robot_io=robot_io, limits=limits, pose=grip, top=top, table=table, low=min(low, grip.z_mm), high=max(top - 3, grip.z_mm), closed=False, root=root, wait=gripper_io.WAIT_PRESET)
+    _HOLD.update(robot=robot, gripper=gripper, robot_io=robot_io, limits=limits, pose=grip, top=top, table=table, low=min(low, grip.z_mm), high=max(top - 3, grip.z_mm), closed=False, root=root, wait=p["wait"] or gripper_io.WAIT_PRESET)
     _signals_off()
     return {"ok": True, "reason": ""}
 
@@ -1039,7 +1041,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
     _latest.clear()
     _latest.update(
         token=token, used=False, real=real, root=root, path=path, limits=limits, target=target, raw=raw, offset=offset, nooffset=nooffset, slot=slot, spot=spot,
-        cls=name, grip=(dest or {}).get("grip"), settings=settings, overrides=used, expected_s=round(sum(r["expected_s"] or 0.0 for r in rows), 1),
+        cls=name, grip=(dest or {}).get("grip"), wait=(dest or {}).get("wait"), settings=settings, overrides=used, expected_s=round(sum(r["expected_s"] or 0.0 for r in rows), 1),
     )
     return {"token": token, "path": rows, "slot": slot, "overrides_used": used, "ok": True, "reason": "", **grip}
 
@@ -1092,7 +1094,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
             robot = robot_io.connect(real, limits)
         _lap("로봇 연결")
         run.where = "그리퍼 연결"
-        gripper = connect_gripper(real, limits, robot, p["root"], p["cls"], p["grip"])
+        gripper = connect_gripper(real, limits, robot, p["root"], p["cls"], p["grip"], p["wait"])
         _lap("그리퍼 연결")
         steps = {GRIP_AT: (gripper.grip, True), RELEASE_AT: (gripper.release, False)}
         run.where = "홈 포즈 확인"
@@ -1164,17 +1166,19 @@ def grip_signals(robot) -> list[int] | None:
         return None
 
 
+GRIP_DONE_S = 2.0  # 닫은 뒤 「파지 완료」가 안 오면 이만큼 더 기다린다(s). JRT 속도 30%면 GRIP_WAIT_S 안에 다 못 닫힐 수 있다. 끝까지 안 와도 멈추지는 않는다
 OPEN_DONE_S = 2.0  # 벌린 뒤 「대기 완료」가 안 오면 이만큼 더 기다린다(s)
 
 
 def check_grip(root: Path | None, robot, when: str, opened: bool = False) -> str:
     """여닫은 뒤 그리퍼 신호를 status_log.jsonl에 적고, 오류거나 벌린 뒤(opened) 「대기 완료」가 안 오면 이유를 돌려준다."""
-    got, until = grip_signals(robot), time.monotonic() + OPEN_DONE_S
-    while opened and got and not got[0] and not got[2] and time.monotonic() < until:
+    want, began = 0 if opened else 1 if when == "닫은 뒤" else None, time.monotonic()
+    got, until = grip_signals(robot), began + (OPEN_DONE_S if opened else GRIP_DONE_S)
+    while want is not None and got and not got[want] and not got[2] and time.monotonic() < until:
         time.sleep(0.1)
         got = grip_signals(robot)
     with contextlib.suppress(Exception):
-        now = {"time": datetime.now().strftime("%m-%d %H:%M:%S"), "when": when, "DI": got, "DO": robot.status("monitor/io/digital")["output"][:4]}
+        now = {"time": datetime.now().strftime("%m-%d %H:%M:%S"), "when": when, "DI": got, "DO": robot.status("monitor/io/digital")["output"][:4], "더 기다린 초": round(time.monotonic() - began, 1)}
         with (_dirs(root)[4] / "status_log.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(now, ensure_ascii=False) + "\n")
     if got and got[2] and not got[0]:

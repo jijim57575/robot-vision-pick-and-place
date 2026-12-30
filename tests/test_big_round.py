@@ -86,6 +86,20 @@ class WideOpen(unittest.TestCase):
         self.gripper.release()
         self.assertEqual(self.robot.sent, [w, w, self.io.GRIP_SIGNALS[2], w, w])
 
+    def test_tape_uses_wait_1(self) -> None:
+        """물건에 정한 대기 번호로 처음 벌릴 때와 놓을 때 모두 벌린다."""
+        class Io:
+            RealGripper, WAIT_SIGNALS, GRIP_SIGNALS = self.io.RealGripper, self.io.WAIT_SIGNALS, self.io.GRIP_SIGNALS
+            connect_gripper = staticmethod(lambda real, limits, robot, name: self.io.RealGripper(robot, (0, 1, 2, 3), 2, 1))
+        load, pick_engine._load_gripper_io = pick_engine._load_gripper_io, lambda root: Io
+        self.addCleanup(setattr, pick_engine, "_load_gripper_io", load)
+        g = pick_engine.connect_gripper(True, None, self.robot, SRC, "테이프", 1, 1)
+        pick_engine.open_for(g, None, SRC)
+        g.grip()
+        g.release()
+        w = self.io.WAIT_SIGNALS[1]
+        self.assertEqual(self.robot.sent, [w, w, self.io.GRIP_SIGNALS[1], w, w])
+
     def test_chosen_number_is_for_once(self) -> None:
         w = self.io.WAIT_SIGNALS
         pick_engine.open_for(self.gripper, 2, SRC)
@@ -189,7 +203,7 @@ class GripNumber(unittest.TestCase):
             (root / "app" / "job.json").write_text(json.dumps({"spots": [], "items": items}), encoding="utf-8")
             app = robot_app.App(root, True)
             self.assertEqual(app._own_grip("tire"), {"grip": 2})
-            self.assertEqual(app._own_grip("tape"), {})
+            self.assertEqual(app._own_grip("tape"), {"wait": 1})
 
 
 

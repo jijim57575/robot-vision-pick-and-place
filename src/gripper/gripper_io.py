@@ -21,7 +21,7 @@ import time
 from typing import Protocol
 
 GRIPPER_DOS: tuple[int, int, int, int] | None = (1, 0, 2, 3)  # 우리 장비는 OUT-1 선이 DO 1에, OUT-2 선이 DO 0에 꽂혀 있어 (1, 0)으로 둔다(12/30 제어기 사진으로 확인. OUT-3은 DO 2, OUT-4는 DO 3, OUT-5는 DO 4인데 그리퍼 입력은 4개라 쓰지 않는다). 배선을 바로잡으면 (0, 1, 2, 3)으로 되돌린다. 그리퍼 입력 1~4에 물린 컨트롤러 일반 DO 번호(0~7) 네 개. 기본 배선은 (0, 1, 2, 3)이다 (시작 전에 넣는다)
-WAIT_PRESET = 2  # 2번으로만 벌린다. 12/30 13:34 대기 1번 신호로는 잡은 테이프를 놓지 못했다(신호는 세 번 보냄). 2번은 그날 오전까지 늘 쓰던 선(DO 0)이다. 열 때 부르는 대기 위치 번호(1~5). JRT GUI의 「대기위치 n」
+WAIT_PRESET = 2  # 물건마다 정한 번호가 없을 때 벌리는 대기 위치 번호(1~5). JRT GUI의 「대기위치 n」. 앱은 가는 물건(테이프)에 1번, 굵은 물건(타이어)에 2번을 쓴다(app.py의 THIN_WAIT)
 GRIP_PRESET = 1  # 닫을 때 부르는 파지 위치 번호(1~10). JRT GUI의 「파지위치 n」에 물체에 맞는 속도와 토크를 저장한다
 OFFSET_ADD_BY_CLASS: dict[str, tuple[float, float]] = {"타이레놀": (0.0, 18.0)}  # offset.json 보정 뒤 물체별로 더 옮길 X, Y(mm). 키가 다른 물체는 보정이 다를 수 있다. +Y로 더 가려면 Y를 +로
 GRIP_SHIFT_BY_CLASS: dict[str, float] = {"타이레놀": 6.5}  # 긴 물체를 턱 하나/턱 둘로 나눠 물 때 그리퍼 가운데를 옮길 거리(mm). 짧은 변 폭 ÷ 6 (타이레놀 39 mm)
