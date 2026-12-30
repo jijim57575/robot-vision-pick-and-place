@@ -29,7 +29,10 @@ import dataclasses
 import json
 import math
 import secrets
+import select
+import socket
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -235,7 +238,7 @@ def return_home(root: Path | None, real: bool) -> str:
     """연달아 옮기던 로봇을 촬영 대기 자세로 돌려보낸다. 못 가면 이유를 돌려준다."""
     robot_io = load_robot_io(root)
     limits = robot_io.load_limits((root or ROOT) / "calibration" / "robot.json")
-    robot = (_ROBOT.pop("r", None) if real else None) or robot_io.connect(real, limits)
+    robot = (_take() if real else None) or robot_io.connect(real, limits)
     empty = bool(_AWAY)  # 물건을 놓고 올라온 자리에서 돌아가는 길이면 그리퍼가 비어 있다
     _AWAY.clear()
     try:
@@ -273,7 +276,7 @@ def jaw(root: Path | None, real: bool, preset: int | None = None, wait: int | No
     JEGK는 스스로 잠기는 구조라 신호만 꺼서는 물건을 놓지 않는다. 모터 힘만 빼는 신호는 없어서 벌리는 것으로 푼다."""
     robot_io = _load_move_path(root).robot_io
     limits = robot_io.load_limits((root or ROOT) / "calibration" / "robot.json")
-    robot = (_ROBOT.pop("r", None) if real else None) or robot_io.connect(real, limits)
+    robot = (_take() if real else None) or robot_io.connect(real, limits)
     try:
         gripper = connect_gripper(real, limits, robot, root, preset=preset)
         if not off:
@@ -408,14 +411,7 @@ def hold(token: str, real: bool, root: Path) -> dict:
     robot = None
     try:
         NOW["where"] = "로봇 연결"
-        robot = _ROBOT.pop("r", None) if real else None
-        if robot is not None:
-            try:
-                robot.joints_deg()
-            except Exception:  # noqa: BLE001  끊겼으면 새로 접속
-                with contextlib.suppress(Exception):
-                    robot.close()
-                robot = None
+        robot = _take() if real else None
         robot = robot or robot_io.connect(real, limits)
         gripper = connect_gripper(real, limits, robot, root, p["cls"], p["grip"])
         _require_start(robot_io, robot, limits, real)
@@ -571,6 +567,78 @@ _ROBOT: dict = {}  # 다음 회에 다시 쓸 실제 로봇 연결
 def robot_kept() -> bool:
     """앞 회의 브리지 연결을 갖고 있는가(상태등용). 연결을 새로 열거나 명령을 보내지 않는다."""
     return "r" in _ROBOT
+
+
+_WARM = threading.Lock()  # 미리 연결하는 동안 잡고 있다
+
+
+def warming() -> bool:
+    return _WARM.locked()
+
+
+def warm(root: Path | None, busy: threading.Lock) -> None:
+    """펜던트 스크립트와 미리 연결해 둔다. 스크립트가 접속해 올 때까지 1~13 s 걸려 「동작」 때 기다리지 않게 한다. 로봇에 움직이라는 명령은 보내지 않는다.
+
+    busy(동작 중 자물쇠)를 쥔 채 _WARM을 먼저 잡는다. 그래야 동작이 쓰고 있는 연결을 없는 것으로 보고 하나 더 열지 않는다."""
+    if not busy.acquire(blocking=False):
+        return
+    try:
+        drop_dead()
+        if "r" in _ROBOT or _HOLD or not _WARM.acquire(blocking=False):
+            return
+    finally:
+        busy.release()
+    try:
+        robot_io = load_robot_io(root)
+        with contextlib.suppress(robot_io.SafetyError, SystemExit, OSError):
+            _ROBOT["r"] = robot_io.connect(True, robot_io.load_limits((root or ROOT) / "calibration" / "robot.json"))
+    finally:
+        _WARM.release()
+
+
+def borrow(robot_io, limits, real: bool = True):
+    """남겨 둔 연결을 빌린다. 없으면 새로 접속한다. 다 쓰면 give_back으로 돌려놓는다."""
+    _AWAY.clear()
+    return (_take() if real else None) or robot_io.connect(real, limits)
+
+
+def give_back(robot, real: bool = True) -> None:
+    if real:
+        _ROBOT["r"] = robot
+    else:
+        robot.close()
+
+
+def _alive(robot) -> bool:
+    """남겨 둔 연결을 지금도 쓸 수 있는가. 펜던트에서 스크립트를 멈추면 브리지가 끊긴다."""
+    try:
+        robot.joints_deg()
+        link = getattr(robot, "_bridge", None)
+        if link is not None and select.select([link], [], [], 0)[0]:
+            return bool(link.recv(1, socket.MSG_PEEK))
+    except Exception:  # noqa: BLE001  끊겼으면 새로 접속한다
+        return False
+    return True
+
+
+def _take():
+    """남겨 둔 로봇 연결을 꺼낸다. 미리 연결하는 중이면 끝나기를 기다린다. 없거나 끊겼으면 None."""
+    with _WARM:
+        robot = _ROBOT.pop("r", None)
+    if robot is not None and not _alive(robot):
+        with contextlib.suppress(Exception):
+            robot.close()
+        return None
+    return robot
+
+
+def drop_dead() -> None:
+    """쉬는 동안 끊긴 연결을 버린다. 그래야 다시 미리 연결한다."""
+    robot = _ROBOT.get("r")
+    if robot is not None and not _alive(robot):
+        _ROBOT.pop("r", None)
+        with contextlib.suppress(Exception):
+            robot.close()
 
 
 def release_robot() -> None:
@@ -1019,14 +1087,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
     robot = gripper = None
     try:
         _lap("동작 시작", reset=True)
-        robot = _ROBOT.pop("r", None) if real else None  # 앞 회의 브리지 연결을 그대로 쓴다(새로 접속하면 약 7 s)
-        if robot is not None:
-            try:
-                robot.joints_deg()
-            except Exception:  # noqa: BLE001  끊겼으면 새로 접속
-                with contextlib.suppress(Exception):
-                    robot.close()
-                robot = None
+        robot = _take() if real else None  # 앞 회나 미리 해 둔 브리지 연결을 그대로 쓴다(새로 접속하면 1~13 s)
         if robot is None:
             robot = robot_io.connect(real, limits)
         _lap("로봇 연결")
@@ -1092,7 +1153,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
             robot.close()
 
 
-GRIP_DI = ("대기 완료", "파지 완료", "오류")  # 그리퍼가 DI 0~2로 보내는 신호. 선 이름 IN-1~3과 그리퍼 앞면 불의 순서로 짝지었다. 실제 로봇에서 12/30 14:06 못 놓았을 때 DI 2가, 14:18~14:19 제대로 벌어졌을 때 DI 0이 켜졌다. DI 1은 닫은 뒤에도 켜지지 않아 아직 모른다
+GRIP_DI = ("대기 완료", "파지 완료", "오류")  # 그리퍼가 DI 0~2로 보내는 신호. 선 이름 IN-1~3과 그리퍼 앞면 불의 순서로 짝지었다. 실제 로봇에서 12/30 14:06 못 놓았을 때 DI 2가, 14:18~14:19 제대로 벌어졌을 때 DI 0이 켜졌다. DI 1은 14:31 타이어를 잡았을 때 켜졌고, 테이프를 잡았을 때는 세 번 모두 꺼져 있었다. 그래서 DI 1이 꺼졌다고 못 잡은 것으로 보지 않는다
 
 
 def grip_signals(robot) -> list[int] | None:

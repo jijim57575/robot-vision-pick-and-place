@@ -342,6 +342,12 @@ class App:
             self._drop_worker()
             return None
 
+    def keep_linked(self) -> None:
+        """쉬는 동안 펜던트 스크립트와 연결해 둔다. 로봇은 움직이지 않는다."""
+        while self.real:
+            pick_engine.warm(self.root, self.lock)
+            time.sleep(2.0)
+
     def close(self) -> None:
         """다시 켜기 전에 카메라와 로봇 연결을 놓는다."""
         w = App._worker
@@ -435,8 +441,10 @@ class App:
             pendant = light("펜던트", "run", "실행 중")
         elif pick_engine.robot_kept() and robot["text"] not in ("연결 안 됨", "상태 못 읽음"):  # 로봇이 꺼졌으면 남은 연결도 못 믿는다
             pendant = light("펜던트", "ok", "연결됨", "앞 회의 연결을 그대로 씁니다.")
+        elif pick_engine.warming():
+            pendant = light("펜던트", "warn", "기다리는 중", "펜던트의 브리지 스크립트가 접속하기를 기다립니다. 스크립트가 실행 중이면 곧 연결됩니다.")
         else:
-            pendant = light("펜던트", "off", "동작할 때 연결", "펜던트에서 브리지 스크립트를 실행해 두세요. 「동작」할 때 연결합니다.")
+            pendant = light("펜던트", "off", "연결 안 됨", "펜던트에서 브리지 스크립트를 실행해 두세요. 자동으로 연결합니다.")
         return {"ok": True, "lights": [camera, robot, pendant, gripper, ai], "newer": frozen.newer(), "born": BORN}
 
     # ---------- 새 버전 적용 ----------
@@ -884,14 +892,13 @@ class App:
             if gap < clearance.LIMIT_MM:
                 raise Reply(f"그리퍼가 로봇 몸에서 {gap:.0f} mm밖에 떨어져 있지 않아 스스로 움직이지 않습니다. 펜던트로 로봇 몸에서 먼 쪽으로 옮긴 뒤 다시 누르세요.")
             pick_engine._check_around(self.root, limits)
-        pick_engine.release_robot()  # 앞 회에서 남겨 둔 연결이 있으면 새 접속이 60 s 기다리다 실패한다
-        robot = robot_io.connect(self.real, limits)
+        robot = pick_engine.borrow(robot_io, limits, self.real)
         try:
             robot_io.move_home(robot, limits)
         except robot_io.SafetyError as e:
-            raise Reply(f"촬영 대기 자세로 가지 못했습니다: {e}") from None
-        finally:
             robot.close()
+            raise Reply(f"촬영 대기 자세로 가지 못했습니다: {e}") from None
+        pick_engine.give_back(robot, self.real)
         return {"ok": True, "reason": "촬영 대기 자세에 도착했습니다."}
 
     # 화면에서 목표 클래스(vision pick_target.py의 TARGET)를 바꾼다. 다음 「촬영」부터 쓴다
@@ -1028,8 +1035,7 @@ class App:
     def test_gripper(self, body: dict) -> dict:
         _confirmed(body)
         robot_io, limits = self._robot()
-        pick_engine.release_robot()  # 앞 회에서 남겨 둔 연결이 있으면 새 접속이 60 s 기다리다 실패한다
-        robot = robot_io.connect(self.real, limits)
+        robot = pick_engine.borrow(robot_io, limits, self.real)
         gripper = None
         try:
             gripper = pick_engine.connect_gripper(self.real, limits, robot, self.root)
@@ -1926,8 +1932,7 @@ class App:
         pick_engine._check_around(self.root, limits)
         self._clear_stop()
         pick_engine.discard()
-        pick_engine.release_robot()
-        robot = robot_io.connect(True, limits)
+        robot = pick_engine.borrow(robot_io, limits)
         try:
             robot_io.move_to(robot, limits, goal, min(20.0, limits.speed_max_mm_s))
             time.sleep(0.5)  # 다 선 뒤의 값을 읽는다
@@ -2345,7 +2350,7 @@ class Handler(SimpleHTTPRequestHandler):
         return origin is None or origin == f"http://{self.headers.get('Host', '')}"
 
     def _call(self, func, body: dict, locked: bool) -> None:
-        if locked and not self.app.lock.acquire(blocking=False):
+        if locked and not self.app.lock.acquire(timeout=0.3):
             self._send(409, {"ok": False, "reason": "AI가 새 물건을 배우는 중입니다. 끝난 뒤 다시 누르세요." if self.app.learning.get("on") else BUSY})
             return
         reply = None
@@ -2478,6 +2483,7 @@ def main() -> None:
     pick_engine.reset_slots(ROOT)  # 앱을 켤 때 놓을 곳 기록을 비운다(놓을 곳은 비워 두고 시작)
     threading.Thread(target=app.make_clear_map, daemon=True).start()
     threading.Thread(target=app._get_worker, daemon=True).start()  # 앱을 켜는 동안 검출 모델을 미리 읽어 둔다
+    threading.Thread(target=app.keep_linked, daemon=True).start()
     if not real and not app.image_path("table").exists():  # 연습: 빈 작업대 그림과 첫 장면을 만들어 둔다
         name, folder, args, outs = app._stages()[0]
         app.run_all.run_stage(folder, args, outs)
