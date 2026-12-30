@@ -51,6 +51,7 @@ import readiness
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent  # src/
 APP_DIR = HERE / "web"
+CARRY_TOP_MM = 192  # 옮길 때 원래 높이(작업대에서 mm). motion/move_path.py의 SAFE_Z_MM 200에서 작업대 높이 약 8을 뺀 값
 SPEED_LOW_MM_S, SPEED_TOP_MM_S = 10, 100  # 화면에서 고를 수 있는 이동 속도
 HOME_RZ_DEG = -95.16  # 촬영 자세의 손목 각도. 사진 각도와는 상관없고, 집기 시험을 통과한 턱 방향을 그대로 쓴다
 TABLE_Z_MM = 7.6  # 작업대(타공판) 윗면의 로봇 좌표 높이. 카메라가 처지기 전 빈 작업대 사진에서 잰 값
@@ -238,6 +239,51 @@ class App:
         pick_engine.discard()
         print(f"이동 속도: {speed} mm/s", flush=True)
         return {"ok": True, "speed": speed}
+
+    def _tallest(self) -> float | None:
+        """지금 사진에서 가장 높은 곳(작업대에서 mm). 사진이 없거나 높이를 모르는 물건이 있으면 None."""
+        view, depth = self._view(), cv2.imread(str(self.image_path("scene").with_name("scene_depth.tiff")), cv2.IMREAD_UNCHANGED)
+        if not view or depth is None:
+            return None
+        floor = self._floor()
+        return job.tallest(view, depth, floor, job.load(self.root)["items"]) if floor.shape == depth.shape else None
+
+    def get_carry(self, _body: dict) -> dict:
+        """작업자 설정: 물건마다 잰 높이와 옮길 때 높이. 높이는 모두 작업대에서 잰 mm다."""
+        cfg, work = pick_engine.read_settings(self.root), job.load(self.root)
+        seen: dict[str, list[float]] = {}
+        for o in self._view().get("objects") or []:
+            if o.get("item") and not o.get("flat"):
+                seen.setdefault(o["item"], []).append(o["size"][2])
+        shown = {o.get("item") for o in self._view().get("objects") or []}
+        rows = [{"name": i["name"], "seen_mm": max(seen[i["id"]]) if i["id"] in seen else None, "known_mm": i.get("tall") or (i.get("size") or [None] * 3)[2], "here": i["id"] in shown} for i in work["items"] if i["on"]]
+        normal, top = CARRY_TOP_MM, self._tallest()
+        deep = float(cfg.get("GRIP_DEPTH_MM") or 0)
+        hang = max((h - deep for h in (r["seen_mm"] or r["known_mm"] for r in rows if r["here"]) if h), default=0.0)
+        now = pick_engine.carry_z(cfg, normal, 0.0, top, hang)
+        speed = float(cfg.get("TRAVEL_MM_S") or 20)
+        return {
+            "ok": True, "items": sorted(rows, key=lambda r: not r["here"]), "auto": bool(cfg.get("CARRY_AUTO")), "spare_mm": cfg.get("CARRY_SPARE_MM") or pick_engine.CARRY_SPARE_MM, "height_mm": cfg.get("CARRY_MM") or normal,
+            "open_go": bool(cfg.get("OPEN_GO")), "top_mm": top, "now_mm": round(now), "normal_mm": normal, "saved_s": round(4 * (normal - now) / speed, 1), "speed": speed,
+        }
+
+    def set_carry(self, body: dict) -> dict:
+        """옮길 때 높이 설정을 저장한다. 다음에 만드는 경로부터 쓴다."""
+        path = self.root / "app" / "pick_settings.json"
+        cfg = _read_json(path)
+        if cfg is None:
+            raise Reply("pick_settings.json을 읽지 못해 바꾸지 않았습니다.")
+        for key, name, what, low, high in (("spare_mm", "CARRY_SPARE_MM", "여유", pick_engine.CARRY_LEAST_MM, 100), ("height_mm", "CARRY_MM", "옮길 때 높이", 40, CARRY_TOP_MM)):
+            if key in body:
+                if not job._num(body[key]) or not low <= body[key] <= high:
+                    raise Reply(f"{what}은(는) {low:g}~{high:g} mm로 정하세요.".replace("여유은(는)", "여유는").replace("높이은(는)", "높이는"))
+                cfg[name] = float(body[key])
+        for key, name in (("auto", "CARRY_AUTO"), ("open_go", "OPEN_GO")):
+            if key in body:
+                cfg[name] = body[key] is True
+        path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        pick_engine.discard()
+        return self.get_carry({})
 
     def check(self, _body: dict) -> dict:
         items = readiness.run_all(self.root, self.real, self.nooffset)
@@ -571,9 +617,9 @@ class App:
 
     def _plan(self, dest: dict | None) -> dict:
         """경로를 만든다. 옆 물건에 안 닿게 손목을 돌려 놓다가 놓는 자리에서 팔이 걸리면, 다음으로 여유가 큰 각도로 다시 만든다."""
-        turns = ((dest or {}).get("turns_deg") or [0])[:4]
+        turns, top = ((dest or {}).get("turns_deg") or [0])[:4], self._tallest() if dest and self.real else None
         for turn in turns:
-            p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest and {**dest, "turn_deg": turn})
+            p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest and {**dest, "turn_deg": turn, "top_mm": top})
             if p["ok"] or not re.search(r"경유점 [456]|놓을 자리|놓을 곳", p["reason"]):
                 break
         if p["ok"] and turn:
@@ -1628,13 +1674,14 @@ class App:
         return {"ok": True, "reason": f"물건 {len(added)}개와 사진 {count}장을 가져왔습니다. 놓을 칸은 「설정」에서 정하세요"}
 
     def column(self, _body: dict) -> dict:
-        """사진 오른쪽에 세로 세 칸을 만들고, 등록한 물건을 위에서부터 한 칸씩 배정한다. 앞 설정은 날짜를 붙여 남긴다."""
+        """사진 오른쪽에 세로 세 칸을 만들고, 지금 사진에 보이는 물건부터 한 칸씩 배정한다. 앞 설정은 날짜를 붙여 남긴다."""
         work, path = job.load(self.root), self.root / "app" / "job.json"
         spots = job.column_spots(self._floor(), self.root)
         self._check_spots_reach(spots)
         if path.exists():
             path.with_name(f"job_{datetime.now():%Y%m%d_%H%M%S}.json").write_bytes(path.read_bytes())
-        on = [i["id"] for i in work["items"] if i["on"]]
+        seen = [o.get("item") for o in self._view().get("objects", [])]
+        on = sorted((i["id"] for i in work["items"] if i["on"]), key=lambda i: i not in seen)  # 보이는 것 먼저, 나머지는 등록한 순서
         for item in work["items"]:
             item["spots"] = [spots[on.index(item["id"])]["id"]] if item["id"] in on[: len(spots)] else []
         return self.save_job({"job": {**work, "spots": spots}})
@@ -1812,7 +1859,7 @@ class App:
         seconds = body.get("seconds")
         self._orders(lambda: orders.mark(self.root, now["id"], orders.DONE, float(seconds) if isinstance(seconds, (int, float)) else None))
         self._orders(lambda: orders.set_now(self.root, None, work))
-        self._reassign()
+        pick_engine.discard()  # 화면은 다 담은 모습 그대로 둔다. 다시 판단하면 칸 배정이 지워져 담은 물건이 「칸을 안 정함」으로 바뀐다
         return {**self.get_orders({}), "done": True, "finished": now["id"]}
 
     def cancel_order(self, body: dict) -> dict:
@@ -2335,7 +2382,7 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state, "/api/learn": App.learn_state, "/api/auto": App.auto_state, "/api/hold": App.hold_state, "/api/grip/table": App.grip_table, "/api/around": App.around, "/api/photos": App.photos, "/api/errors": App.errors,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/carry": App.get_carry, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state, "/api/learn": App.learn_state, "/api/auto": App.auto_state, "/api/hold": App.hold_state, "/api/grip/table": App.grip_table, "/api/around": App.around, "/api/photos": App.photos, "/api/errors": App.errors,
 }
 POST_ROUTES = {
     "/api/errors/fix": App.fix_error,
@@ -2343,7 +2390,7 @@ POST_ROUTES = {
     "/api/restart": App.restart, "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/hold/look": App.hold_look, "/api/grip/set": App.set_grip_table, "/api/around/set": App.set_around, "/api/grip/auto": App.grip_auto, "/api/grip/jaw": App.move_jaw, "/api/grip/empty": App.grip_empty, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/photos/upload": App.upload, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order, "/api/orders/delete": App.delete_orders, "/api/orders/again": App.order_again,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/carry/save": App.set_carry, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/hold/look": App.hold_look, "/api/grip/set": App.set_grip_table, "/api/around/set": App.set_around, "/api/grip/auto": App.grip_auto, "/api/grip/jaw": App.move_jaw, "/api/grip/empty": App.grip_empty, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/photos/upload": App.upload, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order, "/api/orders/delete": App.delete_orders, "/api/orders/again": App.order_again,
 }
 
 FROM_HOME = (App.prepare, App.execute, App.look, App.calib_measure, App.calib_move, App.nudge_home, App.new_floor, App.hold_start, App.hold_look, App.auto_shoot, App.auto_move, App.test_gripper)  # 촬영 대기 자세에서 시작하는 일

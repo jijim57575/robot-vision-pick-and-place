@@ -70,12 +70,27 @@
       <p class="op-clock"><span>걸린 시간</span><strong id="op-clock">0:00</strong></p>
     </section>
     <figure class="pane op-cam">
-      <figcaption>카메라가 본 작업대 <span id="op-cam-note"></span><label class="see-jaws"><input type="checkbox" id="see-jaws"> 움직이기 전에 손가락 자리 보기</label></figcaption>
+      <figcaption>카메라가 본 작업대 <span id="op-cam-note"></span><span class="cam-opts"><label title="켜면 사진 한 장으로 연달아 옮겨 빠르지만, 그리퍼가 물건을 놓지 못해도 마지막에야 압니다"><input id="one-photo" type="checkbox"> 한 번 찍고 연달아</label><label title="집기 전마다 멈춰서 손가락 자리를 보여 줍니다"><input type="checkbox" id="see-jaws"> 손가락 자리 보기</label></span></figcaption>
       <svg id="op-map" class="map" role="img" aria-label="카메라 사진과 물체, 놓을 자리"></svg>
     </figure>
     <figure class="pane op-twin">
-      <figcaption>로봇 움직임 <span>계획한 경로를 그린 그림</span></figcaption>
+      <figcaption>로봇 움직임 <button type="button" id="ws-open" class="ws-open" aria-expanded="false" aria-controls="ws">작업자 설정 <span id="ws-sum"></span></button></figcaption>
       <div id="twin-home-operator" class="twin-home"></div>
+      <section id="ws" class="ws" aria-label="작업자 설정" hidden>
+        <div class="ws-tabs"><button type="button" data-ws="high" aria-pressed="true">높이</button><button type="button" data-ws="fast" aria-pressed="false">속도</button><button type="button" id="ws-shut" class="ws-shut">접기</button></div>
+        <div data-ws-page="high">
+          <table class="ws-table"><thead><tr><th>물건</th><th class="num">사진에서 잰 높이</th><th class="num">등록한 높이</th></tr></thead><tbody id="ws-items"></tbody></table>
+          <label class="ws-line"><input type="checkbox" id="ws-auto"> <b>높이 자동</b> 가장 높은 물건 위로 <span class="ws-num"><input type="number" id="ws-spare" min="10" max="100" step="1" inputmode="numeric" aria-label="여유 mm"> mm</span></label>
+          <label class="ws-line" id="ws-hand"><b>높이 직접</b> 작업대에서 <span class="ws-num"><input type="number" id="ws-height" min="40" max="192" step="1" inputmode="numeric" aria-label="이동 높이 mm"> mm</span></label>
+          <p id="ws-now" class="ws-now" role="status"></p>
+        </div>
+        <div data-ws-page="fast" hidden>
+          <div class="speed ws-speed"><span>이동 속도</span><button type="button" data-add="-10">−10</button><button type="button" data-add="-1">−1</button><input id="ws-speed" type="number" min="10" max="100" step="1" inputmode="numeric" aria-label="속도 mm/s"><button type="button" data-add="1">+1</button><button type="button" data-add="10">+10</button><span>mm/s</span></div>
+          <p class="ws-note">10~100 mm/s. 집고 놓기 직전 20 mm는 속도를 올려도 늘 20 mm/s로 천천히 갑니다.</p>
+          <label class="ws-line"><input type="checkbox" id="ws-open-go"> <b>벌어진 신호가 오면 바로 출발</b></label>
+          <p class="ws-note">끄면 물건을 놓고 신호가 와도 정해진 시간을 다 기다립니다.</p>
+        </div>
+      </section>
     </figure>
     <section class="pane op-list">
       <header><h2 id="op-list-title">작업 목록</h2><button type="button" id="reg-open" class="btn">물건 등록</button></header>
@@ -159,8 +174,7 @@
       <p id="busy" class="bar-busy" hidden><svg class="ic"><use href="#i-run"/></svg><span id="busy-text">실행 중</span></p>
       <p id="summary" class="hint" aria-live="polite"></p>
       <form id="speed" class="speed" aria-label="로봇 이동 속도">
-        <span>속도</span><button type="button" data-add="-10">−10</button><button type="button" data-add="-1">−1</button><input id="speed-in" type="number" min="10" max="100" step="1" inputmode="numeric" aria-label="속도 mm/s"><button type="button" data-add="1">+1</button><button type="button" data-add="10">+10</button><span>mm/s</span>
-      <label class="one-photo" title="켜면 사진 한 장으로 연달아 옮겨 빠르지만, 그리퍼가 물건을 놓지 못해도 마지막에야 압니다"><input id="one-photo" type="checkbox"> 한 번 찍고 연달아</label></form>
+        <span>속도</span><button type="button" data-add="-10">−10</button><button type="button" data-add="-1">−1</button><input id="speed-in" type="number" min="10" max="100" step="1" inputmode="numeric" aria-label="속도 mm/s"><button type="button" data-add="1">+1</button><button type="button" data-add="10">+10</button><span>mm/s</span></form>
     </nav>
   <!-- 작업 설정: 물체 추가, 물체마다 놓을 자리 -->
   <section id="sub-set" class="sub setup">

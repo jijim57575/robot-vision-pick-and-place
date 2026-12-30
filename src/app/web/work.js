@@ -170,11 +170,11 @@ function paint() {
 
 // ---------- 작업자: 상태, 목록, 단계, 시간 ----------
 
-const STATE_TEXT = { tall: "높이 모름", todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", shape: "둥글지 않음", blocked: "못 집음", aside: "비켜 놓기", size: "크기 안 맞음", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
-const STATE_HELP = { shape: "둥근 물건만 잡습니다. 빼 주세요", blocked: "옆 물건과 떨어뜨려 놓으세요", tall: "「물건 등록」에서 높이를 적어 주세요", close: "로봇에서 먼 쪽으로 옮기세요", aside: "→ 빈 곳에 잠깐", size: "지금 그리퍼로 잡을 수 없어요", unknown: "「물건 등록」에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
+const STATE_TEXT = { tall: "높이 모름", todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", shape: "둥글지 않음", blocked: "못 집음", aside: "비켜 놓기", size: "크기 안 맞음", off: "안 옮김", full: "빈자리 없음", nospot: "칸을 안 정함", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
+const STATE_HELP = { shape: "둥근 물건만 잡습니다. 빼 주세요", blocked: "옆 물건과 떨어뜨려 놓으세요", tall: "「물건 등록」에서 높이를 적어 주세요", close: "로봇에서 먼 쪽으로 옮기세요", aside: "→ 빈 곳에 잠깐", size: "지금 그리퍼로 잡을 수 없어요", unknown: "「물건 등록」에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", nospot: "주문하면 칸이 정해져요. 주문 없이 옮기려면 「설정」에서 고르세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
 
 function drawList() {
-  const rank = (o) => (work.moving === o.n ? 0 : { shape: 2, blocked: 2, todo: 1, aside: 1, extra: 4, size: 2, tall: 2, full: 2, unknown: 2, edge: 2, close: 2, placed: 3, off: 4 }[o.state]);
+  const rank = (o) => (work.moving === o.n ? 0 : { shape: 2, blocked: 2, todo: 1, aside: 1, extra: 4, size: 2, tall: 2, full: 2, nospot: 2, unknown: 2, edge: 2, close: 2, placed: 3, off: 4 }[o.state]);
   const rows = [...(work.view.objects || [])].sort((a, b) => rank(a) - rank(b));
   $("#op-items").replaceChildren(...(rows.length ? rows.map((o) => {
     const item = itemOf(o.item), now = work.moving === o.n, dot = el("span", { className: "dot" });
@@ -363,12 +363,12 @@ function opPrepared(data) {
     return closeOrder();
   }
   if (data.ok) return state.cont ? undefined : opResult("ok", "물체를 찾았습니다", ["「설정」 화면에서 한 단계씩 실행하는 중입니다"]);
-  const left = (work.view.objects || []).filter((o) => ["unknown", "tall", "size", "shape", "blocked", "full", "edge", "close"].includes(o.state));
+  const left = (work.view.objects || []).filter((o) => ["unknown", "tall", "size", "shape", "blocked", "full", "nospot", "edge", "close"].includes(o.state));
   if (data.done) {
     setStep(work.done ? 6 : -1);
     if (left.length) {
       const kind = left.find((o) => o.state === "unknown") || left[0];
-      const say = { tall: ["높이를 모르는 물건이 있어요", "「물건 등록」에서 다시 등록하며 높이를 적어 주세요"], unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하세요. 이미 등록한 물건이면 그 이름을 고르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], shape: ["둥글지 않은 물건이 있어요", "3지 그리퍼는 둥근 물건만 잡습니다. 빼고 「계속하기」를 누르세요"], blocked: ["옆 물건 때문에 못 집은 물건이 있어요", "물건 사이를 띄우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
+      const say = { tall: ["높이를 모르는 물건이 있어요", "「물건 등록」에서 다시 등록하며 높이를 적어 주세요"], unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하세요. 이미 등록한 물건이면 그 이름을 고르세요"], nospot: ["놓을 칸을 정하지 않은 물건이 있어요", "주문하면 칸이 저절로 정해집니다. 주문 없이 옮기려면 「설정」에서 칸을 고르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], shape: ["둥글지 않은 물건이 있어요", "3지 그리퍼는 둥근 물건만 잡습니다. 빼고 「계속하기」를 누르세요"], blocked: ["옆 물건 때문에 못 집은 물건이 있어요", "물건 사이를 띄우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
       startLabel("계속하기");
       if (kind.state === "full" && kind.block) return opResult("warn", `${kind.name}: ${kind.block[0]} 칸 옆에 ${kind.block[1]}가 있어요`, [`${kind.block[1]}를 칸에서 멀리 옮기고 「계속하기」를 누르세요`]);
       return opResult("warn", say[0], [say[1]]);
@@ -836,7 +836,8 @@ const SPEED_ASK = 50;  // 이보다 빠르게 올릴 때는 한 번 확인한다
 function showSpeed(v) {
   if (v == null) return;
   work.speed = v;
-  $("#speed-in").value = v;
+  $("#speed-in").value = $("#ws-speed").value = v;
+  showSum();
 }
 
 /** 속도를 바꾼다. 지금보다 빠르고 SPEED_ASK를 넘으면 한 번 확인한다. 움직이는 중에는 바꾸지 않는다. */
@@ -849,6 +850,61 @@ async function setSpeed(want) {
   if (data.ok) { state.plan = null; work.speedOk = Math.max(work.speedOk || 0, v); }
   showSpeed(data.ok ? data.speed : work.speed);
   return refreshButtons();
+}
+
+// ---------- 작업자 설정: 옮길 때 높이와 속도 ----------
+
+/** 접어 둔 버튼에 지금 값만 한 줄로 보인다. */
+function showSum() {
+  const c = work.carry;
+  $("#ws-sum").textContent = [work.speed && `${work.speed} mm/s`, c && (c.auto ? "높이 자동" : `높이 ${c.height_mm} mm`)].filter(Boolean).join(" · ");
+}
+
+function showCarry(c) {
+  if (!c.ok) return;
+  work.carry = c;
+  const mm = (v) => (v ? `${Number(v).toFixed(1)} mm` : "—");
+  const here = c.items.filter((i) => i.here), rows = here.length ? here : c.items;
+  $("#ws-items").replaceChildren(...rows.slice(0, 6).map((i) => el("tr", {}, el("td", { textContent: i.name }), el("td", { className: "num", textContent: mm(i.seen_mm) }), el("td", { className: "num", textContent: mm(i.known_mm) }))));
+  $("#ws-auto").checked = c.auto;
+  $("#ws-spare").value = c.spare_mm;
+  $("#ws-height").value = c.height_mm;
+  $("#ws-spare").disabled = !c.auto;
+  $("#ws-height").disabled = c.auto;
+  $("#ws-hand").classList.toggle("off", c.auto);
+  $("#ws-open-go").checked = c.open_go;
+  const low = !c.auto && c.top_mm !== null && c.now_mm > c.height_mm;
+  $("#ws-now").textContent = c.top_mm === null ? `사진이 없거나 높이를 모르는 물건이 있으면 원래 높이(${c.normal_mm} mm)로 옮깁니다.`
+    : `가장 높은 곳 ${c.top_mm} mm → 작업대에서 ${c.now_mm} mm로 이동.${low ? " 물건에 닿지 않게 올렸습니다." : ""}${c.saved_s >= 0.5 ? ` 한 개에 약 ${Math.round(c.saved_s)}초 줄어듭니다.` : ""}`;
+  showSum();
+}
+
+const loadCarry = async () => showCarry(await api("/api/carry"));
+
+async function saveCarry(change) {
+  if (state.busy || state.cont) { showCarry(work.carry); return showAlarm("로봇이 움직이는 중에는 바꿀 수 없습니다. 정지한 뒤 바꾸세요."); }
+  const lower = change.auto === true || (change.height_mm && change.height_mm < work.carry.height_mm);
+  if (state.real && lower && !work.lowOk && !(await confirmDialog("물건을 낮게 들고 옮깁니다", "사진에 보이는 가장 높은 물건을 기준으로 잡습니다. 사진 밖에 있는 물건은 모릅니다.", ["검은 테두리 둘레 10 cm 안의 공구와 약통을 치웠습니다", "비상정지에 손을 올린 사람이 있고, 첫 한 개는 지켜봅니다"], "낮게 옮기기"))) return showCarry(work.carry);
+  const data = await api("/api/carry/save", change);
+  if (data.ok) { state.plan = null; if (lower) work.lowOk = true; }
+  showCarry(data.ok ? data : work.carry);
+  return refreshButtons();
+}
+
+function wireCarry() {
+  const open = (yes) => { $("#ws").hidden = !yes; $("#ws-open").setAttribute("aria-expanded", String(yes)); if (yes) loadCarry(); };
+  $("#ws-open").addEventListener("click", () => open($("#ws").hidden));
+  $("#ws-shut").addEventListener("click", () => open(false));
+  document.querySelectorAll("[data-ws]").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll("[data-ws]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    document.querySelectorAll("[data-ws-page]").forEach((p) => { p.hidden = p.dataset.wsPage !== b.dataset.ws; });
+  }));
+  $("#ws-auto").addEventListener("change", (e) => saveCarry({ auto: e.target.checked }));
+  $("#ws-spare").addEventListener("change", (e) => saveCarry({ spare_mm: Number(e.target.value) }));
+  $("#ws-height").addEventListener("change", (e) => saveCarry({ height_mm: Number(e.target.value) }));
+  $("#ws-open-go").addEventListener("change", (e) => saveCarry({ open_go: e.target.checked }));
+  $("#ws-speed").addEventListener("change", (e) => setSpeed(e.target.value));
+  loadCarry();
 }
 
 // ---------- 관리자 ----------
@@ -963,6 +1019,7 @@ function wireWork() {
   api("/api/state").then((s) => showSpeed(s.speed));
   $("#speed").addEventListener("submit", (e) => { e.preventDefault(); $("#speed-in").blur(); });  // 값이 바뀌면 change가 저장한다
   $("#speed-in").addEventListener("change", (e) => setSpeed(e.target.value));
+  wireCarry();
   document.querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () => setSpeed(work.speed + Number(b.dataset.add))));
   $("#cal-skip").addEventListener("click", () => calStep(2));
   $("#cal-next").addEventListener("click", () => showSub("set"));
@@ -983,7 +1040,7 @@ function wireWork() {
     const data = await api("/api/job/column", {});
     if (!data.ok) return setSay(data.reason, "fail");
     await loadJob(data);
-    return setSay("오른쪽에 1·2·3번 칸을 만들고 물건을 한 칸씩 배정했습니다", "ok");
+    return setSay("오른쪽에 1·2·3번 칸을 만들고, 사진에 보이는 물건부터 한 칸씩 배정했습니다", "ok");
   });
   showView(location.hash.slice(1));
   showSub("set");
