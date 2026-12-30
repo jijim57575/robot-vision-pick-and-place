@@ -565,6 +565,8 @@ class App:
                     break
             if not p["ok"]:  # 집을 수 있는 것이 더 없다. 처음 막힌 까닭을 알린다
                 p, (base, found) = first, seen
+        if p.get("fingers"):
+            p["fingers"] = self._finger_marks(p["fingers"])
         return {**p, "stage": "" if p["ok"] else "경로", "stages": stages, "target": found, "base": base, "moved": self.moved}
 
     def _plan(self, dest: dict | None) -> dict:
@@ -688,6 +690,19 @@ class App:
                 who = t["who"] or next((o["name"] for o in view["objects"] if o is not mine and near(o)), "높은 물건")
                 p["raw"], p["jaws"] = p["reason"], {"rows": [{"no": 0, "bad": True, "corner": [], "hit": at}], "at": [mine["u"], mine["v"]], "mine": mine["name"], "who": who, "part": t["part"]}
         return p
+
+    def _finger_marks(self, found: dict | None) -> dict | None:
+        """이번 경로의 손가락 자리를 사진 위 픽셀로 바꾼다. 놓을 칸은 위치 보정 전 자리로 되돌려 그린다."""
+        if not found:
+            return None
+        eye = job.Eye(self.root)
+        out = {k: found[k] for k in ("room_mm", "far", "turn") if k in found}
+        for key in ("pick", "place"):
+            x, y = found[key]["at"]
+            dx, dy = (0.0, 0.0) if key == "pick" else [a - b for a, b in zip(eye.seen(x, y), (x, y))]
+            spot = lambda x, y: [round(v, 1) for v in eye.to_pixel(x + dx, y + dy, found["z_mm"])]  # noqa: E731, B023
+            out[key] = {"at": spot(x, y), "jaws": [[spot(*c) for c in j] for j in found[key]["jaws"]]}
+        return out
 
     def _touching(self, why: str) -> dict:
         """그리퍼 손가락이 무엇에 닿는지. 사진에 그릴 손가락 자리(px)와, 어느 물건을 어느 쪽으로 옮기면 되는지를 돌려준다."""

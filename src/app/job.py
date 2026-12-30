@@ -49,6 +49,7 @@ LESSON_MAX, LESSON_FAR = 12, (40.0, 20.0)  # 물건마다 모아 두는 학습 �
 GRIP_MM = (36.0, 76.0)  # 이 그리퍼로 잡을 수 있는 짧은 변의 최소, 긴 변의 최대. 대기 2번(43.7 mm)으로 벌리면 안쪽이 81.5 mm다
 COLOR_MAX = 13.0  # 밝기를 맞춘 뒤에도 등록한 색과의 차이가 이보다 크면 모르는 물체
 LIGHT_L = 50.0  # 색을 비교할 때 맞추는 밝기
+GRAY_AB, GRAY_FREE = 10.0, 15.0  # 둘 다 무채색이면 밝기 차이를 이만큼만 봐준다. 회색 3D 출력물(밝기 46~60)을 검정 테이프(4~27)로 봤다(12/30)
 LIGHT_FREE = 30.0  # 밝기가 이만큼 다른 것까지는 조명 차이로 본다. 같은 주황 테이프가 작업대 왼쪽에서 27, 오른쪽에서 52로 찍혔다
 # 위치 보정을 하기 전에만 쓴다. 로봇이 (x, y)에 놓은 테이프가 사진 계산에서는 이만큼 옆에 보인다. 실제 사진의 테이프 두 개로 쟀다: (+9.9, +1.8), (+11.0, +1.4)
 SEEN_MM = (10.5, 1.6)
@@ -329,7 +330,9 @@ def same_light(lab: list[float]) -> tuple[float, float]:
 
 def color_gap(one: list[float], two: list[float]) -> float:
     """두 색의 차이. 밝기는 조명 때문에 바뀌므로 LIGHT_FREE를 넘는 만큼만 더한다."""
-    return math.dist(same_light(one), same_light(two)) + max(0.0, abs(one[0] - two[0]) - LIGHT_FREE)
+    a, b = same_light(one), same_light(two)
+    free = GRAY_FREE if max(math.hypot(*a), math.hypot(*b)) < GRAY_AB else LIGHT_FREE  # 검정과 회색은 색으로 못 가르고 밝기만 다르다
+    return math.dist(a, b) + max(0.0, abs(one[0] - two[0]) - free)
 
 
 def match(job: dict, label: int, color: list[float], size: list[float] | None = None, flat: bool = False) -> dict | None:

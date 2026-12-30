@@ -210,6 +210,7 @@ async function continuous(ask) {
         opResult("fail", `${twice.item}: 두 번 해도 못 담았어요`, [twice.why], twice.all);
         break;
       }
+      if (!(await lookFirst())) { opResult("warn", "집지 않고 멈췄어요", ["물건을 옮기고 「계속하기」를 누르세요"]); break; }
       $("#estop").checked = true;
       state.lastOk = false;
       await go(true);  // 연속 모드는 회마다 묻지 않는다

@@ -62,6 +62,7 @@
         <p id="op-todo" class="op-todo"></p>
       </div>
       <button type="button" id="op-more" class="btn btn-ghost-dark" hidden>자세히</button>
+      <button type="button" id="op-look-ok" class="btn btn-go" hidden>이대로 집기</button><button type="button" id="op-look-no" class="btn" hidden>그만</button>
       <button type="button" id="op-shut" class="btn btn-ghost-dark" hidden>닫기</button>
       <div class="op-meter"><p><strong id="op-done">0</strong> / <span id="op-all">0</span>개</p><progress id="op-bar" value="0" max="1" aria-label="옮긴 비율"></progress></div>
       <p class="op-clock"><span>택타임(한 개)</span><strong id="op-takt">—</strong></p>
@@ -69,7 +70,7 @@
       <p class="op-clock"><span>걸린 시간</span><strong id="op-clock">0:00</strong></p>
     </section>
     <figure class="pane op-cam">
-      <figcaption>카메라가 본 작업대 <span id="op-cam-note"></span></figcaption>
+      <figcaption>카메라가 본 작업대 <span id="op-cam-note"></span><label class="see-jaws"><input type="checkbox" id="see-jaws"> 움직이기 전에 손가락 자리 보기</label></figcaption>
       <svg id="op-map" class="map" role="img" aria-label="카메라 사진과 물체, 놓을 자리"></svg>
     </figure>
     <figure class="pane op-twin">
