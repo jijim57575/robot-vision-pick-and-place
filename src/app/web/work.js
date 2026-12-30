@@ -873,6 +873,7 @@ function showCarry(c) {
   $("#ws-height").disabled = c.auto;
   $("#ws-hand").classList.toggle("off", c.auto);
   $("#ws-open-go").checked = c.open_go;
+  $("#ws-ahead").checked = c.ahead;
   const low = !c.auto && c.top_mm !== null && c.now_mm > c.height_mm;
   $("#ws-now").textContent = c.top_mm === null ? `사진이 없거나 높이를 모르는 물건이 있으면 원래 높이(${c.normal_mm} mm)로 옮깁니다.`
     : `가장 높은 곳 ${c.top_mm} mm → 작업대에서 ${c.now_mm} mm로 이동.${low ? " 물건에 닿지 않게 올렸습니다." : ""}${c.saved_s >= 0.5 ? ` 한 개에 약 ${Math.round(c.saved_s)}초 줄어듭니다.` : ""}`;
@@ -903,6 +904,7 @@ function wireCarry() {
   $("#ws-spare").addEventListener("change", (e) => saveCarry({ spare_mm: Number(e.target.value) }));
   $("#ws-height").addEventListener("change", (e) => saveCarry({ height_mm: Number(e.target.value) }));
   $("#ws-open-go").addEventListener("change", (e) => saveCarry({ open_go: e.target.checked }));
+  $("#ws-ahead").addEventListener("change", (e) => saveCarry({ ahead: e.target.checked }));
   $("#ws-speed").addEventListener("change", (e) => setSpeed(e.target.value));
   loadCarry();
 }

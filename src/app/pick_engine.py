@@ -41,16 +41,22 @@ from types import ModuleType
 import numpy as np
 
 
-_T0 = [0.0, 0.0]  # 노드별 시간 출력 (시작, 직전)
+_T0, _T0_AHEAD = [0.0, 0.0], [0.0, 0.0]  # 노드별 시간 출력 (시작, 직전). 뒤의 것은 로봇이 움직이는 동안 미리 계산할 때 쓴다
+AHEAD_NAME = "ahead"  # 다음 물건을 미리 계산하는 스레드 이름
+
+
+def thinking_ahead() -> bool:
+    """지금 이 줄을 미리 계산하는 스레드가 부르는가."""
+    return threading.current_thread().name == AHEAD_NAME
 
 
 def _lap(label: str, reset: bool = False) -> None:
-    now = time.monotonic()
-    if reset or not _T0[0]:
-        _T0[0] = _T0[1] = now
-    print(f"[시간] {label}: {now - _T0[1]:.2f} s (누적 {now - _T0[0]:.2f} s)", flush=True)
-    timing_log(label, now - _T0[1])
-    _T0[1] = now
+    now, t0 = time.monotonic(), _T0_AHEAD if thinking_ahead() else _T0
+    if reset or not t0[0]:
+        t0[0] = t0[1] = now
+    print(f"[시간] {label}: {now - t0[1]:.2f} s (누적 {now - t0[0]:.2f} s)", flush=True)
+    timing_log(label, now - t0[1])
+    t0[1] = now
 
 
 RUN_ID = [""]  # 「촬영」 한 번마다 새 번호. 앱이 정한다
@@ -59,6 +65,7 @@ TIMING_LOG = Path(__file__).resolve().parent / "timing_log.csv"
 
 def timing_log(label: str, seconds: float) -> None:
     """[시간] 한 줄을 app/timing_log.csv에 남긴다(compare_timing.py가 읽는다). 실패해도 무시."""
+    label = f"미리 {label}" if thinking_ahead() else label
     try:
         new = not TIMING_LOG.exists()
         with TIMING_LOG.open("a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
@@ -224,6 +231,26 @@ def away() -> bool:
     return "pose" in _AWAY
 
 
+_FROM: dict = {}  # 미리 계산할 때: 로봇이 지금 하는 일을 마치고 서 있을 자세
+
+
+def _start_pose():
+    """다음 길이 시작하는 자세. 촬영 자세에서 시작하면 None."""
+    return _FROM.get("pose") or _AWAY.get("pose")
+
+
+def keep_plan() -> dict:
+    """방금 만든 경로를 꺼내 따로 둔다. put_plan으로 되돌리기 전에는 로봇이 이 경로로 움직이지 않는다."""
+    kept = dict(_latest)
+    _latest.clear()
+    return kept
+
+
+def put_plan(kept: dict) -> None:
+    _latest.clear()
+    _latest.update(kept)
+
+
 TUCK_PRESET = 1  # 사진을 찍기 전에 그리퍼를 다물 때 쓰는 파지 위치 번호. 벌린 손가락이 사진 아래쪽에 찍혀 물건으로 보이지 않게 한다. None이면 다물지 않는다
 TUCK_SPARE_S = 0.5  # 다물었던 그리퍼가 다 벌어진 뒤 물건으로 내려가게 더 기다리는 시간(s)
 
@@ -334,8 +361,8 @@ def _check_clearance(root: Path | None, move_path: ModuleType, limits, path: lis
     last, z_top = poses[-1], limits.workspace_mm[2][1]
     if last.z_mm < z_top:
         poses.append(move_path.robot_io.Pose(last.x_mm, last.y_mm, z_top, last.rotation_deg))
-    if away():  # 앞 물건을 놓은 자리에서 바로 다음 물건으로 가는 길도 본다
-        poses.insert(0, _AWAY["pose"])
+    if _start_pose():  # 앞 물건을 놓은 자리에서 바로 다음 물건으로 가는 길도 본다
+        poses.insert(0, _start_pose())
     gap, n = clearance_checker(root, limits).along(poses, limits.home_joints_deg, limits.home_joints_deg)
     if gap < clearance.LIMIT_MM:
         what = "집을 물체" if n <= 3 else "놓을 자리"
@@ -773,7 +800,7 @@ def _check_around(root: Path | None, limits, raw: dict | None = None, depth: flo
         mine = mine | (np.hypot(points[0] - raw["x_mm"], points[1] - raw["y_mm"]) < r + 8)
         home = limits.home_pose
         cells = clearance.cells_from(points, mine, table_z, (home.x_mm, home.y_mm), home.z_mm)
-        first = 1 if away() else 0  # 앞 물건을 놓은 자리에서 시작하면 구간 번호가 하나씩 밀린다
+        first = 1 if _start_pose() else 0  # 앞 물건을 놓은 자리에서 시작하면 구간 번호가 하나씩 밀린다
         held = {"r": r, "down": max(0.0, (raw.get("height_mm") or 0.0) - (depth or 0.0)), "legs": [first + n for n in (3, 4, 5)], "wide": [first + 4]}
     hit = checker.around(boxes, cells, table_z, held)
     if hit is None:
@@ -1135,7 +1162,17 @@ class _Run:
         self.error: str | None = None
 
 
-def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, stay: bool = False) -> None:
+def _is_open(robot, gripper) -> bool:
+    """그리퍼가 이 물건에 맞는 대기 위치로 이미 벌어져 있는가. 켜진 신호와 「대기 완료」가 모두 맞을 때만 그렇다고 본다."""
+    try:
+        now = robot.status("monitor/io/digital")
+        want = dict(zip(gripper._dos, gripper._wait))
+        return now["input"][0] == 1 and all(int(now["output"][n]) == v for n, v in want.items())
+    except Exception:  # noqa: BLE001  모르면 다시 벌린다
+        return False
+
+
+def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, stay: bool = False, gripped=None) -> None:
     """gripper pick_place.py와 같은 순서: 접속, 그리퍼 접속, 홈 확인, 그리퍼 열기, 경유점 6개, 홈 복귀. Enter 확인은 화면에서 이미 받았다."""
     move_path, gripper_io = mods
     robot_io, path, limits = move_path.robot_io, p["path"], p["limits"]
@@ -1151,11 +1188,16 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
         _lap("그리퍼 연결")
         steps = {GRIP_AT: (gripper.grip, True), RELEASE_AT: (gripper.release, False)}
         run.where = "홈 포즈 확인"
+        chained = away()
         _require_start(robot_io, robot, limits, real)
         _lap("홈 포즈 확인")
-        open_for(gripper, None, p["root"])
-        _lap("그리퍼 열기 신호")
-        opened = time.monotonic()
+        if real and chained and _is_open(robot, gripper):  # 앞 물건을 놓으며 벌린 그대로다. 같은 신호를 또 보내느라 1.6초를 쓰지 않는다. 내려가기 전에 check_grip이 한 번 더 본다
+            gripper._now, opened = list(gripper._wait), 0.0
+            _lap("그리퍼가 이미 벌어져 있음")
+        else:
+            open_for(gripper, None, p["root"])
+            _lap("그리퍼 열기 신호")
+            opened = time.monotonic()
         run.started = True
         for n, (name, pose, speed) in enumerate(path, 1):
             run.where = f"경유점 {n}({name})로 가는 중"
@@ -1189,6 +1231,8 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
                     if bad:
                         raise robot_io.SafetyError(bad)
                 _lap(f"그리퍼 기다림 GRIP_WAIT_S={gripper_io.GRIP_WAIT_S}")
+                if after and gripped:
+                    gripped(path[-1][1])
         _lap("경유점 끝")
         if stay:  # 같은 사진에 옮길 물건이 더 있다. 홈으로 가지 않고 놓은 자리 위에서 기다린다
             _AWAY["pose"] = path[-1][1]
@@ -1310,9 +1354,10 @@ def _inputs_changed(move_path: ModuleType, p: dict) -> str:
         return str(e)
     return "" if same else STALE
 
-def execute(token: str, real: bool, root: Path | None = None, stay: bool = False) -> dict:
+def execute(token: str, real: bool, root: Path | None = None, stay: bool = False, gripped=None) -> dict:
     """마지막 plan의 확인 번호와 같고 아직 안 쓴 번호일 때만 로봇을 움직인다. 아니면 로봇 함수를 하나도 부르지 않는다.
 
+    gripped가 있으면 물건을 집은 뒤, 놓고 나서 서 있을 자세를 넣어 한 번 부른다.
     번호는 이 호출에서 바로 버린다(실패해도 다시 plan해야 한다). 5번에서 그리퍼를 열 때 그 자리에 물체를 놓았다고 적는다(뒤에 멈춰도 남는다).
     """
     p = _latest
@@ -1330,7 +1375,7 @@ def execute(token: str, real: bool, root: Path | None = None, stay: bool = False
     if changed:
         return {"ok": False, "reason": f"{changed} 로봇은 움직이지 않았습니다.", "completed": False, "slot": p["slot"]}
     run = _Run()
-    _drive(mods, p, real, run, stay)
+    _drive(mods, p, real, run, stay, gripped)
     if run.started:
         _write_log(p, real, run)
     obj = {"name": p["cls"], "x_mm": p["target"]["x_mm"], "y_mm": p["target"]["y_mm"]}  # 로봇이 가려던 물체 자리(오프셋을 더한 값)
