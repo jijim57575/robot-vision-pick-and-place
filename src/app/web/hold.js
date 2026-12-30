@@ -27,6 +27,7 @@ async function holdRun(text, path, body) {
 async function holdStart() {
   if (state.busy || state.cont) return;
   const now = await api("/api/hold");
+  if (!now.on && !(await gripChecked())) return;
   if (!now.on && !(await confirmDialog("로봇이 물건 앞까지 내려갑니다", "그리퍼를 벌린 채 잡는 높이에서 멈춥니다. 물건은 잡지 않습니다.", ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "맞출 물건이 작업대에 있고 놓을 칸이 정해져 있습니다"], "네, 내려갑니다"))) return;
   $("#hold").showModal();
   $("#hold-stop").hidden = Boolean(now.on);  // 내려가는 동안에만 쓸모가 있다

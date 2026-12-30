@@ -1239,6 +1239,8 @@ class App:
         why = pick_engine.jaw(self.root, self.real, n if shut else None, None if shut else n)
         if why:
             raise Reply(f"그리퍼를 {'닫지' if shut else '벌리지'} 못했습니다: {why}")
+        if not shut and pick_engine.JAW_SAID[0].startswith("그리퍼가 보낸 신호"):  # 오류 없이 벌렸으면 다시 묻지 않는다
+            self._doubt_path().unlink(missing_ok=True)
         return {"ok": True, "reason": f"파지위치 {n}번 신호({pick_engine.preset_dos(n, self.root)})를 보내고 껐습니다. {pick_engine.JAW_SAID[0]}" if shut else f"벌리는 신호를 보내고 껐습니다. {pick_engine.JAW_SAID[0]}"}
 
     def hold_state(self, _body: dict) -> dict:
