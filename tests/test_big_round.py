@@ -78,12 +78,17 @@ class WideOpen(unittest.TestCase):
         self.gripper = self.io.RealGripper(self.robot, (0, 1, 2, 3), 1, 2)
 
     def test_thick_item(self) -> None:
-        """다물고 → 대기 2번으로 벌리고 → 파지 2번으로 잡고 → 놓을 때는 대기 1번."""
+        """대기 1번 → 대기 2번으로 더 벌리고 → 파지 2번으로 잡고 → 놓을 때는 대기 1번."""
         g, w = self.io.GRIP_SIGNALS, self.io.WAIT_SIGNALS
         pick_engine.open_for(self.gripper, 2, SRC)
         self.gripper.grip()
         self.gripper.release_once()
-        self.assertEqual(self.robot.sent, [g[1], w[2], g[2], w[1]])
+        self.assertEqual(self.robot.sent, [w[1], w[2], g[2], w[1]])
+
+    def test_open_never_closes(self) -> None:
+        """「그리퍼 열기」는 고른 번호의 벌리는 신호 하나만 보낸다."""
+        pick_engine.open_for(self.gripper, 2, SRC, first=False)
+        self.assertEqual(self.robot.sent, [self.io.WAIT_SIGNALS[2]])
 
     def test_tape_is_unchanged(self) -> None:
         pick_engine.open_for(self.gripper, 1, SRC)

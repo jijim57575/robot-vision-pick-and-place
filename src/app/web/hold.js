@@ -50,7 +50,7 @@ $("#hold-close").addEventListener("click", async () => {
 });
 document.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", async () => {
   const n = Number(b.dataset.open);
-  if ((await holdRun("벌리는 중입니다. 번호를 바꿀 때는 한 번 닫았다가 벌립니다", "/api/hold/do", { act: "open", value: n })).ok) holdSay(`대기위치 ${n}번 신호를 보냈습니다. 눈으로 보고 덜 벌어졌으면 JRT 프로그램에서 ${n}번에 저장된 값을 확인하세요`);
+  if ((await holdRun("벌리는 중입니다", "/api/hold/do", { act: "open", value: n })).ok) holdSay(`대기위치 ${n}번 신호를 보냈습니다. 눈으로 보고 덜 벌어졌으면 JRT 프로그램에서 ${n}번에 저장된 값을 확인하세요`);
 }));
 $("#hold-save").addEventListener("click", async () => {
   const d = await holdRun("저장하는 중입니다", "/api/hold/save", { grip: Number($("#hold-grip").value) });

@@ -262,7 +262,7 @@ def jaw(root: Path | None, real: bool, preset: int | None = None, wait: int = 1)
     try:
         gripper = connect_gripper(real, limits, robot, root, preset=preset)
         if preset is None:
-            open_for(gripper, wait, root, first=wait != 1)
+            open_for(gripper, wait, root, first=False)
         else:
             gripper.grip()
         time.sleep(gripper_wait_s(root))
@@ -347,14 +347,12 @@ def use_preset(gripper, preset: int | None, root: Path | None = None) -> None:
 
 
 def open_for(gripper, wait: int, root: Path | None, first: bool = True) -> None:
-    """대기 위치 wait번으로 벌린다. 이 그리퍼는 벌린 상태에서 다른 벌림 번호로 바로 가지 않을 수 있어, 1번이 아니면(first) 빈 그리퍼를 한 번 다문 뒤 벌린다."""
+    """대기 위치 wait번으로 벌린다. 닫는 신호는 보내지 않는다. first면(집으러 가기 전) 늘 되던 1번으로 먼저 벌리고 2번으로 더 벌린다. 2번 신호를 그리퍼가 놓쳐도 닫힌 채 물건으로 내려가지 않는다."""
     if wait != 1 and hasattr(gripper, "_wait"):
-        g, keep = _load_gripper_io(root), gripper._grip
+        g = _load_gripper_io(root)
         if first:
-            gripper._grip = g.GRIP_SIGNALS[TUCK_PRESET or 1]
-            gripper.grip()
+            gripper.release_once()
             time.sleep(gripper_wait_s(root))
-            gripper._grip = keep
         gripper._wait = g.WAIT_SIGNALS[wait]
         print(f"그리퍼를 대기 {wait}번으로 벌립니다.")
         gripper.release_once()
@@ -451,9 +449,6 @@ def hold_do(act: str, value: float = 0) -> str:
             time.sleep(wait)
             _signals_off()
         elif act == "open":
-            if value and value != h["wait"] and not h["closed"]:  # 벌린 상태에서는 다른 대기 번호로 바로 가지 않는다. 이 물건의 파지 번호로 한 번 닫고 벌린다
-                h["gripper"].grip()
-                time.sleep(wait)
             h["wait"] = int(value) or h["wait"]
             open_for(h["gripper"], h["wait"], h["root"], first=False)
             time.sleep(wait)
