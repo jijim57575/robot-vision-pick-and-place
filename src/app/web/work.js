@@ -842,8 +842,19 @@ async function loadRuns() {
   $("#mg-runs").replaceChildren(...(data.runs.length ? [...data.runs].reverse().map((r) => el("tr", {},
     el("td", { textContent: r.time }), el("td", { textContent: r.item || "—" }), el("td", { textContent: r.slot || "—" }),
     el("td", {}, resultMark(r)),
-    el("td", { className: "num", textContent: `${r.seconds.toFixed(1)}초` }), el("td", { className: "why", textContent: r.reason.split("\n")[0] })))
+    el("td", { className: "num", textContent: `${r.seconds.toFixed(1)}초` }), whyCell(r)))
     : [el("tr", {}, el("td", { colSpan: 6, className: "empty", textContent: "아직 옮긴 물체가 없습니다." }))]));
+}
+
+/** 「멈춘 이유」 칸. 오류 모음에 남은 줄이면 그때 사진을 여는 단추를 붙인다. */
+function whyCell(r) {
+  const cell = el("td", { className: "why", textContent: r.reason.split("\n")[0] });
+  if (r.err) {
+    const go = el("button", { type: "button", className: "btn", textContent: "사진" });
+    go.addEventListener("click", () => errorOpen(r.err));
+    cell.append(go);
+  }
+  return cell;
 }
 
 // ---------- 시작 ----------

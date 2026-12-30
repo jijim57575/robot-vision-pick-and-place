@@ -27,6 +27,7 @@ src/app/order_now.json
 src/app/lessons/
 src/vision/captures/left_uv.json
 src/app/photos/
+src/app/errors/
 src/app/learn.log
 src/vision/model_*.pt
 src/app/photos.index*

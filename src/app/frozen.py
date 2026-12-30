@@ -5,6 +5,7 @@
 """
 
 import re
+from datetime import datetime
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -33,6 +34,12 @@ def _source(path: Path) -> bytes | None:
         if now:
             data = TARGET.sub(now.group(0), data, count=1)
     return data
+
+
+def version() -> str:
+    """켤 때 기억한 코드 가운데 가장 새 파일의 때(예: 12/30 09:16). 어느 버전에서 난 오류인지 가린다."""
+    times = [k[0] for k in _kept.values()]
+    return f"{datetime.fromtimestamp(max(times) / 1e9):%m/%d %H:%M}" if times else ""
 
 
 def keep() -> None:

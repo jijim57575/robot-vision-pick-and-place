@@ -58,6 +58,8 @@ HOST = "127.0.0.1"
 PORT = 8765
 LEARN_MIN = 4  # 학습에 필요한 사진 수. vision/learn.py의 MIN_LESSONS와 같다
 PACK_MAX = 400 * 1024 * 1024  # 「가져오기」로 받는 파일의 크기 상한
+ERROR_KEY = re.compile(r"\d{8}/\d{6}_\d{1,2}")
+ODD_STATES = ("unknown", "edge", "tall", "size", "shape")  # 못 알아봤거나 이대로는 못 집는 물건
 PACK_NAME = re.compile(r"(lessons|photos/\d{8})/[0-9_a-z]{1,40}\.(jpg|png|json)")
 BODY_MAX = 64 * 1024
 OBJECT_MM = 3.0  # 연습 장면 지우기: 바닥보다 이만큼 높거나 depth가 빈 픽셀을 물체로 본다
@@ -190,6 +192,7 @@ class App:
         self.hold_item: str | None = None  # 그리퍼를 맞추는 물건 id
         self.auto: dict = {}  # 자동 촬영 진행: 물건, 자리, 로봇이 놓은 곳, 모은 사진 수
         self.cal: dict = {}  # 위치 보정 진행 상태
+        self.born, self.odd_shot = time.time(), 0.0  # 앱을 켠 때, 오류 모음에 마지막으로 남긴 사진의 시각
         self.runs: list[dict] = []  # 앱을 켠 뒤 「동작」 한 번마다 한 줄. 작업자·「작업 기록」 화면이 쓴다
 
     # ---------- 경로·파일 ----------
@@ -543,12 +546,81 @@ class App:
         for name in ("left_uv.json", "skip_uv.json"):
             (self.root / "vision" / "captures" / name).unlink(missing_ok=True)
 
-    def drop_old(self) -> None:
-        """앱을 켤 때, 앱을 끄기 전 사진으로 내린 판단을 버린다. 옛 버전이 틀리게 본 결과가 지금 결과처럼 보이지 않게 한다. 사진 기록(app/photos)은 그대로 둔다."""
+    def set_aside_old(self) -> None:
+        """앱을 켤 때, 앱을 끄기 전 사진의 판단을 지금 판단에서 뺀다. 못 알아본 것이 있었으면 오류 모음으로 옮긴다."""
         self._new_scene()
         path = job.view_path(self.root, self.real)
+        view = self._view()
+        if any(o.get("state") in ODD_STATES for o in view.get("objects", [])):
+            self.keep_error("앱을 끄기 전 판단", self._odd_text(view), old=True)
         if path.exists():
             path.write_text("{}", encoding="utf-8")
+
+    # ---------- 오류 모음 ----------
+
+    def _odd_text(self, view: dict) -> str:
+        """사진에서 못 알아봤거나 못 집는 물건을 한 줄로."""
+        return ", ".join(f"{o['name']}: {job.STATES[o['state']]}" for o in view.get("objects", []) if o.get("state") in ODD_STATES)
+
+    def keep_error(self, kind: str, reason: str, old: bool = False) -> str:
+        """오류 하나를 그때의 사진, 판단, 프로그램 버전과 함께 app/errors에 따로 남긴다. 사람이 보는 기록이고, 앱은 물건을 알아볼 때 읽지 않는다."""
+        scene, view, now = self.image_path("scene"), self._view(), datetime.now()
+        fresh = scene.exists() and (old or scene.stat().st_mtime > self.born)  # 이번에 찍은 사진만 붙인다
+        folder = self.root / "app" / "errors" / f"{now:%Y%m%d}"
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = next(n for n in (f"{now:%H%M%S}_{k}" for k in range(100)) if not (folder / f"{n}.json").exists())
+        color = cv2.imread(str(scene)) if fresh else None
+        if color is not None:
+            cv2.imencode(".jpg", color, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tofile(str(folder / f"{stem}.jpg"))
+        rows = [{k: o.get(k) for k in ("name", "state", "size", "outline")} for o in view.get("objects", [])] if color is not None else []
+        shot = datetime.fromtimestamp(scene.stat().st_mtime) if color is not None else None
+        one = {"kind": kind, "reason": reason, "version": frozen.version(), "shot": shot and f"{shot:%m/%d %H:%M:%S}", "size": view.get("size") if rows else color is not None and [color.shape[1], color.shape[0]] or None, "objects": rows, "fixed": False, "note": ""}
+        (folder / f"{stem}.json").write_text(json.dumps(one, ensure_ascii=False), encoding="utf-8")
+        return f"{folder.name}/{stem}"
+
+    def note_reply(self, name: str, reply: dict) -> None:
+        """로봇 작업의 답을 보고, 실패했거나 못 알아본 물건이 있으면 오류 모음에 남긴다."""
+        kind = {"prepare": "찾기", "look": "찾기", "execute": "옮기기", "go_home": "홈으로 가기"}.get(name)
+        reason = str(reply.get("reason") or "")
+        if not self.real or kind is None or reply.get("done") or reply.get("need_home") or "「정지」를 눌러" in reason or reason == pick_engine.MISMATCH:
+            return
+        if name == "execute" and self.runs and not reply.get("ok") and self.runs[-1]["reason"] == reason:
+            self.runs[-1]["err"] = self.keep_error(kind, reason)
+        elif not reply.get("ok"):
+            self.keep_error({"경로": "집는 길", "칸": "칸"}.get(reply.get("stage"), kind), reason)
+        elif name in ("prepare", "look") and self._odd_text(self._view()) and self.image_path("scene").stat().st_mtime != self.odd_shot:
+            self.odd_shot = self.image_path("scene").stat().st_mtime  # 사진 한 장은 한 번만 남긴다
+            self.keep_error("못 알아봄", self._odd_text(self._view()))
+
+    def errors(self, _body: dict) -> dict:
+        """오류 모음. 새 것부터 200개."""
+        made = []
+        for path in sorted((self.root / "app" / "errors").glob("*/*.json"), reverse=True)[:200]:
+            one = _read_json(path)
+            if one:
+                d, t = path.parent.name, path.stem
+                made.append({"key": f"{d}/{t}", "time": f"{d[4:6]}/{d[6:]} {t[:2]}:{t[2:4]}:{t[4:6]}", "image": path.with_suffix(".jpg").exists(), **one})
+        return {"ok": True, "errors": made, "states": job.STATES}
+
+    def fix_error(self, body: dict) -> dict:
+        """오류 하나에 무엇을 고쳤는지 적고, 고쳤음으로 표시한다."""
+        key = str(body.get("key") or "")
+        path = self.root / "app" / "errors" / f"{key}.json"
+        one = _read_json(path) if ERROR_KEY.fullmatch(key) else None
+        if not one:
+            raise Reply("오류 기록을 찾지 못했습니다. 화면을 새로 고치세요.")
+        one.update(fixed=bool(body.get("fixed")), note=str(body.get("note") or "").strip()[:300])
+        path.write_text(json.dumps(one, ensure_ascii=False), encoding="utf-8")
+        return {"ok": True}
+
+    def errors_file(self) -> bytes:
+        """오류와 수정점을 엑셀에서 여는 표(CSV)로."""
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(["시각", "어디서", "오류", "프로그램 버전", "고쳤나", "수정한 점"])
+        safe = lambda v: "'" + v if v[:1] in ("=", "+", "-", "@") else v  # noqa: E731  엑셀이 계산식으로 읽지 않게 한다
+        w.writerows([e["time"], e["kind"], safe(e["reason"]), e["version"], "예" if e["fixed"] else "아니오", safe(e["note"])] for e in self.errors({})["errors"])
+        return out.getvalue().encode("utf-8-sig")
 
     def _table_age(self) -> str:
         """빈 작업대를 오늘 찍지 않았으면 찍은 때(예: 12월 28일 17:39). 오늘 찍었거나 연습 모드면 빈 글."""
@@ -671,6 +743,9 @@ class App:
                 continue
             x, y = job.Eye(self.root).seen(spot["x_mm"], spot["y_mm"])
             o = next((o for o in view["objects"] if o["state"] == "unknown" and o["class"] == item["class"] and math.dist((o["x_mm"], o["y_mm"]), (x, y)) < job.IN_SPOT_MM), None)
+            size = item.get("size")
+            if o and size and any(abs(a - b) > job.SIZE_TOL_MM for a, b in zip(o["size"][:2], size[:2])):
+                continue  # 크기가 다르면 다른 물건을 잘못 본 것이다. 등록한 색에 섞지 않는다
             if o and min(job.color_gap(o["sample"], s) for s in item["samples"]) <= job.LEARN_MAX:
                 item["samples"] = [*item["samples"], o["sample"]][-8:]
                 learned = True
@@ -691,6 +766,8 @@ class App:
             if last["seen"]:
                 continue
             last["reason"] = job.why_missing(view, spot, last, job.Eye(self.root))
+            if self.real:
+                last["err"] = self.keep_error("놓은 뒤 확인", f"{last['item']} → {last['slot']}: {last['reason']}")
 
     def get_runs(self, _body: dict) -> dict:
         """앱을 켠 뒤의 결과. done은 로봇이 끝까지 움직인 횟수, right는 다음 사진에서 제자리에 있는 것을 확인한 횟수다."""
@@ -2028,9 +2105,10 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state, "/api/learn": App.learn_state, "/api/auto": App.auto_state, "/api/hold": App.hold_state, "/api/grip/table": App.grip_table, "/api/around": App.around, "/api/photos": App.photos,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state, "/api/learn": App.learn_state, "/api/auto": App.auto_state, "/api/hold": App.hold_state, "/api/grip/table": App.grip_table, "/api/around": App.around, "/api/photos": App.photos, "/api/errors": App.errors,
 }
 POST_ROUTES = {
+    "/api/errors/fix": App.fix_error,
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
     "/api/restart": App.restart, "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
@@ -2092,6 +2170,10 @@ class Handler(SimpleHTTPRequestHandler):
             if reply is None:  # 예상 못 한 오류: 화면이 멈추지 않게 원문을 「자세히」로 답하고, 오류는 터미널에도 그대로 찍힌다
                 error = sys.exc_info()[1]
                 reply = (500, {"ok": False, "reason": f"앱 오류가 났습니다. 담당자에게 알려 주세요: {error}", "detail": traceback.format_exc()})
+            try:
+                self.app.note_reply(func.__name__, reply[1])
+            except Exception:  # 기록을 못 남겨도 하던 일의 답은 그대로 준다
+                traceback.print_exc()
             self._send(*reply)
 
     def do_GET(self) -> None:
@@ -2103,6 +2185,11 @@ class Handler(SimpleHTTPRequestHandler):
             self._call(GET_ROUTES[path], {}, locked=False)
         elif path == "/api/pack":
             self._file(self.app.pack(), "application/zip", f"robot_items_{datetime.now():%Y%m%d_%H%M}.zip")
+        elif path == "/api/errors/file":
+            self._file(self.app.errors_file(), "text/csv", f"errors_{datetime.now():%Y%m%d_%H%M}.csv")
+        elif path.startswith("/api/error/") and ERROR_KEY.fullmatch(path[11:]):
+            shot = self.app.root / "app" / "errors" / f"{path[11:]}.jpg"
+            self._file(shot.read_bytes(), "image/jpeg") if shot.exists() else self._send(404, {"ok": False, "reason": "사진이 없습니다."})
         elif re.fullmatch(r"/api/photo/\d{8}/\d{6}", path):
             shot = self.app.root / "app" / "photos" / f"{path[11:]}.jpg"
             self._file(shot.read_bytes(), "image/jpeg") if shot.exists() else self._send(404, {"ok": False, "reason": "사진이 없습니다."})
@@ -2191,7 +2278,7 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8")
     app = App(ROOT, real, nooffset)
     if real:
-        app.drop_old()
+        app.set_aside_old()
     pick_engine.reset_slots(ROOT)  # 앱을 켤 때 놓을 곳 기록을 비운다(놓을 곳은 비워 두고 시작)
     threading.Thread(target=app.make_clear_map, daemon=True).start()
     threading.Thread(target=app._get_worker, daemon=True).start()  # 앱을 켜는 동안 검출 모델을 미리 읽어 둔다

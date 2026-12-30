@@ -107,7 +107,7 @@
     <div id="mg-cards" class="mg-cards"></div>
     <div class="mg-body">
     <section class="pane scroll">
-      <h2>옮긴 기록 <span class="hint">앱을 켠 뒤부터. 놓은 뒤 다음 사진으로 제자리에 있는지 확인합니다</span> <button type="button" id="mg-save" class="btn btn-quiet">엑셀로 내보내기</button><button type="button" id="ph-open" class="btn btn-quiet">찍은 사진 보기</button></h2>
+      <h2>옮긴 기록 <span class="hint">앱을 켠 뒤부터</span> <button type="button" id="mg-save" class="btn btn-quiet">엑셀로 내보내기</button><button type="button" id="ph-open" class="btn btn-quiet">찍은 사진 보기</button><button type="button" id="er-open" class="btn btn-quiet">오류 모음</button></h2>
       <table class="mg-table"><thead><tr><th scope="col">시각</th><th scope="col">물체</th><th scope="col">놓은 자리</th><th scope="col">결과</th><th scope="col" class="num">걸린 시간</th><th scope="col">멈춘 이유</th></tr></thead><tbody id="mg-runs"></tbody></table>
     </section>
     <section class="pane"><h2>실패 이유</h2><ul id="mg-why" class="mg-why"></ul></section>
@@ -127,6 +127,12 @@
   </dialog>
 
   <!-- 찍은 사진 모음: 그때 앱이 무엇으로 봤는지 같이 보여 준다. 등록한 물건과 사진을 다른 노트북으로 옮기는 곳 -->
+  <dialog id="errors" class="reg photos" aria-labelledby="er-title">
+    <header><h2 id="er-title">오류 모음</h2><button type="button" id="er-close" class="btn btn-quiet">닫기</button></header>
+    <p id="er-say" class="reg-say" role="status"></p>
+    <div class="ph-body"><ol id="er-list"></ol><svg id="er-view" class="map" role="img" aria-label="오류가 났을 때 사진"></svg></div>
+    <footer class="er-foot"><label>수정한 점<input id="er-note" type="text" maxlength="300" placeholder="무엇을 고쳤는지 적으세요"></label><button type="button" id="er-fix" class="btn btn-primary">고쳤음으로 저장</button><button type="button" id="er-back" class="btn">안 고침으로 저장</button><a class="btn" href="/api/errors/file" download>엑셀로 내보내기</a></footer>
+  </dialog>
   <dialog id="photos" class="reg photos" aria-labelledby="ph-title">
     <header><h2 id="ph-title">찍은 사진</h2><button type="button" id="ph-close" class="btn btn-quiet">닫기</button></header>
     <p id="ph-say" class="reg-say" role="status"></p>
@@ -345,6 +351,7 @@
   <script src="app.js"></script>
   <script src="register.js"></script>
   <script src="photos.js"></script>
+  <script src="errors.js"></script>
   <script src="hold.js"></script>
   <script src="around.js"></script>
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
