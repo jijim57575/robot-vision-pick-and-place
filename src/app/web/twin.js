@@ -44,7 +44,22 @@ let nearOnly = new THREE.Group();  // 집는 자리·놓는 자리를 가까이 
 let playing = false;
 let drawn = 0;  // 다시 그린 횟수. 재생 중에 다시 그리면 앞 재생을 그만둔다
 
+/** 글자가 겹치지 않게 한다. 중요한 글자(rank가 작은 것)부터 자리를 주고, 겹치는 글자는 숨긴다. 「로봇 작업」 화면에는 옮길 물건, 칸, 벽·상자 이름만 보인다. */
+function tidyLabels() {
+  const simple = Boolean(view.closest("#twin-home-operator")), w = view.clientWidth, h = view.clientHeight, all = [], taken = [];
+  const shown = (o) => !o || (o.visible && shown(o.parent));
+  world.traverse((o) => { if (o.isSprite) { o.visible = true; if (shown(o.parent)) all.push(o); } });
+  eye.updateMatrixWorld();
+  all.sort((a, b) => a.userData.rank - b.userData.rank).forEach((s) => {
+    const at = s.getWorldPosition(new THREE.Vector3()).project(eye), k = h / (4 * Math.tan((eye.fov * Math.PI) / 360));
+    const x = ((at.x + 1) * w) / 2, y = ((1 - at.y) * h) / 2, dx = s.scale.x * k + 2, dy = s.scale.y * k + 1;
+    s.visible = !(simple && s.userData.rank > 1) && !taken.some((t) => Math.abs(t.x - x) < t.dx + dx && Math.abs(t.y - y) < t.dy + dy);
+    if (s.visible) taken.push({ x, y, dx, dy });
+  });
+}
+
 function render() {
+  tidyLabels();
   renderer.render(scene, eye);
 }
 
@@ -69,7 +84,7 @@ function line(points, color, dashed = false) {
 }
 
 /** 글자 판(항상 화면을 보고, 멀어져도 같은 크기). px는 그림 높이 560 px일 때 글자 판 높이. */
-function label(text, at, color = "#16222b", px = 18) {
+function label(text, at, color = "#16222b", px = 18, rank = 3) {
   const c = document.createElement("canvas");
   const g = c.getContext("2d");
   const font = '600 44px "Segoe UI", "Malgun Gothic", sans-serif';
@@ -89,6 +104,7 @@ function label(text, at, color = "#16222b", px = 18) {
   s.scale.set((height * c.width) / c.height, height, 1);
   s.position.copy(at);
   s.renderOrder = 10;
+  s.userData.rank = rank;  // 0이 가장 중요하다
   return s;
 }
 
@@ -118,7 +134,7 @@ function addBoxes(boxes, z0) {
     const body = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: high, bevelEnabled: false }), mat("#c98a2b", { transparent: true, opacity: 0.35 }));
     body.position.z = z0;
     const mid = [0, 1].map((k) => b.corners.reduce((sum, c) => sum + c[k], 0) / b.corners.length);
-    world.add(body, label(b.name, new THREE.Vector3(mid[0], mid[1], z0 + high + 25), "#8a5a00", 15));
+    world.add(body, label(b.name, new THREE.Vector3(mid[0], mid[1], z0 + high + 25), "#8a5a00", 16, 1));
   });
 }
 
@@ -236,7 +252,7 @@ function placeTool(pose, what) {
     world.remove(tool.userData.text);
     tool.userData.text.material.map.dispose();
   }
-  tool.userData.text = label(`${gripper ? "손가락 끝" : "툴 끝"} · ${what}`, new THREE.Vector3(pose[0], pose[1], pose[2] + 70), COLORS.tool);
+  tool.userData.text = label(`${gripper ? "손가락 끝" : "툴 끝"} · ${what}`, new THREE.Vector3(pose[0], pose[1], pose[2] + 70), COLORS.tool, 18, 2);
   world.add(tool.userData.text);
   tool.userData.what = what;
 }
@@ -345,7 +361,7 @@ function addCamera(d, z0) {
   const body = new THREE.Mesh(new THREE.BoxGeometry(90, 60, 50), mat(COLORS.camera));
   body.matrixAutoUpdate = false;
   body.matrix.makeBasis(right, down, look).setPosition(p);
-  const text = label(cam.on_wrist ? "카메라 (손목)" : "카메라 (고정)", p.clone().add(new THREE.Vector3(0, 0, 80)), COLORS.camera);
+  const text = label(cam.on_wrist ? "카메라 (손목)" : "카메라 (고정)", p.clone().add(new THREE.Vector3(0, 0, 80)), COLORS.camera, 18, 2);
   world.add(body, text);
   if (cam.on_wrist && model && d.home_joints) {  // 촬영 대기 자세에서 6번 축 앞 링크가 본 카메라 자리
     wristCam = { body, text, local: linkFrames(model.dh, d.home_joints)[5].invert().multiply(body.matrix) };
@@ -393,7 +409,7 @@ function addObjects(objects, z0) {
     const m = new THREE.Mesh(shapeOf(o.long_mm ?? o.size_mm * 1.4, o.short_mm ?? o.size_mm * 0.7, h, o.round), mat(color, { transparent: !o.target, opacity: o.target ? 1 : 0.8 }));
     m.position.set(o.x_mm, o.y_mm, z0 + h / 2);
     m.rotation.z = (o.yaw_deg * Math.PI) / 180;
-    const text = label(o.target ? `목표 · ${o.class} ${o.score.toFixed(2)}` : o.class, new THREE.Vector3(o.x_mm, o.y_mm, z0 + h + 25), color, o.target ? 19 : 13);
+    const text = label(o.name || o.class, new THREE.Vector3(o.x_mm, o.y_mm, z0 + h + 25), color, o.target ? 20 : 13, o.target ? 0 : 4);
     world.add(m, text);
     m.updateMatrix();
     if (o.target) held = { box: m, text, at: m.position.clone(), yaw: m.rotation.z, up: h / 2 + 25, homeInv: m.matrix.clone().invert() };
@@ -435,7 +451,7 @@ function addGrasp(grasp, g) {
       pad(open, 0.3);
       pad(jaw.touch_mm, 0.85);
       world.add(line([out(open, spot.z_mm), out(jaw.touch_mm, spot.z_mm)], color));
-      nearOnly.add(label(`턱 ${jaw.no}`, out(open + g.thick_mm + 22, spot.z_mm + g.jaw_length_mm), color, 20));
+      nearOnly.add(label(`턱 ${jaw.no}`, out(open + g.thick_mm + 22, spot.z_mm + g.jaw_length_mm), color, 20, 1));
     });
   });
 }
@@ -456,7 +472,7 @@ function addPlaces(places, slot) {
     const color = slot && slot.key === p.key ? COLORS.target : COLORS.slot, at = new THREE.Vector3(p.x_mm, p.y_mm, floorZ + 1);
     const spot = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), mat(color, { transparent: true, opacity: p.used ? 0.85 : 0.35, side: THREE.DoubleSide }));
     spot.position.copy(at);
-    world.add(spot, label(`놓을 곳 ${p.name}${p.used ? " (놓음)" : ""}`, new THREE.Vector3(p.x_mm, p.y_mm, p.z_mm + 50), COLORS.slot, 15));
+    world.add(spot, label(`${p.name}${p.used ? " 놓음" : ""}`, new THREE.Vector3(p.x_mm, p.y_mm, p.z_mm + 50), COLORS.slot, 17, 1));
   });
 }
 

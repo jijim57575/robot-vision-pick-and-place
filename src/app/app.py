@@ -151,7 +151,7 @@ def twin_objects(csv_path: Path, k: dict, t: np.ndarray, target_uv: tuple[float,
             a = math.radians(angle)
             d = to_base(u + 10 * math.cos(a), v + 10 * math.sin(a), z_top) - c
             out.append({
-                "no": int(row["no"]), "class": row["class"], "score": float(row["score"]),
+                "no": int(row["no"]), "u": u, "v": v, "class": row["class"], "score": float(row["score"]),
                 "x_mm": round(float(c[0]), 1) + 0.0, "y_mm": round(float(c[1]), 1) + 0.0, "z_top_mm": round(float(c[2]), 1) + 0.0,
                 "size_mm": round(math.sqrt(area) * z_top / k["fx"], 1), "yaw_deg": round(math.degrees(math.atan2(d[1], d[0])), 1) + 0.0,
                 "target": target_uv is not None and abs(u - target_uv[0]) <= 1 and abs(v - target_uv[1]) <= 1,
@@ -1987,9 +1987,15 @@ class App:
             }
             objects = twin_objects(d5 / "objects.csv", k, t, (target["u"], target["v"]) if target else None)
             box = self._target_box(objects, target, k, t)
+            view = self._view()
             names = readiness._class_names(self.root) or {}  # objects.csv의 class는 번호다. torch가 없으면 번호 그대로
             for o in objects:
                 o["class"] = names.get(int(o["class"]), o["class"]) if o["class"].isdigit() else o["class"]
+                seen = next((x for x in view.get("objects", []) if math.hypot(x["u"] - o["u"], x["v"] - o["v"]) < 5), None)
+                if seen:  # AI가 부르는 종류(테이프)가 아니라 등록한 이름(타이어)을 보여 주고, 둥근 물건은 둥글게 그린다
+                    o["name"] = seen["name"]
+                    if not o["target"] and seen["size"][0] > 0.8 * seen["size"][1]:
+                        o.update(long_mm=seen["size"][1], short_mm=seen["size"][0], round=True)
         except SystemExit as e:
             notes.append(f"카메라·물체를 그리지 못했습니다: {e}")
         if not objects:
@@ -2023,6 +2029,9 @@ class App:
             return None
         base = _read_json(self.root / "calibration" / "base_target.json") or {}
         is_round = "yaw_base_deg" in base and base["yaw_base_deg"] is None  # calibration가 둥근 물체로 봤다
+        view = self._view()
+        size = next((o.get("size") for o in view.get("objects", []) if o["n"] == view.get("chosen")), None)
+        is_round = is_round or bool(size and size[0] > 0.8 * size[1])  # 타이어처럼 굵기로 알아본 물건도 둥글게 그린다
         box = grasp_view.target_box(self.image_path("mask"), k, t, target.get("z_top_mm") or target["z_mm"], is_round) or {
             "x_mm": found["x_mm"], "y_mm": found["y_mm"], "long_mm": found["size_mm"] * 1.4, "short_mm": found["size_mm"] * 0.7, "yaw_deg": found["yaw_deg"], "round": is_round,
         }
