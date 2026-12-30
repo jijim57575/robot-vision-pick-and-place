@@ -543,6 +543,21 @@ class App:
         for name in ("left_uv.json", "skip_uv.json"):
             (self.root / "vision" / "captures" / name).unlink(missing_ok=True)
 
+    def drop_old(self) -> None:
+        """앱을 켤 때, 앱을 끄기 전 사진으로 내린 판단을 버린다. 옛 버전이 틀리게 본 결과가 지금 결과처럼 보이지 않게 한다. 사진 기록(app/photos)은 그대로 둔다."""
+        self._new_scene()
+        path = job.view_path(self.root, self.real)
+        if path.exists():
+            path.write_text("{}", encoding="utf-8")
+
+    def _table_age(self) -> str:
+        """빈 작업대를 오늘 찍지 않았으면 찍은 때(예: 12월 28일 17:39). 오늘 찍었거나 연습 모드면 빈 글."""
+        path = self.root / "vision" / "captures" / "floor_depth.tiff"
+        if not self.real or not path.exists():
+            return ""
+        at = datetime.fromtimestamp(path.stat().st_mtime)
+        return "" if at.date() == datetime.now().date() else f"{at.month}월 {at.day}일 {at:%H:%M}"
+
     def _skip(self) -> None:
         """이번에 고른 물건을 이 사진에서는 빼고, 다른 물건부터 옮기게 한다."""
         view = self._view()
@@ -896,7 +911,7 @@ class App:
         for s in work["spots"]:
             at = eye.spot_pixel(s, floor)
             marks[s["id"]] = None if at is None else [round(at[0]), round(at[1])]
-        return {"ok": True, "job": work, "marks": marks, "r": round(job.DRAW_MM * eye.px_per_mm()), "gap": round(job.SPOT_GAP_MM * eye.px_per_mm()), "table": self.image_path("table").exists(), "close": self.close_cells(eye), "cell": round(12 * eye.px_per_mm()), "view": self._view(), "size": [floor.shape[1], floor.shape[0]]}
+        return {"ok": True, "job": work, "marks": marks, "r": round(job.DRAW_MM * eye.px_per_mm()), "gap": round(job.SPOT_GAP_MM * eye.px_per_mm()), "table": self.image_path("table").exists(), "table_old": self._table_age(), "close": self.close_cells(eye), "cell": round(12 * eye.px_per_mm()), "view": self._view(), "size": [floor.shape[1], floor.shape[0]]}
 
     def save_job(self, body: dict) -> dict:
         try:
@@ -2175,6 +2190,8 @@ def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     app = App(ROOT, real, nooffset)
+    if real:
+        app.drop_old()
     pick_engine.reset_slots(ROOT)  # 앱을 켤 때 놓을 곳 기록을 비운다(놓을 곳은 비워 두고 시작)
     threading.Thread(target=app.make_clear_map, daemon=True).start()
     threading.Thread(target=app._get_worker, daemon=True).start()  # 앱을 켜는 동안 검출 모델을 미리 읽어 둔다

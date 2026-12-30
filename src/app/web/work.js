@@ -125,7 +125,7 @@ function drawJaws(svg) {
 async function loadJob(data) {
   const reply = data || await api("/api/job");
   if (!reply.ok) return reply;
-  Object.assign(work, { job: reply.job, marks: reply.marks, r: reply.r, gap: reply.gap, close: reply.close || [], cell: reply.cell, table: reply.table, view: reply.view || {}, size: reply.size, photo: work.photo + 1 });
+  Object.assign(work, { job: reply.job, marks: reply.marks, r: reply.r, gap: reply.gap, close: reply.close || [], cell: reply.cell, table: reply.table, tableOld: reply.table_old || "", view: reply.view || {}, size: reply.size, photo: work.photo + 1 });
   if (!itemOf(work.chosen)) work.chosen = work.job.items[0].id;
   paint();
   return reply;
@@ -152,7 +152,7 @@ function drawList() {
     const where = o.spot ? `${now || o.state === "todo" ? "→ " : ""}${spotName(o.spot)} 자리` : STATE_HELP[o.state] || "";
     return el("li", { className: now ? "now" : o.state }, dot, el("strong", { textContent: o.name }), el("span", { className: "where", textContent: where }),
       el("span", { className: "st", textContent: now ? "옮기는 중" : STATE_TEXT[o.state] }));
-  }) : [el("li", { className: "none", textContent: "사진을 찍으면 옮길 물체가 여기에 나옵니다." })]));
+  }) : [el("li", { className: "none", textContent: work.tableOld ? `빈 작업대 사진이 ${work.tableOld} 것입니다. 작업대를 비우고 「설정」에서 다시 찍으세요.` : "사진을 찍으면 옮길 물체가 여기에 나옵니다." })]));
   const todo = rows.filter((o) => o.state === "todo").length;
   if (!drawOrderList()) work.all = work.began ? Math.max(work.all, work.done + todo) : todo;
   $("#op-done").textContent = work.done;
