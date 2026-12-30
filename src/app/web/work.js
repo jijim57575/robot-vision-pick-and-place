@@ -103,12 +103,42 @@ function drawMap(svg, edit) {
     else if (o.state !== "todo") tag(g, o.u, o.v + 14, STATE_TEXT[o.state], "#8a5a00");
   }
   if (!edit && work.jaws) drawJaws(svg);
+  else if (!edit && work.fingers && $("#see-jaws").checked) drawFingers(svg);
   const defs = svgAdd(svg, "defs", {});
   const m = svgAdd(defs, "marker", { id: "arrow", viewBox: "0 0 10 10", refX: 7, refY: 5, markerWidth: 4, markerHeight: 4, orient: "auto" });
   svgAdd(m, "path", { d: "M0 0L10 5L0 10z", fill: "#fff" });
 }
 
 /** 집지 못한 이유를 사진 위에 그린다: 벌린 손가락 세 개가 내려갈 자리. 다른 것에 닿는 손가락은 빨강, 닿는 곳은 동그라미. */
+/** 이번에 집을 때(흰색)와 놓을 때(노란색) 벌린 손가락이 설 자리. */
+function drawFingers(svg) {
+  for (const key of ["place", "pick"]) {
+    const { at, jaws } = work.fingers[key], g = svgAdd(svg, "g", { class: `fingers ${key}` });
+    jaws.forEach((corner, i) => {
+      const mid = [0, 1].map((k) => corner.reduce((sum, c) => sum + c[k], 0) / 4);
+      svgAdd(g, "line", { x1: at[0], y1: at[1], x2: mid[0], y2: mid[1] });
+      svgAdd(g, "polygon", { points: corner.map((c) => c.join(",")).join(" ") });
+      svgAdd(g, "text", { x: mid[0], y: mid[1] }, i + 1);
+    });
+  }
+}
+
+/** 「손가락 자리 보기」를 켜 두면 움직이기 전에 멈춰 사진에서 확인받는다. 집어도 되면 true. */
+function lookFirst() {
+  if (!$("#see-jaws").checked || !work.fingers) return Promise.resolve(true);
+  const f = work.fingers, o = (work.view.objects || []).find((x) => x.n === work.view.chosen);
+  opShow("ok", `${o ? o.name : "물건"} 손가락 자리`, [`옆 물건까지 ${f.far ? "30 mm 넘게" : `${Math.round(f.room_mm)} mm`} 남음. 흰색 집기, 노란색 놓기`]);
+  paint();
+  const buttons = [$("#op-look-ok"), $("#op-look-no")];
+  buttons.forEach((b) => { b.hidden = false; });
+  return new Promise((resolve) => {
+    const done = (yes) => { clearInterval(timer); buttons.forEach((b) => { b.hidden = true; b.onclick = null; }); resolve(yes); };
+    const timer = setInterval(() => { if (state.stopAsked) done(false); }, 200);
+    buttons[0].onclick = () => done(true);
+    buttons[1].onclick = () => done(false);
+  });
+}
+
 function drawJaws(svg) {
   const { rows, at } = work.jaws, g = svgAdd(svg, "g", { class: "jaws" });
   for (const j of rows) {
@@ -222,6 +252,7 @@ const shortWhy = (text) => text.replace(/^[^:.]{2,14}: /, "");
 
 /** 멈춘 이유를 큰 제목과 한 줄 설명으로 나눈다. 모르는 이유는 짐작하지 않고 원문을 보인다. */
 const CAUSES = [
+  [/그리퍼가 오류를 보냈|벌어졌다는 신호를/, "그리퍼가 벌어지지 않았어요"],
   [/비상정지가 눌/, "비상정지가 눌려 있어요"],
   [/「정지」를 눌러|정지를 요청/, "「정지」를 눌러 멈췄어요"],
   [/충돌 검사/, "그리퍼가 로봇 몸에 너무 가까워져요"],
@@ -275,6 +306,7 @@ function opShow(kind, title, todo = [], detail = "") {
   $("#op-todo").textContent = todo.length > 1 ? todo.map((t, i) => `${i + 1}. ${t}`).join("   ") : todo.join("");
   work.detail = detail;
   $("#op-more").hidden = !detail;
+  $("#op-shut").hidden = !state.opResult || kind === "run" || kind === "ok";  // 장비가 꺼진 것처럼 지금도 그런 문제는 치울 수 없다
 }
 
 function opResult(...args) {
@@ -312,7 +344,16 @@ function opMoving(plan) {
 
 function opPrepared(data) {
   work.jaws = data.jaws || null;
+  work.fingers = (data.ok && data.fingers) || null;
   paint();
+  if (data.stage === "놓은 뒤 확인") {
+    startLabel("계속하기");
+    return opResult("fail", "담기지 않아 멈췄습니다", [data.reason, "칸과 그리퍼를 눈으로 확인한 뒤 「계속하기」를 누르세요"]);
+  }
+  if (data.stage === "그리퍼") {
+    startLabel("계속하기");
+    return opResult("fail", "그리퍼를 확인하세요", [data.reason, "「그리퍼 힘 빼기」로 물건을 빼고, 벌어진 것을 본 뒤 「계속하기」를 누르세요"]);
+  }
   if (data.stage === "칸") {
     startLabel("계속하기");
     return opResult("warn", `${data.left.join(", ")} 칸에 물건이 남아 있어요`, ["꺼내고 「계속하기」를 누르세요"]);
@@ -752,13 +793,22 @@ function showHomeMove() {
   if (x) parts.push(`${x > 0 ? "위" : "아래"} ${Math.abs(x)} mm`);
   if ($("#move-turn").checked) parts.push("타공판에 맞춰 돌리기");
   $("#move-sum").textContent = parts.join(", ") || "아직 정하지 않았습니다";
+  document.querySelectorAll('.arrows [data-move^="0,"]').forEach((b) => { b.disabled = $("#move-turn").checked; });  // 왼쪽·오른쪽. 팔이 돌아야 가므로 똑바로 맞추기와 같이 할 수 없다
+  $("#move-turn").disabled = y !== 0;
   $("#move-go").disabled = !parts.length || state.busy || state.cont;
+}
+
+/** 타공판 밖으로 걸친 칸이 있으면 어느 칸을 어느 쪽으로 옮길지. */
+function offPlate(off) {
+  const by = {};
+  (off || []).forEach((o) => { (by[o.to] = by[o.to] || []).push(o.name); });
+  return Object.entries(by).map(([to, names]) => `. ${names.join(", ")} 칸이 타공판 끝에 걸립니다. 「물건·칸 설정」에서 ${to}으로 옮기세요`).join("").replaceAll("위으로", "위로").replaceAll("아래으로", "아래로");
 }
 
 async function floorDone(data, said) {
   const t = data.tilt, plate = t == null ? "" : Math.abs(t) < 1 ? `. 사진이 똑바릅니다(기울기 ${Math.abs(t)}°)` : `. 아직 ${Math.abs(t)}° 기울었습니다`;
   const text = data.ok ? said + plate + (data.level && data.level.fixed ? `. 카메라 기울기 ${data.level.lean}°를 계산에 반영했습니다. 위치 보정을 다시 하세요` : "") : data.reason;
-  $("#move-sum").textContent = $("#cal-msg").textContent = text;
+  $("#move-sum").textContent = $("#cal-msg").textContent = text + offPlate(data.off);
   await loadJob(data.ok ? data : undefined);
   await loadReadiness();
   drawCalib({});
@@ -862,6 +912,13 @@ function whyCell(r) {
 function wireWork() {
   for (const id of ["#app-stop", "#op-stop"]) $(id).addEventListener("click", stop);
   $("#op-start").addEventListener("click", startWork);
+  $("#see-jaws").checked = localStorage.getItem("see-jaws") === "1";
+  $("#see-jaws").addEventListener("change", () => { localStorage.setItem("see-jaws", $("#see-jaws").checked ? "1" : "0"); paint(); });
+  $("#op-shut").addEventListener("click", () => {  // 읽은 안내를 치운다. 멈춘 이유는 「작업 기록」에 남는다
+    state.opResult = false;
+    opIdle();
+  });
+  $("#op-restart").addEventListener("click", restartWork);
   $("#op-more").addEventListener("click", () => confirmDialog("엔지니어에게 보여 줄 내용", work.detail, [], "닫기"));
   document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
   document.querySelectorAll("[data-sub]").forEach((b) => b.addEventListener("click", () => showSub(b.dataset.sub)));

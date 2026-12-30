@@ -13,6 +13,10 @@ src/app/captures/
 src/app/*.csv
 src/app/*.log
 src/app/STOP_REQUEST
+src/app/GRIP_CHECK
+src/app/status_log.jsonl
+src/vision/captures/again.json
+src/vision/captures/pick.json
 src/app/job*.json
 src/calibration/offset_*.json
 src/calibration/robot_2*.json
@@ -26,6 +30,7 @@ src/app/orders/
 src/app/order_now.json
 src/app/lessons/
 src/vision/captures/left_uv.json
+src/vision/captures/put.json
 src/app/photos/
 src/app/errors/
 src/app/learn.log
@@ -37,3 +42,6 @@ src/vision/captures/table_prev.png
 src/app/grip_table.json
 src/calibration/obstacles.json
 src/vision/captures/skip_uv.json
+.env
+*.mp4
+*.pdf

@@ -221,6 +221,9 @@ def main() -> None:
     print(f"한 점 (vision 중심과 Z 중앙값) 베이스 좌표 (mm): X {p_base[0]:7.1f}  Y {p_base[1]:7.1f}  Z {p_base[2]:7.1f}")
 
     obj = summarize(*mask_points(target, k, t_base_cam))
+    if target.get("center_z_mm"):  # 바깥 원으로 맞춘 물건(타이어). 점들의 가운데는 바퀴살 사이로 보이는 작업대 높이가 섞여 몇 mm 벗어난다
+        middle = camera_to_base(t_base_cam, pixel_to_camera(target["u"], target["v"], target["center_z_mm"], k))
+        obj.update(x_mm=round(float(middle[0]), 1), y_mm=round(float(middle[1]), 1), yaw_base_deg=None)
     print(f"점 전체 {obj['points']}개 베이스 좌표 (mm): 가운데 X {obj['x_mm']:7.1f}  Y {obj['y_mm']:7.1f}  가장 높은 곳 Z {obj['z_mm']:7.1f}")
     print(f"작업대 Z {obj['table_z_mm']:.1f} mm  물체 높이 {obj['height_mm']:.1f} mm  (한 점과의 차이: ΔX {obj['x_mm'] - p_base[0]:+.1f}  ΔY {obj['y_mm'] - p_base[1]:+.1f}  ΔZ {obj['z_mm'] - p_base[2]:+.1f} mm)")
     yaw = obj["yaw_base_deg"]

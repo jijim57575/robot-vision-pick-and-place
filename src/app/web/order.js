@@ -50,6 +50,9 @@ function drawShop() {
 function drawOrders() {
   if (!work.orders) return;
   const rank = { "작업 중": 0, 대기: 1, 완료: 2, 취소: 3 }, list = [...work.orders.orders].sort((a, b) => rank[a.state] - rank[b.state] || (a.state === "완료" ? b.id.localeCompare(a.id) : a.id.localeCompare(b.id)));
+  const ended = list.filter((o) => ["완료", "취소"].includes(o.state)).length;
+  $("#od-clear").hidden = !ended;
+  $("#od-clear").textContent = `끝난 주문 ${ended}건 지우기`;
   $("#od-list").replaceChildren(...(list.length ? list.slice(0, 40).map((o) => {
     const act = el("span", { className: "act" });
     if (["대기", "작업 중"].includes(o.state)) {
@@ -61,6 +64,16 @@ function drawOrders() {
       });
       first.disabled = off.disabled = state.busy || state.cont;
       act.append(first, off);
+    }
+    if (["완료", "취소"].includes(o.state)) {
+      const again = el("button", { type: "button", className: "btn btn-quiet", textContent: "다시 주문" }), del = el("button", { type: "button", className: "btn btn-quiet", textContent: "지우기" });
+      again.addEventListener("click", async () => { const d = await api("/api/orders/again", { id: o.id }); if (d.ok) { $("#od-say").textContent = `주문 ${d.made.id}을 받았습니다`; await gotOrders(d); opIdle(); } });
+      del.addEventListener("click", async () => {
+        const d = await api("/api/orders/delete", { id: o.id });
+        if (d.ok) await gotOrders(d);
+      });
+      again.disabled = del.disabled = state.busy || state.cont;
+      act.append(again, del);
     }
     return el("li", { className: `s${rank[o.state]}` }, el("header", {}, el("strong", { textContent: o.id }), el("span", { textContent: o.who }), el("em", { textContent: o.state })),
       el("p", {}, ...o.lines.map((l) => { const d = el("span", { className: "dot", title: `${l.spot} ${l.item}` }); d.style.background = colorBy(l.item); return el("span", { className: "line" }, d, `${l.spot} ${l.item}`); })),
@@ -160,6 +173,21 @@ async function closeOrder() {
 }
 
 /** 작업자 「시작」: 주문이 있으면 주문서대로, 없으면 물건마다 정한 자리로 나눈다. */
+/** 하던 일을 버리고 촬영 대기 자세에서 다시 시작할 수 있게 한다. 주문은 남는다. */
+async function restartWork() {
+  if (state.busy || state.cont) return;
+  const now = ordersNow();
+  if (!(await confirmDialog("처음부터 다시 합니다", now ? `주문 ${now.id}을 첫 물건부터 다시 담습니다. 로봇은 촬영 대기 자세로 갑니다.` : "로봇이 촬영 대기 자세로 갑니다.", ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "그리퍼가 물건을 물고 있지 않습니다"], "촬영 대기 자세로 보내기"))) return;
+  const d = await busy("촬영 대기 자세로 가는 중", () => api("/api/job/restart", { confirm: true, estop_ok: true }));
+  if (!d.ok) return opResult("fail", "처음으로 돌아가지 못했습니다", [d.reason || ""], d.detail || "");
+  Object.assign(work, { startText: "", began: 0, ended: 0, done: 0, all: 0, finished: null, firstRun: Math.max(0, ...(work.runs || []).map((r) => r.n)) });
+  state.opResult = false;
+  await gotOrders(d);
+  resetStages();
+  drawList();
+  opShow("ok", "처음부터 할 수 있습니다", ["칸에 놓인 물건을 왼쪽으로 옮기세요", "「처음부터 시작」을 누르세요"]);
+  startLabel("처음부터 시작");
+}
 async function startWork() {
   state.opResult = false;
   work.finished = null;
@@ -205,6 +233,11 @@ function wireOrder() {
     $("#od-say").textContent = `주문서에서 ${data.count}건을 읽었습니다`;
     await gotOrders(data);
     opIdle();
+  });
+  $("#od-clear").addEventListener("click", async () => {
+    if (!(await confirmDialog("끝난 주문을 목록에서 지웁니다", "완료했거나 취소한 주문만 지웁니다. 기다리는 주문은 그대로 둡니다.", [], "지우기"))) return;
+    const d = await api("/api/orders/delete", { ended: true });
+    if (d.ok) await gotOrders(d);
   });
   $("#od-save").addEventListener("click", async () => { const d = await api("/api/orders/file"); if (d.ok) saveText("orders.csv", d.text); });
   $("#od-form-file").addEventListener("click", () => saveText("order_form.csv", `주문번호,주문자,품목,수량\r\n${work.orders.items.map((i, k) => `${k + 1},홍길동,${i.name},1`).slice(0, 1).join("\r\n")}\r\n`));

@@ -191,10 +191,43 @@ BIG_ROUND_MM = 53.0  # 바깥 지름이 이보다 클 때만 넓힌다. 테이�
 ROUND_EVIDENCE = 0.6  # 물건 테두리를 찾을 때, 빈 작업대와 이만큼 다르면 물건으로 본다
 
 
-def whole_round(o: dict, ev: np.ndarray, fx: float, least: float = 1.06) -> bool:
+def arc_deg(on: np.ndarray, middle: np.ndarray) -> float:
+    """테두리 점들이 가운데를 둘러싼 각도(°). 가장 크게 빈 틈을 뺀 값이다."""
+    a = np.sort(np.degrees(np.arctan2(on[:, 1] - middle[1], on[:, 0] - middle[0])))
+    return float(360 - np.diff(np.append(a, a[0] + 360)).max())
+
+
+def known_circle(edge: np.ndarray, sizes_px: list[float]) -> tuple[np.ndarray, float] | None:
+    """등록한 물건의 지름(sizes_px) 가운데 보이는 테두리에 맞는 원 (가운데, 반지름). 굵기를 알므로 반 바퀴가 안 보여도 가운데를 구할 수 있다. 맞는 것이 없으면 None."""
+    rng, best = np.random.default_rng(0), (KNOWN_FIT, None, 0.0)
+    for r in (d / 2 for d in sizes_px):
+        for _ in range(300):
+            p, q = edge[rng.integers(0, len(edge), 2)]
+            half = np.linalg.norm(q - p) / 2
+            if not 0.35 * r < half < r:  # 너무 가까운 두 점으로는 가운데가 흔들린다
+                continue
+            side = np.array([p[1] - q[1], q[0] - p[0]]) / (2 * half) * np.sqrt(r * r - half * half)
+            for c in ((p + q) / 2 + side, (p + q) / 2 - side):
+                good = np.abs(np.hypot(*(edge - c).T) - r) < 0.04 * r
+                if good.mean() > best[0] and arc_deg(edge[good], c) > KNOWN_ARC_DEG:
+                    best = (float(good.mean()), c, r)
+    if best[1] is None:
+        return None
+    c, r = best[1], best[2]
+    for _ in range(10):  # 맞은 점으로 가운데를 다듬는다. 굵기는 그대로 둔다
+        on = edge[np.abs(np.hypot(*(edge - c).T) - r) < 0.04 * r]
+        c = (on - r * (on - c) / np.hypot(*(on - c).T)[:, None]).mean(0)
+    return c, r
+
+
+HOLE_PX = 15  # 타공판 구멍 하나를 메울 크기. 구멍 간격(약 30 px)보다 작아야 옆 물건과 붙지 않는다
+KNOWN_FIT, KNOWN_ARC_DEG = 0.6, 100.0  # 등록한 굵기의 원으로 볼 조건: 보이는 테두리의 이 비율이 맞고, 이 각도보다 넓게 보인다
+
+
+def whole_round(o: dict, ev: np.ndarray, fx: float, least: float = 1.06, sizes: list[float] = ()) -> bool:
     """모델이 둥근 물건의 안쪽만 잡았으면(바퀴의 검은 고무처럼) 빈 작업대와 달라진 곳까지 넓혀 원 하나로 다시 잡는다. 고쳤으면 True. least = 지금 반지름의 이 배보다 커야 고친다.
 
-    달라진 곳의 바깥 테두리가 원 하나에 잘 맞을 때만 고친다."""
+    달라진 곳의 바깥 테두리가 원 하나에 잘 맞을 때만 고친다. 사진 끝에서 많이 잘렸으면 등록한 물건의 지름(sizes, mm)으로 채운다."""
     short, long = sorted(o["rect"][1])
     h, w = ev.shape
     x0, y0, bw, bh = cv2.boundingRect(o["contour"])
@@ -203,7 +236,9 @@ def whole_round(o: dict, ev: np.ndarray, fx: float, least: float = 1.06) -> bool
         return False
     r0 = float(long) / 2 if cut else float(short + long) / 4
     least = 0.9 if cut else least
-    solid = cv2.morphologyEx((ev > ROUND_EVIDENCE).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))  # 구멍 하나하나의 점은 지운다
+    ring = lambda n: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n))  # noqa: E731
+    solid = cv2.morphologyEx((ev > ROUND_EVIDENCE).astype(np.uint8), cv2.MORPH_CLOSE, ring(HOLE_PX))  # 검은 고무 옆의 검은 구멍은 안 달라진 것으로 보여 테두리를 파먹는다. 먼저 메운다(12/30 타이어를 휠만 재서 55 mm로 봄)
+    solid = cv2.morphologyEx(solid, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))  # 구멍 하나하나의 점은 지운다
     _, marks = cv2.connectedComponents(solid | o["region"].astype(np.uint8))
     whole = (marks == np.bincount(marks[o["region"] > 0]).argmax()).astype(np.uint8)
     edge = max(cv2.findContours(whole, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea).reshape(-1, 2).astype(float)
@@ -221,13 +256,21 @@ def whole_round(o: dict, ev: np.ndarray, fx: float, least: float = 1.06) -> bool
         good = np.abs(np.hypot(edge[:, 0] - c[0], edge[:, 1] - c[1]) - r) < 0.04 * r
         if least * r0 < r < 1.6 * r0 and good.mean() > best:
             best, circle = float(good.mean()), good
-    if best < 0.65:
+    middle = None
+    if best >= 0.65:
+        on = edge[circle]
+        c = np.linalg.lstsq(np.column_stack([2 * on, np.ones(len(on))]), (on ** 2).sum(1), rcond=None)[0]
+        if not cut or arc_deg(on, c[:2]) >= 180:  # 반 바퀴도 안 보이면 굵기를 믿을 수 없다
+            middle, r = (float(c[0]), float(c[1])), float(np.sqrt(c[2] + c[0] ** 2 + c[1] ** 2))
+    if middle is None and cut:
+        known = known_circle(edge, [d * fx / o["z_top"] for d in sizes])
+        if known:
+            middle, r = (float(known[0][0]), float(known[0][1])), float(known[1])
+            r0 = r / 1.1  # 굵기를 알고 맞춘 것이라 AI가 잡은 크기와 견주지 않는다
+    if middle is None:
         return False
-    on = edge[circle]
-    c = np.linalg.lstsq(np.column_stack([2 * on, np.ones(len(on))]), (on ** 2).sum(1), rcond=None)[0]
-    if cut and np.ptp(np.unwrap(np.sort(np.arctan2(on[:, 1] - c[1], on[:, 0] - c[0])))) < np.pi:  # 반 바퀴도 안 보이면 굵기를 믿을 수 없다
+    if o.get("label") == 1 and 2 * r * o["z_top"] / fx < BIG_ROUND_MM:  # 캐릭터로 본 것은 타이어처럼 클 때만 원으로 본다
         return False
-    middle, r = (float(c[0]), float(c[1])), float(np.sqrt(c[2] + c[0] ** 2 + c[1] ** 2))
     if not least * r0 < r < 1.6 * r0 or not cut and 2 * r * o["z_top"] / fx < BIG_ROUND_MM:  # 테이프는 AI가 잡은 중심이 더 정확하다. 옆면까지 넓히지 않는다
         return False
     turn = np.radians(np.arange(0, 360, 5))
@@ -238,6 +281,19 @@ def whole_round(o: dict, ev: np.ndarray, fx: float, least: float = 1.06) -> bool
     top = o["z_top"]
     o.update(contour=contour, region=region, u=middle[0], v=middle[1], z_top=top, rect=((middle[0], middle[1]), (2 * r, 2 * r), 0.0), area=float(region.sum()), grown=True)
     return True
+
+
+def half_depth(o: dict, floor: np.ndarray) -> float:
+    """바깥 원으로 맞춘 물건의 가운데를 잴 거리(카메라에서 mm). 비스듬히 보면 바깥 원에는 윗면과 옆면이 함께 들어가, 원의 가운데는 물건 높이의 절반에 해당한다."""
+    under = floor[(o["region"] > 0) & (floor > 0)]
+    return (float(o["z_top"]) + float(np.median(under))) / 2 if under.size else float(o["z_top"])
+
+
+def big_sizes() -> list[float]:
+    """등록한 물건 가운데 테이프보다 굵은 것들의 지름(mm)."""
+    sys.path.insert(0, str(Path("../app").resolve()))
+    items = importlib.import_module("job").load()["items"]
+    return sorted({round(float(max(i["size"][:2])), 1) for i in items if i.get("size") and max(i["size"][:2]) >= BIG_ROUND_MM and min(i["size"][:2]) > 0.9 * max(i["size"][:2])})
 
 
 def changed_color(color: np.ndarray, table: np.ndarray | None) -> np.ndarray | None:
@@ -612,11 +668,12 @@ def main() -> None:
     if floor is not None:
         table = aligned_table(color, cv2.imread(str(CAP / "table.png")))
         changed = changed_color(color, table)
-        if table is not None and table.shape == color.shape and any(o["label"] in (2,) for o in objects):
+        sizes = big_sizes() if JOB else []
+        if table is not None and table.shape == color.shape and any(o["label"] in (1, 2) for o in objects):
             ev, fx = evidence(color, depth, floor, [table]), json.loads((Path(__file__).resolve().parent.parent / "calibration" / "intrinsics.json").read_text(encoding="utf-8"))["fx"]
             for o in objects:
-                if o["label"] == 2:  # 테이프로 본 둥근 물건
-                    whole_round(o, ev, fx)
+                if o["label"] in (1, 2):  # 테이프나 캐릭터로 본 둥근 물건. 타이어는 잘려 보이면 캐릭터로도 나온다
+                    whole_round(o, ev, fx, sizes=sizes)
         fresh = raised_objects(depth, floor, objects, changed)
         if changed is not None:  # 어두운 곳의 검은 물건은 윤곽이 끊기므로 밝기 비율로 한 번 더 보고, 훨씬 온전하게 잡힌 쪽을 쓴다
             for o in raised_objects(depth, floor, objects, evidence(color, depth, floor, [table]) > 0.75):
@@ -626,7 +683,7 @@ def main() -> None:
         if table is not None and table.shape == color.shape and fresh:  # AI가 놓친 둥근 물건도 원으로 맞춰야 등록한 크기와 같게 나온다
             ev, fx = evidence(color, depth, floor, [table]), json.loads((Path(__file__).resolve().parent.parent / "calibration" / "intrinsics.json").read_text(encoding="utf-8"))["fx"]
             for o in fresh:
-                whole_round(o, ev, fx, 0.95)
+                whole_round(o, ev, fx, 0.95, sizes)
         objects += fresh
         marks = [o for o in objects if is_mark(o, depth, floor)]
         if marks:
@@ -680,6 +737,8 @@ def main() -> None:
         "depth": DEPTH_PATH.as_posix(),
         "mask": MASK_PATH.as_posix(),
     }
+    if target.get("grown") and not target.get("filled"):
+        result["center_z_mm"] = round(half_depth(target, cv2.imread(str(CAP / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED)), 1)
     if dest:
         result["dest"] = dest
     cv2.imwrite(str(MASK_PATH), target["region"] * 255)

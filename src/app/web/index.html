@@ -48,7 +48,7 @@
       <p id="od-say" class="od-say" role="status"></p>
     </form>
     <section class="pane od-side">
-      <header><h2>주문 현황</h2><span class="od-tools"><button type="button" id="od-load" class="btn btn-quiet">파일 불러오기</button><button type="button" id="od-save" class="btn btn-quiet">엑셀로 받기</button><button type="button" id="od-form-file" class="btn btn-quiet">빈 양식</button></span><input type="file" id="od-file" accept=".csv,text/csv" hidden></header>
+      <header><h2>주문 현황</h2><button type="button" id="od-clear" class="btn btn-quiet" hidden>끝난 주문 지우기</button><span class="od-tools"><button type="button" id="od-load" class="btn btn-quiet">파일 불러오기</button><button type="button" id="od-save" class="btn btn-quiet">엑셀로 받기</button><button type="button" id="od-form-file" class="btn btn-quiet">빈 양식</button></span><input type="file" id="od-file" accept=".csv,text/csv" hidden></header>
       <ul id="od-list" class="od-list"></ul>
     </section>
   </main>
@@ -62,13 +62,15 @@
         <p id="op-todo" class="op-todo"></p>
       </div>
       <button type="button" id="op-more" class="btn btn-ghost-dark" hidden>자세히</button>
+      <button type="button" id="op-look-ok" class="btn btn-go" hidden>이대로 집기</button><button type="button" id="op-look-no" class="btn" hidden>그만</button>
+      <button type="button" id="op-shut" class="btn btn-ghost-dark" hidden>닫기</button>
       <div class="op-meter"><p><strong id="op-done">0</strong> / <span id="op-all">0</span>개</p><progress id="op-bar" value="0" max="1" aria-label="옮긴 비율"></progress></div>
       <p class="op-clock"><span>택타임(한 개)</span><strong id="op-takt">—</strong></p>
       <p class="op-clock"><span>정확도</span><strong id="op-right">—</strong></p>
       <p class="op-clock"><span>걸린 시간</span><strong id="op-clock">0:00</strong></p>
     </section>
     <figure class="pane op-cam">
-      <figcaption>카메라가 본 작업대 <span id="op-cam-note"></span></figcaption>
+      <figcaption>카메라가 본 작업대 <span id="op-cam-note"></span><label class="see-jaws"><input type="checkbox" id="see-jaws"> 움직이기 전에 손가락 자리 보기</label></figcaption>
       <svg id="op-map" class="map" role="img" aria-label="카메라 사진과 물체, 놓을 자리"></svg>
     </figure>
     <figure class="pane op-twin">
@@ -84,7 +86,7 @@
     <div class="op-act">
       <button type="button" id="op-start" class="op-btn start" disabled>시작</button>
       <button type="button" id="op-stop" class="op-btn stop" hidden>정지</button>
-      <span class="op-more"><button type="button" class="btn" data-home>촬영 대기 자세로 보내기</button><button type="button" class="btn" data-loosen>그리퍼 힘 빼기</button></span>
+      <span class="op-more"><button type="button" class="btn" data-home title="촬영 대기 자세로 보내기">촬영 자세로</button><button type="button" class="btn" data-loosen>그리퍼 열기</button><button type="button" class="btn" id="op-restart">처음부터 다시</button></span>
     </div>
   </main>
 
@@ -99,7 +101,7 @@
       <p id="learn-say" role="status"></p><progress id="learn-bar" max="1" value="0" hidden></progress>
       <span class="reg-go"><button type="button" id="auto-go" class="btn btn-primary">자동 촬영하고 학습</button><button type="button" id="learn-go" class="btn">AI 학습만 시작</button><button type="button" class="btn" data-hold>그리퍼 맞추기</button><button type="button" id="auto-stop" class="btn btn-stop" hidden>정지</button></span>
     </section>
-    <footer><button type="button" id="reg-shoot" class="btn">사진 찍기</button><button type="button" id="reg-save" class="btn btn-primary" hidden>등록</button></footer>
+    <footer><button type="button" id="reg-shoot" class="btn">사진 찍기</button></footer>
   </dialog>
 
   <!-- 관리자: 결과만 본다. 로봇을 움직이는 버튼이 없다 -->
@@ -116,14 +118,16 @@
 
   <!-- 그리퍼 맞추기: 벌린 채 잡기 직전에 멈춰 서서 벌림과 높이를 맞추고 물건마다 저장한다 -->
   <dialog id="hold" class="reg hold" aria-labelledby="hold-title">
-    <header><h2 id="hold-title">그리퍼 맞추기</h2></header>
+    <header><h2 id="hold-title">그리퍼 맞추기</h2><button type="button" id="hold-leave" class="btn btn-quiet">창 닫기</button></header>
     <p id="hold-say" class="reg-say" role="status"></p>
+    <div id="hold-pick" class="hold-pick" hidden><svg id="hold-map" class="map" role="img" aria-label="방금 찍은 사진"></svg><div><ul id="hold-list"></ul><button type="button" id="hold-again" class="btn">다시 찍기</button></div></div>
     <div id="hold-box" class="hold-box">
       <div><b>높이</b><span id="hold-z"></span><span class="hold-row"><button type="button" class="btn" data-z="5">5 mm 위로</button><button type="button" class="btn" data-z="1">1 mm 위로</button><button type="button" class="btn" data-z="-1">1 mm 아래로</button><button type="button" class="btn" data-z="-5">5 mm 아래로</button></span></div>
-      <div><b>잡기</b><label>JRT 파지위치 <select id="hold-grip"></select></label> <em id="hold-how"></em><span class="hold-row"><button type="button" class="btn" id="hold-close">닫아 보기</button><button type="button" class="btn" id="hold-open">벌리기</button></span></div>
-      <p>파지위치는 1~4번을 쓰세요. 얼마나 닫을지와 힘은 JRT 프로그램에서 그 번호의 위치와 토크를 바꿔 그리퍼에 저장한 뒤 「닫아 보기」로 확인합니다.</p>
+      <div><b>벌림</b><span>JRT 대기위치 <strong id="hold-wait"></strong></span><span class="hold-row"><button type="button" class="btn" data-open="1">1번으로 벌리기</button><button type="button" class="btn" data-open="2">2번으로 벌리기</button></span></div>
+      <div><b>잡기</b><span><label>JRT 파지위치 <select id="hold-grip"></select></label> <em id="hold-how"></em></span><span class="hold-row"><button type="button" class="btn" id="hold-close">닫아 보기</button></span></div>
+      <p>파지위치는 1~4번을 쓰세요. 얼마나 닫을지와 힘은 JRT 프로그램에서 그 번호의 위치와 토크를 바꿔 그리퍼에 저장한 뒤 「닫아 보기」로 확인합니다. 창을 닫아도 로봇은 이 자리에 그대로 있습니다. 올릴 때는 「촬영 대기 자세로 보내기」를 누르세요.</p>
     </div>
-    <footer><button type="button" id="hold-save" class="btn btn-primary">이 값으로 저장</button><button type="button" id="hold-up" class="btn">벌리고 촬영 대기 자세로</button><button type="button" id="hold-stop" class="btn btn-stop">정지</button></footer>
+    <footer id="hold-foot"><button type="button" id="hold-save" class="btn btn-primary">이 값으로 저장</button><button type="button" id="hold-stop" class="btn" hidden>다음 이동 취소</button></footer>
   </dialog>
 
   <!-- 찍은 사진 모음: 그때 앱이 무엇으로 봤는지 같이 보여 준다. 등록한 물건과 사진을 다른 노트북으로 옮기는 곳 -->
@@ -156,7 +160,7 @@
       <p id="summary" class="hint" aria-live="polite"></p>
       <form id="speed" class="speed" aria-label="로봇 이동 속도">
         <span>속도</span><button type="button" data-add="-10">−10</button><button type="button" data-add="-1">−1</button><input id="speed-in" type="number" min="10" max="100" step="1" inputmode="numeric" aria-label="속도 mm/s"><button type="button" data-add="1">+1</button><button type="button" data-add="10">+10</button><span>mm/s</span>
-      <label class="one-photo" title="켜면 사진 한 장으로 보이는 물건을 연달아 옮기고, 마지막에 돌아와 한 번 찍어 확인합니다"><input id="one-photo" type="checkbox" checked> 한 번 찍고 연달아</label></form>
+      <label class="one-photo" title="켜면 사진 한 장으로 연달아 옮겨 빠르지만, 그리퍼가 물건을 놓지 못해도 마지막에야 압니다"><input id="one-photo" type="checkbox"> 한 번 찍고 연달아</label></form>
     </nav>
   <!-- 작업 설정: 물체 추가, 물체마다 놓을 자리 -->
   <section id="sub-set" class="sub setup">
@@ -194,7 +198,7 @@
           <button type="button" id="cal-skip" class="btn btn-quiet">이미 찍었습니다. 다음으로</button>
           <details class="home-move">
             <summary>사진이 비스듬하거나 검은 테이프가 보일 때</summary>
-            <p>보고 싶은 쪽을 누르면 5 mm씩 늘어납니다. 똑바로 맞추기를 켜면 좌우 위치는 각도에 따라 정해집니다.</p>
+            <p>누를 때마다 5 mm씩, 한 번에 20 mm까지 갑니다. <strong>카메라가 팔에 붙어 있어 왼쪽·오른쪽으로 가면 사진이 돌아갑니다.</strong> 사진이 똑바르면 그대로 두고, 칸을 옮기는 편이 빠릅니다.</p>
             <div class="arrows"><button type="button" data-move="0,5">← 왼쪽</button><button type="button" data-move="5,0">↑ 위</button><button type="button" data-move="-5,0">↓ 아래</button><button type="button" data-move="0,-5">오른쪽 →</button></div>
             <label class="estop"><input type="checkbox" id="move-turn"><span>타공판이 똑바로 보이게 맞추기</span></label>
             <button type="button" id="move-go" class="btn btn-primary" disabled>옮기고 찍기 (로봇이 움직임)</button>
@@ -305,17 +309,18 @@
         <ul class="tests">
           <li><button type="button" class="btn" data-test="robot">로봇 상태 읽기</button><span>지금 끝단 자세와 관절값을 읽습니다.</span></li>
           <li><button type="button" class="btn" data-test="camera">사진 한 장 찍기</button><span>카메라 연결을 확인합니다. 연습에서는 연습 장면을 새로 만듭니다.</span></li>
-          <li><button type="button" class="btn" data-loosen>그리퍼 열기</button><span>그리퍼를 벌립니다. 잡고 있던 물건은 떨어집니다. 로봇은 움직이지 않습니다.</span></li>
+          <li><button type="button" class="btn" data-loosen>그리퍼 열기</button><span class="jaw-pick"><label>JRT 대기위치 <select id="jaw-wait"><option value="1">1번</option><option value="2">2번</option></select></label> 그리퍼를 벌립니다. 잡고 있던 물건은 떨어집니다. 로봇은 움직이지 않습니다.</span></li>
           <li><button type="button" class="btn" id="jaw-close">그리퍼 닫기</button><span class="jaw-pick"><label>JRT 파지위치 <select id="jaw-grip"></select></label> 고른 번호로 닫습니다. 로봇은 움직이지 않습니다.</span></li>
+          <li><button type="button" class="btn" id="jaw-off">그리퍼 신호 끄기</button><span>그리퍼는 움직이지 않고 신호만 끕니다. JRT 프로그램으로 직접 움직이기 전에 누르세요.</span></li>
           <li><button type="button" class="btn" data-test="gripper">그리퍼 열고 닫기</button><span>그리퍼가 열림 → 닫힘 → 열림으로 움직입니다. 손을 빼고 누르세요.</span></li>
-          <li><button type="button" class="btn btn-primary" data-hold>잡기 직전에 멈추기</button><span>그리퍼를 벌린 채 물건 앞까지 내려가 멈춥니다. 벌림, 힘, 높이를 맞추고 물건마다 저장합니다.</span></li>
+          <li><button type="button" class="btn btn-primary" data-hold>잡기 직전에 멈추기</button><span>사진에서 알아본 물건 가운데 하나를 고르면, 벌린 채 그 앞까지 내려가 멈춥니다. 벌림, 힘, 높이를 맞추고 물건마다 저장합니다.</span></li>
           <li><button type="button" class="btn" data-home>촬영 대기 자세로 보내기</button><span>로봇이 곧게 올라간 뒤 사진 찍는 자리로 갑니다. 그리퍼는 그대로 둡니다.</span></li>
         </ul>
         <div id="test-notice" class="notice" role="status" hidden></div>
         <form id="grip-form" class="grip-form">
           <h2>파지위치 자동 고르기</h2>
-          <p>JRT 프로그램의 파지위치 1~4번에 저장한 위치(mm)를 그대로 적으세요. 두 개 이상 적으면 물건 폭에 맞는 번호를 앱이 고릅니다. 대기위치 2번에 좁은 폭을 저장하고 그 값도 적으면, 옆 물건에 걸릴 때 그만큼만 벌립니다.</p>
-          <div class="grip-in"><label>1번<input type="number" name="1" min="0" max="76" step="0.01"></label><label>2번<input type="number" name="2" min="0" max="76" step="0.01"></label><label>3번<input type="number" name="3" min="0" max="76" step="0.01"></label><label>4번<input type="number" name="4" min="0" max="76" step="0.01"></label><label>대기 2번<input type="number" name="w2" min="0" max="76" step="0.01"></label><button class="btn btn-primary">저장</button><button type="button" id="grip-auto" class="btn">모두 자동으로</button></div>
+          <p>JRT 프로그램의 파지위치 1~4번에 저장한 위치(mm)를 그대로 적으세요. 두 개 이상 적으면 물건 폭에 맞는 번호를 앱이 고릅니다. 벌릴 때는 테이프처럼 53 mm보다 가는 물건에 대기위치 1번, 타이어처럼 굵은 물건에 2번을 씁니다.</p>
+          <div class="grip-in"><label>1번<input type="number" name="1" min="0" max="76" step="0.01"></label><label>2번<input type="number" name="2" min="0" max="76" step="0.01"></label><label>3번<input type="number" name="3" min="0" max="76" step="0.01"></label><label>4번<input type="number" name="4" min="0" max="76" step="0.01"></label><button class="btn btn-primary">저장</button><button type="button" id="grip-auto" class="btn">모두 자동으로</button></div>
           <p id="grip-say" role="status"></p>
         </form>
     </section>
