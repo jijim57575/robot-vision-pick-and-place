@@ -4,8 +4,9 @@
 |---|---|
 | **기획안** | [주문 담기 로봇 기획안 (구글 문서)](https://docs.google.com/document/d/16ZhLSyubUXHF8IYthR-a3EYY6YDzFIBc3amqNBBaR_U/edit) |
 | **실행 방법** | [장비 없이 실행](#장비-없이-실행해-보기) · [로봇과 카메라 연결](docs/today.md#3-로봇과-카메라-연결하기) · [실제 장비 확인 목록](docs/design.md#실제-장비-사용-전-확인) |
+| **발표 자료** | **[발표 폴더](presentation)**: 지금 초안, 쪽별로 고칠 것, 말할 내용, 사진 |
 | **진행 상황** | [지금 상태와 할 일, 날짜별 기록](https://github.com/jijim57575/robot-vision-pick-and-place/issues/14) |
-| **조원 안내** | [체크리스트](https://github.com/jijim57575/robot-vision-pick-and-place/issues/28) · [실행과 로봇 연결 순서](docs/today.md) · [코드 이해하기](docs/understand.md) · **[발표 자료 만드는 법](docs/presentation.md)** (발표는 README 말고 이 파일로) · **[같이 작업하는 법(브랜치, PR)](CONTRIBUTING.md)** |
+| **조원 안내** | [체크리스트](https://github.com/jijim57575/robot-vision-pick-and-place/issues/28) · [실행과 로봇 연결 순서](docs/today.md) · [코드 이해하기](docs/understand.md) · **[같이 작업하는 법(브랜치, PR)](CONTRIBUTING.md)** |
 | **바뀐 내용** | [수정 내역](CHANGES.md) · [오류와 수정점](docs/errors.md) |
 | **설계와 기록** | [상세 설계 문서](docs/design.md) · [한계와 개선 방향](docs/limits.md) · [문제 기록(이슈)](https://github.com/jijim57575/robot-vision-pick-and-place/issues?q=is%3Aissue) · [시간 측정 원본](logs) |
 | **이 페이지** | [문제 해결](#문제-해결) · [화면](#화면) · [설비](#설비-구성) · [구조](#설계-구조) · [한계](#지금의-한계) · [맡은 일과 출처](#맡은-일과-출처) |
@@ -31,7 +32,7 @@
 
 ![회색 3D 출력물, 주황 테이프, 타이어를 섞어 주문해 세 칸에 담기 전과 뒤](images/order_mixed.jpg)
 
-서로 다른 물건 3개를 섞은 주문도 12월 30일에 실제 로봇으로 끝까지 담았습니다(161초, 1회).
+서로 다른 물건 3개를 섞은 주문도 12월 30일에 실제 로봇으로 세 번 끝까지 담았습니다(161초, 143초, 127초).
 
 ## 문제 해결
 
