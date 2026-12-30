@@ -58,6 +58,8 @@ HOST = "127.0.0.1"
 PORT = 8765
 LEARN_MIN = 4  # 학습에 필요한 사진 수. vision/learn.py의 MIN_LESSONS와 같다
 PACK_MAX = 400 * 1024 * 1024  # 「가져오기」로 받는 파일의 크기 상한
+EDGE_MM = 7.0  # 물건 테두리 안쪽으로 이만큼의 띠가 매끈하면 물건이 타공판 밖으로 걸친다. 구멍 간격(6 mm)보다 넓어야 한다
+SMOOTH = 8.0  # 구멍 무늬의 세기(밝기 0~255의 표준편차)가 이보다 작으면 타공판이 아니다
 ERROR_KEY = re.compile(r"\d{8}/\d{6}_\d{1,2}")
 ODD_STATES = ("unknown", "edge", "tall", "size", "shape")  # 못 알아봤거나 이대로는 못 집는 물건
 PACK_NAME = re.compile(r"(lessons|photos/\d{8})/[0-9_a-z]{1,40}\.(jpg|png|json)")
@@ -1655,6 +1657,42 @@ class App:
 
     # ---------- 촬영 자세 옮기기 ----------
 
+    def _spots_off_plate(self) -> list[dict]:
+        """타공판 밖으로 걸친 칸과 옮길 쪽. 그 칸에 놓을 물건의 테두리 자리가 구멍 무늬 없이 매끈하면 그쪽은 판 밖이다.
+
+        사진 밖으로 나간 쪽은 알 수 없으므로 말하지 않는다. 칸 가운데에도 무늬가 없으면(연습 그림 등) 타공판이 아닌 것으로 보고 넘어간다."""
+        path = self.image_path("table")
+        gray = cv2.imread(str(path if path.exists() else self.image_path("scene")), cv2.IMREAD_GRAYSCALE)
+        if gray is None:
+            return []
+        floor, eye = self._floor(), job.Eye(self.root)
+        px, (h, w), out = eye.px_per_mm(), gray.shape, []
+
+        def rough(u0: float, u1: float, v0: float, v1: float) -> float:
+            """구멍 무늬의 세기. 넓게 밝아지는 조명은 빼고 잔무늬만 본다."""
+            part = gray[max(0, round(v0)):round(v1), max(0, round(u0)):round(u1)].astype(np.float32)
+            return float((part - cv2.GaussianBlur(part, (0, 0), 12)).std())
+
+        c, work = 15 * px, job.load(self.root)
+        for s in work["spots"]:
+            size = max([2 * job.TAPE_R_MM, *(max(i["size"][:2]) for i in work["items"] if i.get("on") and s["id"] in i["spots"] and i.get("size"))])  # 이 칸에 놓을 물건의 지름
+            at = eye.spot_pixel(s, floor)
+            if at is None:
+                continue
+            u, v = at[:2]
+            band, near = EDGE_MM * px, 8 * px
+            if rough(u - 2 * band, u + 2 * band, v - 2 * band, v + 2 * band) < SMOOTH:
+                continue
+            for side, to, room in (("오른쪽", "왼쪽", w - u), ("왼쪽", "오른쪽", u), ("아래", "위", h - v), ("위", "아래", v)):
+                b = min((size / 2 + 0.5) * px, room - 1)  # 테두리가 사진 밖이면 사진에 보이는 데까지만 본다
+                a = b - band
+                if a < near:
+                    continue
+                box = {"오른쪽": (u + a, u + b, v - c, v + c), "왼쪽": (u - b, u - a, v - c, v + c), "아래": (u - c, u + c, v + a, v + b), "위": (u - c, u + c, v - b, v - a)}[side]
+                if rough(*box) < SMOOTH:
+                    out.append({"name": s["name"], "side": side, "to": to})
+        return out
+
     def _plate_tilt(self) -> float | None:
         """지금 찍어 둔 사진에서 타공판 구멍 줄이 기운 각도(°). 구멍이 적게 보이면 None. 로봇 좌표축은 받침 사각형과 7~8° 어긋나 있어, 눈에 똑바로 보이게 하려면 사진으로 재야 한다."""
         gray = cv2.imread(str(self.image_path("scene")), cv2.IMREAD_GRAYSCALE)
@@ -1712,6 +1750,8 @@ class App:
         straight = bool(body.get("straight"))
         if math.hypot(dx, dy) > 30 or not (straight or dx or dy):
             raise Reply("한 번에 30 mm까지만 옮길 수 있습니다.")
+        if straight and dy:  # 카메라가 팔에 붙어 있어 사진 각도와 좌우 자리는 1번 관절 하나로 같이 정해진다
+            raise Reply("「똑바로 맞추기」와 좌우 옮기기는 같이 할 수 없습니다. 로봇은 움직이지 않았습니다. 사진은 똑바로 두고, 「물건·칸 설정」에서 칸을 옮기세요.")
         problem = self._wait_pose_problem()
         if problem:
             raise Reply(problem)
@@ -1841,7 +1881,7 @@ class App:
         self.image_path("table").write_bytes(self.image_path("scene").read_bytes())
         self.cal = {}
         level = self._level_camera()
-        return {**self.get_job({}), "level": level, "home": _read_json(self.root / "calibration" / "robot.json")["home_tool_pose"], "tilt": self._plate_tilt()}
+        return {**self.get_job({}), "level": level, "home": _read_json(self.root / "calibration" / "robot.json")["home_tool_pose"], "tilt": self._plate_tilt(), "off": self._spots_off_plate()}
 
     # ---------- 위치 보정 ----------
 

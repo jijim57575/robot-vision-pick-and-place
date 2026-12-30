@@ -752,13 +752,22 @@ function showHomeMove() {
   if (x) parts.push(`${x > 0 ? "위" : "아래"} ${Math.abs(x)} mm`);
   if ($("#move-turn").checked) parts.push("타공판에 맞춰 돌리기");
   $("#move-sum").textContent = parts.join(", ") || "아직 정하지 않았습니다";
+  document.querySelectorAll('.arrows [data-move^="0,"]').forEach((b) => { b.disabled = $("#move-turn").checked; });  // 왼쪽·오른쪽. 팔이 돌아야 가므로 똑바로 맞추기와 같이 할 수 없다
+  $("#move-turn").disabled = y !== 0;
   $("#move-go").disabled = !parts.length || state.busy || state.cont;
+}
+
+/** 타공판 밖으로 걸친 칸이 있으면 어느 칸을 어느 쪽으로 옮길지. */
+function offPlate(off) {
+  const by = {};
+  (off || []).forEach((o) => { (by[o.to] = by[o.to] || []).push(o.name); });
+  return Object.entries(by).map(([to, names]) => `. ${names.join(", ")} 칸이 타공판 끝에 걸립니다. 「물건·칸 설정」에서 ${to}으로 옮기세요`).join("").replaceAll("위으로", "위로").replaceAll("아래으로", "아래로");
 }
 
 async function floorDone(data, said) {
   const t = data.tilt, plate = t == null ? "" : Math.abs(t) < 1 ? `. 사진이 똑바릅니다(기울기 ${Math.abs(t)}°)` : `. 아직 ${Math.abs(t)}° 기울었습니다`;
   const text = data.ok ? said + plate + (data.level && data.level.fixed ? `. 카메라 기울기 ${data.level.lean}°를 계산에 반영했습니다. 위치 보정을 다시 하세요` : "") : data.reason;
-  $("#move-sum").textContent = $("#cal-msg").textContent = text;
+  $("#move-sum").textContent = $("#cal-msg").textContent = text + offPlate(data.off);
   await loadJob(data.ok ? data : undefined);
   await loadReadiness();
   drawCalib({});
