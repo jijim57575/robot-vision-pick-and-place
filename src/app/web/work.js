@@ -836,7 +836,8 @@ const SPEED_ASK = 50;  // 이보다 빠르게 올릴 때는 한 번 확인한다
 function showSpeed(v) {
   if (v == null) return;
   work.speed = v;
-  $("#speed-in").value = v;
+  $("#speed-in").value = $("#ws-speed").value = v;
+  showSum();
 }
 
 /** 속도를 바꾼다. 지금보다 빠르고 SPEED_ASK를 넘으면 한 번 확인한다. 움직이는 중에는 바꾸지 않는다. */
@@ -849,6 +850,61 @@ async function setSpeed(want) {
   if (data.ok) { state.plan = null; work.speedOk = Math.max(work.speedOk || 0, v); }
   showSpeed(data.ok ? data.speed : work.speed);
   return refreshButtons();
+}
+
+// ---------- 작업자 설정: 옮길 때 높이와 속도 ----------
+
+/** 접어 둔 버튼에 지금 값만 한 줄로 보인다. */
+function showSum() {
+  const c = work.carry;
+  $("#ws-sum").textContent = [work.speed && `${work.speed} mm/s`, c && (c.auto ? "높이 자동" : `높이 ${c.height_mm} mm`)].filter(Boolean).join(" · ");
+}
+
+function showCarry(c) {
+  if (!c.ok) return;
+  work.carry = c;
+  const mm = (v) => (v ? `${Number(v).toFixed(1)} mm` : "—");
+  const here = c.items.filter((i) => i.here), rows = here.length ? here : c.items;
+  $("#ws-items").replaceChildren(...rows.slice(0, 6).map((i) => el("tr", {}, el("td", { textContent: i.name }), el("td", { className: "num", textContent: mm(i.seen_mm) }), el("td", { className: "num", textContent: mm(i.known_mm) }))));
+  $("#ws-auto").checked = c.auto;
+  $("#ws-spare").value = c.spare_mm;
+  $("#ws-height").value = c.height_mm;
+  $("#ws-spare").disabled = !c.auto;
+  $("#ws-height").disabled = c.auto;
+  $("#ws-hand").classList.toggle("off", c.auto);
+  $("#ws-open-go").checked = c.open_go;
+  const low = !c.auto && c.top_mm !== null && c.now_mm > c.height_mm;
+  $("#ws-now").textContent = c.top_mm === null ? `사진이 없거나 높이를 모르는 물건이 있으면 원래 높이(${c.normal_mm} mm)로 옮깁니다.`
+    : `가장 높은 곳 ${c.top_mm} mm → 작업대에서 ${c.now_mm} mm로 이동.${low ? " 물건에 닿지 않게 올렸습니다." : ""}${c.saved_s >= 0.5 ? ` 한 개에 약 ${Math.round(c.saved_s)}초 줄어듭니다.` : ""}`;
+  showSum();
+}
+
+const loadCarry = async () => showCarry(await api("/api/carry"));
+
+async function saveCarry(change) {
+  if (state.busy || state.cont) { showCarry(work.carry); return showAlarm("로봇이 움직이는 중에는 바꿀 수 없습니다. 정지한 뒤 바꾸세요."); }
+  const lower = change.auto === true || (change.height_mm && change.height_mm < work.carry.height_mm);
+  if (state.real && lower && !work.lowOk && !(await confirmDialog("물건을 낮게 들고 옮깁니다", "사진에 보이는 가장 높은 물건을 기준으로 잡습니다. 사진 밖에 있는 물건은 모릅니다.", ["검은 테두리 둘레 10 cm 안의 공구와 약통을 치웠습니다", "비상정지에 손을 올린 사람이 있고, 첫 한 개는 지켜봅니다"], "낮게 옮기기"))) return showCarry(work.carry);
+  const data = await api("/api/carry/save", change);
+  if (data.ok) { state.plan = null; if (lower) work.lowOk = true; }
+  showCarry(data.ok ? data : work.carry);
+  return refreshButtons();
+}
+
+function wireCarry() {
+  const open = (yes) => { $("#ws").hidden = !yes; $("#ws-open").setAttribute("aria-expanded", String(yes)); if (yes) loadCarry(); };
+  $("#ws-open").addEventListener("click", () => open($("#ws").hidden));
+  $("#ws-shut").addEventListener("click", () => open(false));
+  document.querySelectorAll("[data-ws]").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll("[data-ws]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    document.querySelectorAll("[data-ws-page]").forEach((p) => { p.hidden = p.dataset.wsPage !== b.dataset.ws; });
+  }));
+  $("#ws-auto").addEventListener("change", (e) => saveCarry({ auto: e.target.checked }));
+  $("#ws-spare").addEventListener("change", (e) => saveCarry({ spare_mm: Number(e.target.value) }));
+  $("#ws-height").addEventListener("change", (e) => saveCarry({ height_mm: Number(e.target.value) }));
+  $("#ws-open-go").addEventListener("change", (e) => saveCarry({ open_go: e.target.checked }));
+  $("#ws-speed").addEventListener("change", (e) => setSpeed(e.target.value));
+  loadCarry();
 }
 
 // ---------- 관리자 ----------
@@ -963,6 +1019,7 @@ function wireWork() {
   api("/api/state").then((s) => showSpeed(s.speed));
   $("#speed").addEventListener("submit", (e) => { e.preventDefault(); $("#speed-in").blur(); });  // 값이 바뀌면 change가 저장한다
   $("#speed-in").addEventListener("change", (e) => setSpeed(e.target.value));
+  wireCarry();
   document.querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () => setSpeed(work.speed + Number(b.dataset.add))));
   $("#cal-skip").addEventListener("click", () => calStep(2));
   $("#cal-next").addEventListener("click", () => showSub("set"));

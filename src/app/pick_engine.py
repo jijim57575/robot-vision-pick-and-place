@@ -79,6 +79,7 @@ LOG_HEADER = [
 ]
 CARRY_UP_MM = 45.0  # 위치 보정에서 테이프를 옮길 때 손가락 끝을 테이프 윗면보다 이만큼 위에 둔다
 SLOW_MM_S, SLOW_LAST_MM = 20.0, 20.0  # 집거나 놓기 직전 마지막 구간의 속도와 길이. 이동 속도를 올려도 닿는 순간은 늘 같은 속도다
+CARRY_SPARE_MM, CARRY_LEAST_MM = 20.0, 10.0  # 낮게 옮길 때 가장 높은 물건 위로 띄우는 거리: 처음 값, 이보다 줄일 수 없는 값
 SETTING_KEYS = ("SAFE_Z_MM", "DOWN_MM", "TRAVEL_MM_S", "NEAR_MM_S", "JAW_OFFSET_FROM_TOOL_X_DEG", "WRIST_RZ_RANGE_DEG")
 JAW_DRAW_LENGTH_MM = 28.0  # gripper gripper_io.py의 JAW_LENGTH_MM이 비어 있을 때 디지털 트윈이 그리는 턱 길이(도면의 턱 막대 길이. motion path_sim.py와 같은 값)
 MISMATCH = "확인 번호가 맞지 않습니다. 경로를 다시 만든 뒤 새 확인 번호로 동작하세요. 로봇은 움직이지 않았습니다."
@@ -923,6 +924,23 @@ def _carry_low(root: Path | None, real: bool, move_path: ModuleType, limits, pat
     return low
 
 
+def carry_z(settings: dict, normal_z: float, table_z: float, top_mm: float | None, hang_mm: float) -> float:
+    """옮길 때 손가락 끝의 높이(베이스 기준 Z). 설정이 없거나 사진에서 가장 높은 곳(top_mm)을 모르면 원래 높이(normal_z).
+
+    잡은 물건은 손가락 끝보다 hang_mm 아래까지 내려오므로 그만큼 더 든다. 손으로 정한 높이가 이보다 낮으면 올린다."""
+    auto, hand = settings.get("CARRY_AUTO"), settings.get("CARRY_MM")
+    if top_mm is None or not (auto or hand):
+        return normal_z
+    spare = max(float(settings.get("CARRY_SPARE_MM") or CARRY_SPARE_MM), CARRY_LEAST_MM) if auto else CARRY_LEAST_MM
+    need = table_z + top_mm + max(hang_mm, 0.0) + spare
+    return min(normal_z, need if auto else max(need, table_z + float(hand)))
+
+
+def _at_height(path: list[tuple], z_mm: float) -> list[tuple]:
+    """집고 놓는 두 자리만 빼고 모두 z_mm 높이로 지나는 경로."""
+    return [(name, p if n in (GRIP_AT, RELEASE_AT) else dataclasses.replace(p, z_mm=z_mm), speed) for n, (name, p, speed) in enumerate(path, 1)]
+
+
 def _check_reach(root: Path | None, real: bool, move_path: ModuleType, limits, path: list[tuple]) -> None:
     """경유점마다, 실제 장비면 홈으로 가기 전에 올라가는 자리까지 모델 팔이 닿는지 본다. 닿지 않으면 SystemExit."""
     poses = [pose for _, pose, _ in path]
@@ -1024,6 +1042,19 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             used["GRIP_DEPTH_MM"] = depth
         if dest is not None and dest.get("from_xy"):  # 위치 보정: 작업대에 테이프 하나뿐이라 끝까지 들지 않고 낮게 옮긴다
             path = _carry_low(root, real, move_path, limits, path, target["z_mm"] + CARRY_UP_MM)
+        if dest is not None and not dest.get("standing") and not dest.get("from_xy"):
+            grip_z = path[GRIP_AT - 1][1].z_mm
+            z = max(carry_z(settings, move_path.SAFE_Z_MM, raw["table_z_mm"], dest.get("top_mm"), grip_z - raw["table_z_mm"]), grip_z + SLOW_LAST_MM + 5)
+            if z < move_path.SAFE_Z_MM - 1:
+                low = _at_height(path, z)
+                try:  # 낮은 길이 검사에 걸리면 원래 높은 길로 간다
+                    move_path.check_path(low, limits)
+                    _check_reach(root, real, move_path, limits, low)
+                    if limits.home_joints_deg is not None:
+                        _check_clearance(root, move_path, limits, low)
+                    path, used["CARRY_Z_MM"] = low, round(z, 1)
+                except (robot_io.SafetyError, SystemExit) as e:
+                    print(f"낮은 길이 검사에 걸려 원래 높이로 옮깁니다: {str(e)[:120]}", flush=True)
         try:
             move_path.check_path(path, limits)
         except robot_io.SafetyError as e:
@@ -1145,11 +1176,13 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
                 switch, after = steps[n]
                 if n == RELEASE_AT:  # 여기서부터 자리에 물체가 있다. 여는 도중이나 돌아오다 멈춰도 그 자리에 또 놓지 않게 먼저 적는다
                     _write_used(p["root"], [*read_used(p["root"]), p["slot"]["key"]])
+                shut = real and not after and p["settings"].get("OPEN_GO") and (grip_signals(robot) or [1])[0] == 0  # 놓기 전에 「대기 완료」가 꺼져 있어야, 켜졌을 때 지금 벌어진 것이라고 믿는다
                 switch()
                 _lap(f"그리퍼 {'닫기' if after else '열기'} 신호")
                 run.do_on = after
                 run.on_n, run.off_n = (n, run.off_n) if after else (run.on_n, n)
-                time.sleep(gripper_io.GRIP_WAIT_S)
+                if not shut:  # 벌어졌다는 신호를 보고 바로 가는 설정이면 정해진 시간을 기다리지 않고 아래 check_grip에서 신호를 기다린다
+                    time.sleep(gripper_io.GRIP_WAIT_S)
                 run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
                 if real:
                     bad = check_grip(p["root"], robot, "닫은 뒤" if after else "놓은 뒤", not after, gripper.release)

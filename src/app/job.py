@@ -424,6 +424,20 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
     return view, objects[view["chosen"]] if dest else None, dest
 
 
+def tallest(view: dict, depth: np.ndarray, floor: np.ndarray, items: list[dict]) -> float | None:
+    """지금 사진에서 작업대 위로 가장 높이 솟은 곳(mm). 물건이 넘어지거나 등록하지 않은 것이 있어도 잡히게 사진의 높이를 그대로 본다. 높이를 모르는 물건이 있으면 None."""
+    known = {i["id"]: i.get("tall") or (i.get("size") or [0, 0, 0])[2] for i in items}
+    tops = []
+    for o in view.get("objects") or []:
+        high = max(known.get(o.get("item")) or 0.0, 0.0 if o.get("flat") else o["size"][2])
+        if high <= 0:
+            return None
+        tops.append(high)
+    ok = np.isfinite(depth) & np.isfinite(floor) & (depth > 0) & (floor > 0)
+    raised = np.where(ok, floor - depth, 0).astype(np.float32)
+    return round(max([*tops, float(cv2.erode(raised, np.ones((9, 9), np.uint8)).max())]), 1)  # 9칸(약 2 mm)보다 작은 점은 잡음
+
+
 def fill_height(o: dict, tall: float, depth: np.ndarray, floor: np.ndarray, eye: Eye) -> None:
     """높이가 안 재어진 물건 o의 depth를 작업대 + tall로 채우고, 옆면 때문에 치우친 윤곽 중심을 윗면 중심으로 고친다. depth를 고쳐 쓴다."""
     inside = o["region"] > 0
@@ -510,6 +524,8 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
             o["state"] = "edge"
         elif gap_at(root, *(a + b for a, b in zip((o["x_mm"], o["y_mm"]), shift(eye.offset, o["x_mm"], o["y_mm"])))) < CLOSE_MM:
             o["state"] = "close"
+        elif not item["spots"] and any(math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < AT_SPOT_MM for s in job["spots"]):  # 주문으로 담아 둔 물건. 주문이 끝나 칸 배정이 지워졌어도 담긴 것이다
+            o["state"] = "placed"
         elif not item["spots"]:  # 칸이 찬 것이 아니라 이 물건의 칸을 정하지 않았다
             o["state"] = "nospot"
         else:
