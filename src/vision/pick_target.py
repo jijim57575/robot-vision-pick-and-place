@@ -220,6 +220,7 @@ def known_circle(edge: np.ndarray, sizes_px: list[float]) -> tuple[np.ndarray, f
     return c, r
 
 
+HOLE_PX = 15  # 타공판 구멍 하나를 메울 크기. 구멍 간격(약 30 px)보다 작아야 옆 물건과 붙지 않는다
 KNOWN_FIT, KNOWN_ARC_DEG = 0.6, 100.0  # 등록한 굵기의 원으로 볼 조건: 보이는 테두리의 이 비율이 맞고, 이 각도보다 넓게 보인다
 
 
@@ -235,7 +236,9 @@ def whole_round(o: dict, ev: np.ndarray, fx: float, least: float = 1.06, sizes: 
         return False
     r0 = float(long) / 2 if cut else float(short + long) / 4
     least = 0.9 if cut else least
-    solid = cv2.morphologyEx((ev > ROUND_EVIDENCE).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))  # 구멍 하나하나의 점은 지운다
+    ring = lambda n: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (n, n))  # noqa: E731
+    solid = cv2.morphologyEx((ev > ROUND_EVIDENCE).astype(np.uint8), cv2.MORPH_CLOSE, ring(HOLE_PX))  # 검은 고무 옆의 검은 구멍은 안 달라진 것으로 보여 테두리를 파먹는다. 먼저 메운다(12/30 타이어를 휠만 재서 55 mm로 봄)
+    solid = cv2.morphologyEx(solid, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))  # 구멍 하나하나의 점은 지운다
     _, marks = cv2.connectedComponents(solid | o["region"].astype(np.uint8))
     whole = (marks == np.bincount(marks[o["region"] > 0]).argmax()).astype(np.uint8)
     edge = max(cv2.findContours(whole, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea).reshape(-1, 2).astype(float)
