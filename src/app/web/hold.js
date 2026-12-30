@@ -54,7 +54,7 @@ document.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("clic
 }));
 $("#hold-save").addEventListener("click", async () => {
   const d = await holdRun("저장하는 중입니다", "/api/hold/save", { grip: Number($("#hold-grip").value) });
-  if (d.ok) holdSay(`${d.item}: 대기위치 ${d.wait}번, 파지위치 ${d.grip}번, 윗면에서 ${d.saved_depth} mm 아래로 저장했습니다. 다음부터 이 값으로 잡습니다`, "ok");
+  if (d.ok) holdSay(`${d.item}: 파지위치 ${d.grip}번, 윗면에서 ${d.saved_depth} mm 아래로 저장했습니다. 다음부터 이 값으로 잡습니다`, "ok");
 });
 $("#hold-leave").addEventListener("click", () => $("#hold").close());
 $("#hold-stop").addEventListener("click", () => { stop(); holdSay("다음 이동부터 하지 않습니다. 지금 움직이는 것을 바로 세우려면 펜던트 비상정지를 누르세요", "warn"); });

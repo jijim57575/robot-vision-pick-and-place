@@ -178,6 +178,11 @@ $("#newer").addEventListener("click", applyNewer);
 async function continuous(ask) {
   if (state.cont || state.busy) return;  // 실행 중에 또 시작하지 않는다
   if (typeof ask !== "string" && !$("#estop").checked) { notice($("#notice"), "warn", "먼저 확인란을 체크하세요", "「비상정지 버튼 옆에 사람이 있고…」 칸에 체크하면 시작할 수 있습니다."); return; }
+  const doubt = state.real && (await api("/api/state")).doubt;  // 앞에서 멈췄거나 놓은 물건이 안 보였으면, 그리퍼가 빈 것을 사람이 본 뒤에만 움직인다
+  if (doubt) {
+    if (!(await confirmDialog("그리퍼가 비었나요?", doubt, ["그리퍼가 벌어져 있고 아무것도 물고 있지 않습니다"], "비었습니다"))) return;
+    if (!(await api("/api/grip/empty", { confirm: true, estop_ok: true })).ok) return;
+  }
   const ok = await confirmDialog("로봇이 움직입니다", ask && typeof ask === "string" ? ask : "옮길 물체가 없을 때까지 되풀이합니다.",
     ["비상정지 버튼 옆에 사람이 있습니다", "로봇 주변에 아무도 없습니다"], "네, 시작합니다");
   if (!ok) return;
@@ -496,8 +501,8 @@ function wire() {
   $("#recheck").addEventListener("click", loadReadiness);
   $("#prepare").addEventListener("click", () => prepare());
   loadPick();
-  try { $("#one-photo").checked = localStorage.getItem("one-photo") !== "0"; } catch { /* 저장소를 못 쓰면 켜진 채로 시작한다 */ }
-  $("#one-photo").addEventListener("change", (e) => { try { localStorage.setItem("one-photo", e.target.checked ? "1" : "0"); } catch { /* 이번에만 쓴다 */ } });
+  try { $("#one-photo").checked = localStorage.getItem("one-photo-2") === "1"; } catch { /* 저장소를 못 쓰면 꺼진 채로 시작한다 */ }
+  $("#one-photo").addEventListener("change", (e) => { try { localStorage.setItem("one-photo-2", e.target.checked ? "1" : "0"); } catch { /* 이번에만 쓴다 */ } });
   $("#continuous").addEventListener("click", continuous);  // 연속 모드
   loadTiming();
   loadCamera();  // 카메라 연결 유지

@@ -77,54 +77,55 @@ class WideOpen(unittest.TestCase):
         self.robot = FakeDo()
         self.gripper = self.io.RealGripper(self.robot, (0, 1, 2, 3), 1, 2)
 
-    def test_thick_item(self) -> None:
-        """대기 1번 → 대기 2번으로 더 벌리고 → 파지 2번으로 잡고 → 놓을 때는 대기 1번."""
-        g, w = self.io.GRIP_SIGNALS, self.io.WAIT_SIGNALS
-        pick_engine.open_for(self.gripper, 2, SRC)
+    def test_always_wait_2(self) -> None:
+        """벌리고 놓을 때 늘 대기 2번을 두 번씩 보내고, 닫는 신호는 보내지 않는다."""
+        w = self.io.WAIT_SIGNALS[2]
+        self.gripper = self.io.RealGripper(self.robot, (0, 1, 2, 3), self.io.WAIT_PRESET, 2)
+        pick_engine.open_for(self.gripper, None, SRC)
         self.gripper.grip()
+        self.gripper.release()
+        self.assertEqual(self.robot.sent, [w, w, self.io.GRIP_SIGNALS[2], w, w])
+
+    def test_chosen_number_is_for_once(self) -> None:
+        w = self.io.WAIT_SIGNALS
+        pick_engine.open_for(self.gripper, 2, SRC)
         self.gripper.release_once()
-        self.assertEqual(self.robot.sent, [w[1], w[2], g[2], w[1]])
-
-    def test_open_never_closes(self) -> None:
-        """「그리퍼 열기」는 고른 번호의 벌리는 신호 하나만 보낸다."""
-        pick_engine.open_for(self.gripper, 2, SRC, first=False)
-        self.assertEqual(self.robot.sent, [self.io.WAIT_SIGNALS[2]])
-
-    def test_tape_is_unchanged(self) -> None:
-        pick_engine.open_for(self.gripper, 1, SRC)
-        self.assertEqual(self.robot.sent, [self.io.WAIT_SIGNALS[1]])
+        self.assertEqual(self.robot.sent, [w[2], w[2], w[1]])
 
 
-class WhichWait(unittest.TestCase):
-    def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        for name in ("calibration", "gripper"):
-            shutil.copytree(SRC / name, self.root / name, ignore=shutil.ignore_patterns("__pycache__", "captures"))
-        (self.root / "app").mkdir()
-        item = {"class": 2, "color": "#000000", "samples": [[1, 1, 1]], "on": True}
-        items = [{**item, "id": "tire", "name": "타이어", "spots": ["c1"], "size": [67.5, 67.5, 28.5]}, {**item, "id": "tape", "name": "테이프", "spots": ["c2"], "size": [42, 43, 27]}]
-        (self.root / "app" / "job.json").write_text(json.dumps({"spots": [], "items": items}), encoding="utf-8")
-        self.app = robot_app.App(self.root, True)
+class GripDoubt(unittest.TestCase):
+    """놓은 물건이 사진에 없으면 사람이 그리퍼를 볼 때까지 움직이지 않는다."""
 
-    def test_only_thick_items_open_wide(self) -> None:
-        self.assertAlmostEqual(self.app._own_grip("tire")["wide_mm"], 76 + 5.7)
-        self.assertEqual(self.app._own_grip("tire")["grip"], 2)
-        self.assertNotIn("wide_mm", self.app._own_grip("tape"))
+    def test_stays_until_confirmed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("calibration", "gripper", "vision", "motion", "robot_sim"):
+                shutil.copytree(SRC / name, root / name, ignore=shutil.ignore_patterns("__pycache__", "*.pt", "*.npz", "captures"))
+            (root / "app").mkdir()
+            shutil.copy(SRC / "settings.json", root)
+            app = robot_app.App(root, True)
+            app._failed_checks = lambda: 0
+            app._doubt_path().write_text("주황 테이프: 안 보입니다", encoding="utf-8")
+            for again in range(2):
+                out = app.prepare({"auto": True})
+                self.assertEqual((out["ok"], out["stage"]), (False, "그리퍼"))
+            app.grip_empty({"confirm": True, "estop_ok": True})
+            self.assertEqual(app._grip_doubt(), "")
 
-    def test_saved_wait_wins(self) -> None:
-        """「그리퍼 맞추기」에서 저장한 대기 번호가 굵기보다 앞선다."""
-        path = self.root / "app" / "job.json"
-        work = json.loads(path.read_text(encoding="utf-8"))
-        work["items"][0]["wait"], work["items"][1]["wait"] = 1, 2
-        path.write_text(json.dumps(work), encoding="utf-8")
-        self.assertNotIn("wide_mm", self.app._own_grip("tire"))
-        self.assertIn("wide_mm", self.app._own_grip("tape"))
 
-    def test_changed_wait_position(self) -> None:
-        (self.root / "app" / "grip_table.json").write_text('{"w2": 45}')
-        self.assertAlmostEqual(self.app._own_grip("tire")["wide_mm"], 76 + 7)
+class GripNumber(unittest.TestCase):
+    def test_thick_items_use_grip_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("calibration", "gripper"):
+                shutil.copytree(SRC / name, root / name, ignore=shutil.ignore_patterns("__pycache__", "captures"))
+            (root / "app").mkdir()
+            item = {"class": 2, "color": "#000000", "samples": [[1, 1, 1]], "on": True}
+            items = [{**item, "id": "tire", "name": "타이어", "spots": [], "size": [67.5, 67.5, 28.5]}, {**item, "id": "tape", "name": "테이프", "spots": [], "size": [42, 43, 27]}]
+            (root / "app" / "job.json").write_text(json.dumps({"spots": [], "items": items}), encoding="utf-8")
+            app = robot_app.App(root, True)
+            self.assertEqual(app._own_grip("tire"), {"grip": 2})
+            self.assertEqual(app._own_grip("tape"), {})
 
 
 if __name__ == "__main__":

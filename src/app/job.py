@@ -27,7 +27,7 @@ AT_SPOT_MM = 45.0  # 자리에서 이 안에 있는 물체는 그 자리에 놓�
 CLEAR_MM = 75.0  # 놓을 때 벌린 턱이 닿지 않도록, 자리에서 이 안에 다른 물체가 있으면 쓰지 않는다
 SPOT_GAP_MM = 85.0  # 자리 사이 거리. 실제로 나란히 놓아 본 두 자리가 약 87 mm다
 JAW_CLEAR_MM = 3.0  # 이보다 가까운 자리도, 벌린 턱이 옆 자리 테이프에서 이만큼 떨어지면 쓴다
-JAW_OUT_MM, JAW_HALF_MM, TAPE_R_MM = 46.0, 7.0, 21.5  # 놓을 때 벌린 턱의 바깥 끝(대기 1번 지름 76 ÷ 2 + 두께 8), 턱 폭의 반, 테이프 반지름
+JAW_OUT_MM, JAW_HALF_MM, TAPE_R_MM = 48.8, 7.0, 21.5  # 놓을 때 벌린 턱의 바깥 끝(대기 2번 지름 81.5 ÷ 2 + 두께 8), 턱 폭의 반, 테이프 반지름
 COLUMN_STEP_MM = 74.0  # 세로로 세 칸을 놓을 때 칸 사이 거리. 턱 방향 때문에 세로로는 더 붙일 수 있다
 TAPE_MM = 25.0  # 자리 표시와 「사진 안에 다 보이는가」 검사에 쓰는 반지름
 DRAW_MM = 24.0  # 화면에 그리는 자리 원의 반지름. 테이프(약 22.5 mm)보다 살짝 크다
@@ -287,8 +287,6 @@ def clean(data: dict, root: Path = ROOT) -> dict:
             made["tall"] = round(float(it["tall"]), 1)
         if it.get("grip") in range(1, 11) and not isinstance(it["grip"], bool):  # 이 물건을 잡을 때 쓰는 JRT 파지 위치 번호와 집는 깊이. 「그리퍼 맞추기」에서 저장한다
             made["grip"] = it["grip"]
-        if it.get("wait") in (1, 2) and not isinstance(it["wait"], bool):  # 이 물건을 집으러 갈 때 벌리는 JRT 대기 위치 번호
-            made["wait"] = it["wait"]
         if _num(it.get("depth")) and 3 <= it["depth"] <= 60:
             made["depth"] = round(float(it["depth"]), 1)
         if it.get("learn"):  # AI에게 새로 가르칠 물건. seen은 배우기 전 모델이 이 물건을 부른 번호

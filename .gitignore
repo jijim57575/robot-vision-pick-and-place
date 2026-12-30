@@ -13,6 +13,7 @@ src/app/captures/
 src/app/*.csv
 src/app/*.log
 src/app/STOP_REQUEST
+src/app/GRIP_CHECK
 src/app/job*.json
 src/calibration/offset_*.json
 src/calibration/robot_2*.json

@@ -252,7 +252,7 @@ def return_home(root: Path | None, real: bool) -> str:
     return ""
 
 
-def jaw(root: Path | None, real: bool, preset: int | None = None, wait: int = 1) -> str:
+def jaw(root: Path | None, real: bool, preset: int | None = None, wait: int | None = None) -> str:
     """그리퍼만 움직인 뒤 신호를 모두 끈다. preset이 있으면 그 파지 위치로 닫고, 없으면 대기 위치 wait번으로 벌린다. 로봇은 움직이지 않는다. 못 하면 이유를 돌려준다.
 
     JEGK는 스스로 잠기는 구조라 신호만 꺼서는 물건을 놓지 않는다. 모터 힘만 빼는 신호는 없어서 벌리는 것으로 푼다."""
@@ -262,7 +262,7 @@ def jaw(root: Path | None, real: bool, preset: int | None = None, wait: int = 1)
     try:
         gripper = connect_gripper(real, limits, robot, root, preset=preset)
         if preset is None:
-            open_for(gripper, wait, root, first=False)
+            open_for(gripper, wait, root)
         else:
             gripper.grip()
         time.sleep(gripper_wait_s(root))
@@ -346,19 +346,17 @@ def use_preset(gripper, preset: int | None, root: Path | None = None) -> None:
         print(f"물건에 맞춘 파지 위치 {preset}번으로 잡습니다.")
 
 
-def open_for(gripper, wait: int, root: Path | None, first: bool = True) -> None:
-    """대기 위치 wait번으로 벌린다. 닫는 신호는 보내지 않는다. first면(집으러 가기 전) 늘 되던 1번으로 먼저 벌리고 2번으로 더 벌린다. 2번 신호를 그리퍼가 놓쳐도 닫힌 채 물건으로 내려가지 않는다."""
-    if wait != 1 and hasattr(gripper, "_wait"):
-        g = _load_gripper_io(root)
-        if first:
-            gripper.release_once()
-            time.sleep(gripper_wait_s(root))
-        gripper._wait = g.WAIT_SIGNALS[wait]
-        print(f"그리퍼를 대기 {wait}번으로 벌립니다.")
-        gripper.release_once()
-        gripper._wait = g.WAIT_SIGNALS[1]  # 놓을 때는 1번으로 충분하고, 옆 칸 물건에 덜 가까이 간다
-    else:
-        getattr(gripper, "release_once", gripper.release)()
+def open_for(gripper, wait: int | None, root: Path | None) -> None:
+    """대기 위치 wait번으로 벌린다. None이면 늘 쓰는 번호(gripper_io의 WAIT_PRESET). 닫는 신호는 보내지 않는다."""
+    if not hasattr(gripper, "_wait"):  # 연습 그리퍼
+        gripper.release()
+        return
+    usual = gripper._wait
+    gripper._wait = _load_gripper_io(root).WAIT_SIGNALS[wait] if wait else usual
+    try:
+        gripper.release()  # 신호를 놓칠 때에 대비해 한 번 더 보낸다
+    finally:
+        gripper._wait = usual
 
 
 # ---------- 그리퍼 맞추기: 벌린 채 잡기 직전 자리에서 멈춘다 ----------
@@ -403,7 +401,7 @@ def hold(token: str, real: bool, root: Path) -> dict:
         robot = robot or robot_io.connect(real, limits)
         gripper = connect_gripper(real, limits, robot, root, p["cls"], p["grip"])
         _require_start(robot_io, robot, limits, real)
-        open_for(gripper, p["overrides"].get("OPEN_PRESET", 1), root)
+        open_for(gripper, None, root)
         NOW["where"] = "물건 위로 가는 중"
         (_, above, speed), (_, grip, _) = p["path"][0], p["path"][GRIP_AT - 1]
         robot_io.move_to(robot, limits, above, speed)
@@ -417,7 +415,7 @@ def hold(token: str, real: bool, root: Path) -> dict:
         return {"ok": False, "reason": f"{e} 그리퍼는 닫지 않았습니다. 「촬영 대기 자세로 보내기」로 올리세요."}
     top, table = p["target"]["z_mm"], p["target"]["table_z_mm"]
     low = max(limits.z_min_mm, table + checks.FLOOR_CLEAR_MM + 1, top - (gripper_io.JAW_LENGTH_MM or 38.0) + 1)
-    _HOLD.update(robot=robot, gripper=gripper, robot_io=robot_io, limits=limits, pose=grip, top=top, table=table, low=min(low, grip.z_mm), high=max(top - 3, grip.z_mm), closed=False, root=root, wait=p["overrides"].get("OPEN_PRESET", 1))
+    _HOLD.update(robot=robot, gripper=gripper, robot_io=robot_io, limits=limits, pose=grip, top=top, table=table, low=min(low, grip.z_mm), high=max(top - 3, grip.z_mm), closed=False, root=root, wait=gripper_io.WAIT_PRESET)
     _signals_off()
     return {"ok": True, "reason": ""}
 
@@ -450,7 +448,7 @@ def hold_do(act: str, value: float = 0) -> str:
             _signals_off()
         elif act == "open":
             h["wait"] = int(value) or h["wait"]
-            open_for(h["gripper"], h["wait"], h["root"], first=False)
+            open_for(h["gripper"], h["wait"], h["root"])
             time.sleep(wait)
             h["closed"] = False
             _signals_off()
@@ -465,7 +463,7 @@ def hold_do(act: str, value: float = 0) -> str:
             h["pose"] = pose
         elif act == "up":
             NOW["where"] = "벌리고 올라가는 중"
-            open_for(h["gripper"], h["wait"], h["root"], first=False)  # JRT 프로그램에서 닫았을 수도 있으므로 늘 벌리고 올라간다
+            open_for(h["gripper"], h["wait"], h["root"])  # JRT 프로그램에서 닫았을 수도 있으므로 늘 벌리고 올라간다
             time.sleep(wait)
             h["robot_io"].move_home(h["robot"], h["limits"])
             robot = h["robot"]
@@ -1021,7 +1019,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
         run.where = "홈 포즈 확인"
         _require_start(robot_io, robot, limits, real)
         _lap("홈 포즈 확인")
-        open_for(gripper, p["overrides"].get("OPEN_PRESET", 1), p["root"])  # 시작할 때는 재전송 없이
+        open_for(gripper, None, p["root"])
         _lap("그리퍼 열기 신호")
         opened = time.monotonic()
         run.started = True

@@ -313,6 +313,10 @@ function opMoving(plan) {
 function opPrepared(data) {
   work.jaws = data.jaws || null;
   paint();
+  if (data.stage === "그리퍼") {
+    startLabel("계속하기");
+    return opResult("fail", "그리퍼를 확인하세요", [data.reason, "「그리퍼 열기」로 물건을 빼고, 벌어진 것을 본 뒤 「계속하기」를 누르세요"]);
+  }
   if (data.stage === "칸") {
     startLabel("계속하기");
     return opResult("warn", `${data.left.join(", ")} 칸에 물건이 남아 있어요`, ["꺼내고 「계속하기」를 누르세요"]);
