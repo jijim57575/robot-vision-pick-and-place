@@ -62,6 +62,7 @@
         <p id="op-todo" class="op-todo"></p>
       </div>
       <button type="button" id="op-more" class="btn btn-ghost-dark" hidden>자세히</button>
+      <button type="button" id="op-shut" class="btn btn-ghost-dark" hidden>닫기</button>
       <div class="op-meter"><p><strong id="op-done">0</strong> / <span id="op-all">0</span>개</p><progress id="op-bar" value="0" max="1" aria-label="옮긴 비율"></progress></div>
       <p class="op-clock"><span>택타임(한 개)</span><strong id="op-takt">—</strong></p>
       <p class="op-clock"><span>정확도</span><strong id="op-right">—</strong></p>
@@ -84,7 +85,7 @@
     <div class="op-act">
       <button type="button" id="op-start" class="op-btn start" disabled>시작</button>
       <button type="button" id="op-stop" class="op-btn stop" hidden>정지</button>
-      <span class="op-more"><button type="button" class="btn" data-home>촬영 대기 자세로 보내기</button><button type="button" class="btn" data-loosen>그리퍼 힘 빼기</button></span>
+      <span class="op-more"><button type="button" class="btn" data-home title="촬영 대기 자세로 보내기">촬영 자세로</button><button type="button" class="btn" data-loosen>그리퍼 열기</button><button type="button" class="btn" id="op-restart">처음부터 다시</button></span>
     </div>
   </main>
 

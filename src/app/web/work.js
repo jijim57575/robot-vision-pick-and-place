@@ -222,7 +222,7 @@ const shortWhy = (text) => text.replace(/^[^:.]{2,14}: /, "");
 
 /** 멈춘 이유를 큰 제목과 한 줄 설명으로 나눈다. 모르는 이유는 짐작하지 않고 원문을 보인다. */
 const CAUSES = [
-  [/그리퍼가 오류를 보냈|벌어졌다는 신호를/, "그리퍼가 벌어지지 않았어요. 손으로 받치고 물건을 빼세요"],
+  [/그리퍼가 오류를 보냈|벌어졌다는 신호를/, "그리퍼가 벌어지지 않았어요"],
   [/비상정지가 눌/, "비상정지가 눌려 있어요"],
   [/「정지」를 눌러|정지를 요청/, "「정지」를 눌러 멈췄어요"],
   [/충돌 검사/, "그리퍼가 로봇 몸에 너무 가까워져요"],
@@ -276,6 +276,7 @@ function opShow(kind, title, todo = [], detail = "") {
   $("#op-todo").textContent = todo.length > 1 ? todo.map((t, i) => `${i + 1}. ${t}`).join("   ") : todo.join("");
   work.detail = detail;
   $("#op-more").hidden = !detail;
+  $("#op-shut").hidden = !state.opResult || kind === "run" || kind === "ok";  // 장비가 꺼진 것처럼 지금도 그런 문제는 치울 수 없다
 }
 
 function opResult(...args) {
@@ -880,6 +881,11 @@ function whyCell(r) {
 function wireWork() {
   for (const id of ["#app-stop", "#op-stop"]) $(id).addEventListener("click", stop);
   $("#op-start").addEventListener("click", startWork);
+  $("#op-shut").addEventListener("click", () => {  // 읽은 안내를 치운다. 멈춘 이유는 「작업 기록」에 남는다
+    state.opResult = false;
+    opIdle();
+  });
+  $("#op-restart").addEventListener("click", restartWork);
   $("#op-more").addEventListener("click", () => confirmDialog("엔지니어에게 보여 줄 내용", work.detail, [], "닫기"));
   document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
   document.querySelectorAll("[data-sub]").forEach((b) => b.addEventListener("click", () => showSub(b.dataset.sub)));

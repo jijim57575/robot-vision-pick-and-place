@@ -69,6 +69,9 @@ function notice(box, kind, title, body = "", detail = "") {
   box.className = `notice ${kind}`;
   box.tabIndex = -1;
   box.replaceChildren(icon(STATUS_ICON[kind]), el("p", { className: "notice-title", textContent: title }));
+  const shut = el("button", { type: "button", className: "btn btn-quiet notice-shut", textContent: "닫기" });
+  shut.addEventListener("click", () => { box.hidden = true; });
+  box.append(shut);
   if (body) box.append(el("p", { className: "notice-body", textContent: body }));
   if (detail) box.append(el("details", {}, el("summary", { textContent: "자세히 (오류 원문)" }), el("pre", { textContent: detail })));
   box.hidden = false;
@@ -455,7 +458,7 @@ function refreshButtons() {
   const blocked = running || state.readyFailed > 0;
   $("#prepare").disabled = $("#continuous").disabled = blocked;
   for (const id of ["#pick-how", "#cam-keep", "#timing-reset", "#estop"]) $(id).disabled = running;
-  document.querySelectorAll("[data-home], [data-loosen], #jaw-close").forEach((b) => { b.disabled = running; });
+  document.querySelectorAll("[data-home], [data-loosen], #jaw-close, #op-restart").forEach((b) => { b.disabled = running; });
   $("#op-start").hidden = running;
   $("#op-stop").hidden = !running;
   const dead = state.real && state.lights.some((l) => l.kind === "fail");  // 장비 불빛이 하나라도 빨강이면 시작하지 못한다

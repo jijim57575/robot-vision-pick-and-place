@@ -1,5 +1,6 @@
 """타이어처럼 굵고 가운데가 뚫린 물건의 가운데 찾기와 대기위치 2번 시험. 로봇과 카메라 없이 돈다."""
 
+import ast
 import json
 import shutil
 import sys
@@ -153,6 +154,34 @@ class GripSignals(unittest.TestCase):
         self.assertEqual(self.said([1, 0, 0], True), "")
         self.assertIn("벌어졌다는 신호", self.said([0, 0, 0], True))
 
+    def test_grip_fail_signal_does_not_stop(self) -> None:
+        """잘 물고도 「잡기 실패」가 올 수 있다. 닫은 뒤에는 멈추지 않는다."""
+        class Robot:
+            def status(self, topic: str) -> dict:
+                return {"input": [0, 0, 1, 0, 0, 0, 0, 0], "output": [0, 0, 0, 1]}
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "app").mkdir()
+            self.assertEqual(pick_engine.check_grip(Path(tmp), Robot(), "닫은 뒤"), "")
+
+    def test_open_is_sent_once_more(self) -> None:
+        """오류가 켜져 있으면 벌리는 신호를 한 번 더 보내고, 그때 벌어지면 그대로 간다."""
+        old, pick_engine.OPEN_DONE_S = pick_engine.OPEN_DONE_S, 0.0
+        self.addCleanup(setattr, pick_engine, "OPEN_DONE_S", old)
+        for after, said in (([1, 0, 0], ""), ([0, 0, 1], "한 번 더 보냄")):
+            state = {"di": [0, 0, 1], "sent": 0}
+
+            class Robot:
+                def status(self, topic: str) -> dict:
+                    return {"input": state["di"] + [0] * 5, "output": [1, 0, 0, 0]}
+
+            def again() -> None:
+                state.update(di=after, sent=state["sent"] + 1)
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "app").mkdir()
+                why = pick_engine.check_grip(Path(tmp), Robot(), "내려가기 전 벌린 뒤", True, again)
+            self.assertEqual(state["sent"], 1)
+            self.assertTrue(said in why if said else why == "")
+
     def test_unknown_robot(self) -> None:
         self.assertIsNone(pick_engine.grip_signals(object()))
 
@@ -221,6 +250,18 @@ class StandInFront(unittest.TestCase):
 
     def test_clipped_outline_has_no_center(self) -> None:
         self.assertFalse(job.can_hold(self.row(1100, 1279, 300, 640, inside=False, state="edge")))
+
+
+
+
+class NoTwins(unittest.TestCase):
+    def test_no_method_is_defined_twice(self) -> None:
+        """같은 이름을 두 번 쓰면 앞의 것이 말없이 사라진다. 「새 버전 적용」이 그렇게 안 된 적이 있다(12/30)."""
+        for path in SRC.rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for box in [tree, *(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef))]:
+                names = [n.name for n in box.body if isinstance(n, ast.FunctionDef)]
+                self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [], path.name)
 
 
 if __name__ == "__main__":
