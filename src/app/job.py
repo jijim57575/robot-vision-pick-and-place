@@ -49,13 +49,14 @@ LESSON_MAX, LESSON_FAR = 12, (40.0, 20.0)  # 물건마다 모아 두는 학습 �
 GRIP_MM = (36.0, 76.0)  # 이 그리퍼로 잡을 수 있는 짧은 변의 최소, 긴 변의 최대. 대기 2번(43.7 mm)으로 벌리면 안쪽이 81.5 mm다
 COLOR_MAX = 13.0  # 밝기를 맞춘 뒤에도 등록한 색과의 차이가 이보다 크면 모르는 물체
 LIGHT_L = 50.0  # 색을 비교할 때 맞추는 밝기
-GRAY_AB, GRAY_FREE = 10.0, 15.0  # 둘 다 무채색이면 밝기 차이를 이만큼만 봐준다. 회색 3D 출력물(밝기 46~60)을 검정 테이프(4~27)로 봤다(12/30)
+GRAY_AB, GRAY_FREE = 10.0, 15.0  # 둘 다 무채색이고 한쪽만 검정이면 밝기 차이를 이만큼만 봐준다. 회색 3D 출력물(밝기 46~85)을 검정 테이프(4~27)로 봤다(12/30)
+BLACK_L = 35.0  # 이보다 어두우면 검정. 회색끼리는 조명 차이로 본다. 같은 회색 출력물이 작업대 왼쪽에서 57, 조명 밑에서 85로 찍혔다(12/30)
 LIGHT_FREE = 30.0  # 밝기가 이만큼 다른 것까지는 조명 차이로 본다. 같은 주황 테이프가 작업대 왼쪽에서 27, 오른쪽에서 52로 찍혔다
 # 위치 보정을 하기 전에만 쓴다. 로봇이 (x, y)에 놓은 테이프가 사진 계산에서는 이만큼 옆에 보인다. 실제 사진의 테이프 두 개로 쟀다: (+9.9, +1.8), (+11.0, +1.4)
 SEEN_MM = (10.5, 1.6)
 STATES = {
     "tall": "높이를 모름", "aside": "잠깐 비켜 놓기", "extra": "이번 주문에 없음", "shape": "둥글지 않음", "blocked": "지금은 못 집음", "size": "그리퍼에 안 맞는 크기",
-    "todo": "옮길 물체", "placed": "놓음", "unknown": "모르는 물체", "off": "안 옮김", "full": "빈자리 없음", "edge": "사진 끝에 걸림", "close": "로봇 몸에 가까움",
+    "todo": "옮길 물체", "placed": "놓음", "unknown": "모르는 물체", "off": "안 옮김", "full": "빈자리 없음", "nospot": "놓을 칸을 안 정함", "edge": "사진 끝에 걸림", "close": "로봇 몸에 가까움",
 }
 
 
@@ -331,7 +332,8 @@ def same_light(lab: list[float]) -> tuple[float, float]:
 def color_gap(one: list[float], two: list[float]) -> float:
     """두 색의 차이. 밝기는 조명 때문에 바뀌므로 LIGHT_FREE를 넘는 만큼만 더한다."""
     a, b = same_light(one), same_light(two)
-    free = GRAY_FREE if max(math.hypot(*a), math.hypot(*b)) < GRAY_AB else LIGHT_FREE  # 검정과 회색은 색으로 못 가르고 밝기만 다르다
+    gray = max(math.hypot(*a), math.hypot(*b)) < GRAY_AB and min(one[0], two[0]) < BLACK_L <= max(one[0], two[0])
+    free = GRAY_FREE if gray else LIGHT_FREE  # 검정과 회색은 색으로 못 가르고 밝기만 다르다
     return math.dist(a, b) + max(0.0, abs(one[0] - two[0]) - free)
 
 
@@ -360,6 +362,7 @@ ORDERS = {"score": lambda o: -o["score"], "left": lambda o: o["u"], "right": lam
 
 
 NEAR_MM = 300.0  # 카메라에서 이보다 가까우면 제조사가 정한 거리 밖이라 높이가 틀릴 수 있다
+TOP_MM = 5.0  # 가장 높은 곳에서 이만큼 아래까지를 윗면으로 본다
 CUT_MAX = 0.25  # 원으로 다시 맞춘 물건은 지름의 이만큼까지 사진 밖으로 나가도 가운데를 믿는다
 
 
@@ -382,6 +385,19 @@ def near_whole(o: dict, shape: tuple) -> bool:
     return out <= CUT_MAX * d
 
 
+def top_color(lab: np.ndarray, o: dict, depth: np.ndarray) -> list[float]:
+    """윗면의 바깥쪽 띠 색. 사진 끝에 걸린 테이프는 옆면의 그림과 그림자가 띠에 섞여 색이 달라 보인다. 윗면을 못 고르면 빈 목록."""
+    inside = (o["region"] > 0) & (depth > 0)
+    if o.get("no_height") or not inside.any():
+        return []
+    top = inside & (depth < np.percentile(depth[inside], 5) + TOP_MM)
+    if top.sum() <= 0.2 * (o["region"] > 0).sum():
+        return []
+    ring = max(cv2.findContours(top.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)
+    whole = cv2.drawContours(np.zeros(top.shape, np.uint8), [ring], -1, 1, -1)  # 가운데 구멍을 메운다. 구멍 둘레의 종이 심지 색이 섞이지 않게
+    return band_color(lab, whole, min(o["rect"][1]), (0.03, 0.12))[0]
+
+
 def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.ndarray, names: dict, in_roi, how: str, root: Path = ROOT) -> tuple[dict, dict | None, dict | None]:
     """찾은 물체마다 무엇인지, 어디로 갈지 정한다. (화면용 기록, 이번에 집을 물체, 놓을 자리)를 돌려준다."""
     eye = Eye(root)
@@ -402,7 +418,7 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
         outline = cv2.approxPolyDP(o["contour"], 0.5 if o.get("grown") else 3, True).reshape(-1, 2)
         rows.append({
             "n": n, "class": kind, "class_name": "물건" if kind == NEW_CLASS else names.get(o["label"], str(o["label"])), "score": round(o["score"], 2), "u": round(o["u"], 1), "v": round(o["v"], 1),
-            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "shown": shown, "size": size, "flat": bool(o.get("no_height")), "round": is_round(o), "near": bool(o["z_top"] < NEAR_MM), "filled": bool(o.get("filled")), "angle": round(float(o["angle"]), 1), "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])) or bool(o.get("grown")) and near_whole(o, color.shape),
+            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "top": top_color(lab, o, depth), "shown": shown, "size": size, "flat": bool(o.get("no_height")), "round": is_round(o), "near": bool(o["z_top"] < NEAR_MM), "filled": bool(o.get("filled")), "angle": round(float(o["angle"]), 1), "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])) or bool(o.get("grown")) and near_whole(o, color.shape),
         })
     view, dest = assign(rows, depth, floor, how, root)
     return view, objects[view["chosen"]] if dest else None, dest
@@ -439,6 +455,8 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
     for o in rows:
         dark = bool(o.get("flat") or o.get("filled"))
         item = match(job, o["class"], o["sample"], o.get("size"), dark) or match(job, o["class"], o.get("wide", o["sample"]), o.get("size"), dark)  # 예전에 등록한 색은 더 안쪽까지 본 색이다
+        if item is None and o.get("top"):
+            item = match(job, o["class"], o["top"], o.get("size"), dark)
         o.update(item=item and item["id"], name=item["name"] if item else f"모르는 {o['class_name']}", state="", spot=None)
     px = eye.px_per_mm()
     skipped = skip_list(root)
@@ -492,6 +510,8 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
             o["state"] = "edge"
         elif gap_at(root, *(a + b for a, b in zip((o["x_mm"], o["y_mm"]), shift(eye.offset, o["x_mm"], o["y_mm"])))) < CLOSE_MM:
             o["state"] = "close"
+        elif not item["spots"]:  # 칸이 찬 것이 아니라 이 물건의 칸을 정하지 않았다
+            o["state"] = "nospot"
         else:
             mine = [s for sid in item["spots"] for s in spots if s["id"] == sid]
             o["state"] = "extra" if want and mine and all(s["id"] in given or s["holds"] is not None for s in mine) else "full"  # 주문한 만큼 이미 담았거나 담을 것이 정해졌으면 남는 물건이다. 칸이 막힌 것과 다르다
@@ -580,7 +600,7 @@ def step_aside(order: list[dict], spots: list[dict], items: dict, floor: np.ndar
     waiting = {s for o in order if o["state"] == "full" for s in items[o["item"]]["spots"]}
     for s in (s for s in spots if s["id"] in waiting):
         for o in order:
-            if o["state"] not in ("full", "extra") or not o["inside"] or math.dist((o["x_mm"], o["y_mm"]), at(s)) >= CLEAR_MM or s["id"] in items[o["item"]]["spots"]:
+            if o["state"] not in ("full", "nospot", "extra") or not o["inside"] or math.dist((o["x_mm"], o["y_mm"]), at(s)) >= CLEAR_MM or s["id"] in items[o["item"]]["spots"]:
                 continue
             for p in sorted(open_points(eye, floor, root), key=lambda p: math.dist(p["seen"], (o["x_mm"], o["y_mm"]))):
                 if any(math.dist(p["seen"], (x["x_mm"], x["y_mm"])) < CLEAR_MM + 10 for x in order) or any(math.dist(p["seen"], at(x)) < CLEAR_MM + 10 for x in spots):

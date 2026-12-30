@@ -1628,13 +1628,14 @@ class App:
         return {"ok": True, "reason": f"물건 {len(added)}개와 사진 {count}장을 가져왔습니다. 놓을 칸은 「설정」에서 정하세요"}
 
     def column(self, _body: dict) -> dict:
-        """사진 오른쪽에 세로 세 칸을 만들고, 등록한 물건을 위에서부터 한 칸씩 배정한다. 앞 설정은 날짜를 붙여 남긴다."""
+        """사진 오른쪽에 세로 세 칸을 만들고, 지금 사진에 보이는 물건부터 한 칸씩 배정한다. 앞 설정은 날짜를 붙여 남긴다."""
         work, path = job.load(self.root), self.root / "app" / "job.json"
         spots = job.column_spots(self._floor(), self.root)
         self._check_spots_reach(spots)
         if path.exists():
             path.with_name(f"job_{datetime.now():%Y%m%d_%H%M%S}.json").write_bytes(path.read_bytes())
-        on = [i["id"] for i in work["items"] if i["on"]]
+        seen = [o.get("item") for o in self._view().get("objects", [])]
+        on = sorted((i["id"] for i in work["items"] if i["on"]), key=lambda i: i not in seen)  # 보이는 것 먼저, 나머지는 등록한 순서
         for item in work["items"]:
             item["spots"] = [spots[on.index(item["id"])]["id"]] if item["id"] in on[: len(spots)] else []
         return self.save_job({"job": {**work, "spots": spots}})

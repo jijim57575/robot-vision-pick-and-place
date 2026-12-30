@@ -170,11 +170,11 @@ function paint() {
 
 // ---------- 작업자: 상태, 목록, 단계, 시간 ----------
 
-const STATE_TEXT = { tall: "높이 모름", todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", shape: "둥글지 않음", blocked: "못 집음", aside: "비켜 놓기", size: "크기 안 맞음", off: "안 옮김", full: "빈자리 없음", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
-const STATE_HELP = { shape: "둥근 물건만 잡습니다. 빼 주세요", blocked: "옆 물건과 떨어뜨려 놓으세요", tall: "「물건 등록」에서 높이를 적어 주세요", close: "로봇에서 먼 쪽으로 옮기세요", aside: "→ 빈 곳에 잠깐", size: "지금 그리퍼로 잡을 수 없어요", unknown: "「물건 등록」에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
+const STATE_TEXT = { tall: "높이 모름", todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", shape: "둥글지 않음", blocked: "못 집음", aside: "비켜 놓기", size: "크기 안 맞음", off: "안 옮김", full: "빈자리 없음", nospot: "칸을 안 정함", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
+const STATE_HELP = { shape: "둥근 물건만 잡습니다. 빼 주세요", blocked: "옆 물건과 떨어뜨려 놓으세요", tall: "「물건 등록」에서 높이를 적어 주세요", close: "로봇에서 먼 쪽으로 옮기세요", aside: "→ 빈 곳에 잠깐", size: "지금 그리퍼로 잡을 수 없어요", unknown: "「물건 등록」에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", nospot: "주문하면 칸이 정해져요. 주문 없이 옮기려면 「설정」에서 고르세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
 
 function drawList() {
-  const rank = (o) => (work.moving === o.n ? 0 : { shape: 2, blocked: 2, todo: 1, aside: 1, extra: 4, size: 2, tall: 2, full: 2, unknown: 2, edge: 2, close: 2, placed: 3, off: 4 }[o.state]);
+  const rank = (o) => (work.moving === o.n ? 0 : { shape: 2, blocked: 2, todo: 1, aside: 1, extra: 4, size: 2, tall: 2, full: 2, nospot: 2, unknown: 2, edge: 2, close: 2, placed: 3, off: 4 }[o.state]);
   const rows = [...(work.view.objects || [])].sort((a, b) => rank(a) - rank(b));
   $("#op-items").replaceChildren(...(rows.length ? rows.map((o) => {
     const item = itemOf(o.item), now = work.moving === o.n, dot = el("span", { className: "dot" });
@@ -363,12 +363,12 @@ function opPrepared(data) {
     return closeOrder();
   }
   if (data.ok) return state.cont ? undefined : opResult("ok", "물체를 찾았습니다", ["「설정」 화면에서 한 단계씩 실행하는 중입니다"]);
-  const left = (work.view.objects || []).filter((o) => ["unknown", "tall", "size", "shape", "blocked", "full", "edge", "close"].includes(o.state));
+  const left = (work.view.objects || []).filter((o) => ["unknown", "tall", "size", "shape", "blocked", "full", "nospot", "edge", "close"].includes(o.state));
   if (data.done) {
     setStep(work.done ? 6 : -1);
     if (left.length) {
       const kind = left.find((o) => o.state === "unknown") || left[0];
-      const say = { tall: ["높이를 모르는 물건이 있어요", "「물건 등록」에서 다시 등록하며 높이를 적어 주세요"], unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하세요. 이미 등록한 물건이면 그 이름을 고르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], shape: ["둥글지 않은 물건이 있어요", "3지 그리퍼는 둥근 물건만 잡습니다. 빼고 「계속하기」를 누르세요"], blocked: ["옆 물건 때문에 못 집은 물건이 있어요", "물건 사이를 띄우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
+      const say = { tall: ["높이를 모르는 물건이 있어요", "「물건 등록」에서 다시 등록하며 높이를 적어 주세요"], unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하세요. 이미 등록한 물건이면 그 이름을 고르세요"], nospot: ["놓을 칸을 정하지 않은 물건이 있어요", "주문하면 칸이 저절로 정해집니다. 주문 없이 옮기려면 「설정」에서 칸을 고르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], shape: ["둥글지 않은 물건이 있어요", "3지 그리퍼는 둥근 물건만 잡습니다. 빼고 「계속하기」를 누르세요"], blocked: ["옆 물건 때문에 못 집은 물건이 있어요", "물건 사이를 띄우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
       startLabel("계속하기");
       if (kind.state === "full" && kind.block) return opResult("warn", `${kind.name}: ${kind.block[0]} 칸 옆에 ${kind.block[1]}가 있어요`, [`${kind.block[1]}를 칸에서 멀리 옮기고 「계속하기」를 누르세요`]);
       return opResult("warn", say[0], [say[1]]);
@@ -983,7 +983,7 @@ function wireWork() {
     const data = await api("/api/job/column", {});
     if (!data.ok) return setSay(data.reason, "fail");
     await loadJob(data);
-    return setSay("오른쪽에 1·2·3번 칸을 만들고 물건을 한 칸씩 배정했습니다", "ok");
+    return setSay("오른쪽에 1·2·3번 칸을 만들고, 사진에 보이는 물건부터 한 칸씩 배정했습니다", "ok");
   });
   showView(location.hash.slice(1));
   showSub("set");
