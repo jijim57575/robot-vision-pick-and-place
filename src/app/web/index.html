@@ -120,7 +120,7 @@
     <p id="hold-say" class="reg-say" role="status"></p>
     <div id="hold-box" class="hold-box">
       <div><b>높이</b><span id="hold-z"></span><span class="hold-row"><button type="button" class="btn" data-z="5">5 mm 위로</button><button type="button" class="btn" data-z="1">1 mm 위로</button><button type="button" class="btn" data-z="-1">1 mm 아래로</button><button type="button" class="btn" data-z="-5">5 mm 아래로</button></span></div>
-      <div><b>벌림</b><span>JRT 대기위치 <strong id="hold-wait"></strong></span><span class="hold-row"><button type="button" class="btn" data-open="1">1번으로 벌리기 (시험용)</button><button type="button" class="btn" data-open="2">2번으로 벌리기</button></span></div>
+      <div><b>벌림</b><span>JRT 대기위치 <strong id="hold-wait"></strong></span><span class="hold-row"><button type="button" class="btn" data-open="1">1번으로 벌리기</button><button type="button" class="btn" data-open="2">2번으로 벌리기</button></span></div>
       <div><b>잡기</b><span><label>JRT 파지위치 <select id="hold-grip"></select></label> <em id="hold-how"></em></span><span class="hold-row"><button type="button" class="btn" id="hold-close">닫아 보기</button></span></div>
       <p>파지위치는 1~4번을 쓰세요. 얼마나 닫을지와 힘은 JRT 프로그램에서 그 번호의 위치와 토크를 바꿔 그리퍼에 저장한 뒤 「닫아 보기」로 확인합니다. 창을 닫아도 로봇은 이 자리에 그대로 있습니다. 올릴 때는 「촬영 대기 자세로 보내기」를 누르세요.</p>
     </div>
@@ -306,7 +306,7 @@
         <ul class="tests">
           <li><button type="button" class="btn" data-test="robot">로봇 상태 읽기</button><span>지금 끝단 자세와 관절값을 읽습니다.</span></li>
           <li><button type="button" class="btn" data-test="camera">사진 한 장 찍기</button><span>카메라 연결을 확인합니다. 연습에서는 연습 장면을 새로 만듭니다.</span></li>
-          <li><button type="button" class="btn" data-loosen>그리퍼 열기</button><span class="jaw-pick"><label>JRT 대기위치 <select id="jaw-wait"><option value="2">2번 (늘 쓰는 것)</option><option value="1">1번 (시험용)</option></select></label> 그리퍼를 벌립니다. 잡고 있던 물건은 떨어집니다. 로봇은 움직이지 않습니다.</span></li>
+          <li><button type="button" class="btn" data-loosen>그리퍼 열기</button><span class="jaw-pick"><label>JRT 대기위치 <select id="jaw-wait"><option value="1">1번</option><option value="2">2번</option></select></label> 그리퍼를 벌립니다. 잡고 있던 물건은 떨어집니다. 로봇은 움직이지 않습니다.</span></li>
           <li><button type="button" class="btn" id="jaw-close">그리퍼 닫기</button><span class="jaw-pick"><label>JRT 파지위치 <select id="jaw-grip"></select></label> 고른 번호로 닫습니다. 로봇은 움직이지 않습니다.</span></li>
           <li><button type="button" class="btn" data-test="gripper">그리퍼 열고 닫기</button><span>그리퍼가 열림 → 닫힘 → 열림으로 움직입니다. 손을 빼고 누르세요.</span></li>
           <li><button type="button" class="btn btn-primary" data-hold>잡기 직전에 멈추기</button><span>그리퍼를 벌린 채 물건 앞까지 내려가 멈춥니다. 벌림, 힘, 높이를 맞추고 물건마다 저장합니다.</span></li>
