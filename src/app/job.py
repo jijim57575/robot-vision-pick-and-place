@@ -242,6 +242,8 @@ def clean(data: dict, root: Path = ROOT) -> dict:
             made["tall"] = round(float(it["tall"]), 1)
         if it.get("grip") in range(1, 11) and not isinstance(it["grip"], bool):  # 이 물건을 잡을 때 쓰는 JRT 파지 위치 번호와 집는 깊이. 「그리퍼 맞추기」에서 저장한다
             made["grip"] = it["grip"]
+        if it.get("wait") in (1, 2) and not isinstance(it["wait"], bool):  # 이 물건을 집으러 갈 때 벌리는 JRT 대기 위치 번호
+            made["wait"] = it["wait"]
         if _num(it.get("depth")) and 3 <= it["depth"] <= 60:
             made["depth"] = round(float(it["depth"]), 1)
         if it.get("learn"):  # AI에게 새로 가르칠 물건. seen은 배우기 전 모델이 이 물건을 부른 번호

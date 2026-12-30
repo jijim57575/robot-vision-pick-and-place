@@ -116,14 +116,15 @@
 
   <!-- 그리퍼 맞추기: 벌린 채 잡기 직전에 멈춰 서서 벌림과 높이를 맞추고 물건마다 저장한다 -->
   <dialog id="hold" class="reg hold" aria-labelledby="hold-title">
-    <header><h2 id="hold-title">그리퍼 맞추기</h2></header>
+    <header><h2 id="hold-title">그리퍼 맞추기</h2><button type="button" id="hold-leave" class="btn btn-quiet">창 닫기</button></header>
     <p id="hold-say" class="reg-say" role="status"></p>
     <div id="hold-box" class="hold-box">
       <div><b>높이</b><span id="hold-z"></span><span class="hold-row"><button type="button" class="btn" data-z="5">5 mm 위로</button><button type="button" class="btn" data-z="1">1 mm 위로</button><button type="button" class="btn" data-z="-1">1 mm 아래로</button><button type="button" class="btn" data-z="-5">5 mm 아래로</button></span></div>
-      <div><b>잡기</b><label>JRT 파지위치 <select id="hold-grip"></select></label> <em id="hold-how"></em><span class="hold-row"><button type="button" class="btn" id="hold-close">닫아 보기</button><button type="button" class="btn" id="hold-open">벌리기</button></span></div>
-      <p>파지위치는 1~4번을 쓰세요. 얼마나 닫을지와 힘은 JRT 프로그램에서 그 번호의 위치와 토크를 바꿔 그리퍼에 저장한 뒤 「닫아 보기」로 확인합니다.</p>
+      <div><b>벌림</b><span>JRT 대기위치 <strong id="hold-wait"></strong></span><span class="hold-row"><button type="button" class="btn" data-open="1">1번으로 벌리기 (테이프)</button><button type="button" class="btn" data-open="2">2번으로 벌리기 (굵은 물건)</button></span></div>
+      <div><b>잡기</b><span><label>JRT 파지위치 <select id="hold-grip"></select></label> <em id="hold-how"></em></span><span class="hold-row"><button type="button" class="btn" id="hold-close">닫아 보기</button></span></div>
+      <p>파지위치는 1~4번을 쓰세요. 얼마나 닫을지와 힘은 JRT 프로그램에서 그 번호의 위치와 토크를 바꿔 그리퍼에 저장한 뒤 「닫아 보기」로 확인합니다. 창을 닫아도 로봇은 이 자리에 그대로 있습니다. 올릴 때는 「촬영 대기 자세로 보내기」를 누르세요.</p>
     </div>
-    <footer><button type="button" id="hold-save" class="btn btn-primary">이 값으로 저장</button><button type="button" id="hold-up" class="btn">벌리고 촬영 대기 자세로</button><button type="button" id="hold-stop" class="btn btn-stop">정지</button></footer>
+    <footer><button type="button" id="hold-save" class="btn btn-primary">이 값으로 저장</button><button type="button" id="hold-stop" class="btn" hidden>다음 이동 취소</button></footer>
   </dialog>
 
   <!-- 찍은 사진 모음: 그때 앱이 무엇으로 봤는지 같이 보여 준다. 등록한 물건과 사진을 다른 노트북으로 옮기는 곳 -->

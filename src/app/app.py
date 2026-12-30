@@ -1084,7 +1084,8 @@ class App:
         item = next((i for i in job.load(self.root)["items"] if i["id"] == item_id), {})
         own = {k: item[k] for k in ("grip", "depth") if k in item}
         auto = None if "grip" in own else self._auto_grip(item) or (BIG_GRIP if not self._grip_table() and item.get("class") != 3 and (self._width(item) or 0) > BIG_MM else None)
-        if item and item.get("class") != 3 and (self._width(item) or 0) > BIG_MM:  # 굵은 물건은 대기위치 2번으로 더 벌린다. 조금 어긋나도 손가락이 윗면을 누르지 않는다
+        thick = item.get("class") != 3 and bool(item) and (self._width(item) or 0) > BIG_MM
+        if item.get("wait", 2 if thick else 1) == 2:  # 굵은 물건은 대기위치 2번으로 더 벌린다. 조금 어긋나도 손가락이 윗면을 누르지 않는다. 「그리퍼 맞추기」에서 저장한 번호가 있으면 그것을 쓴다
             own["wide_mm"] = self._wide_mm()
         return {**own, **({"grip": auto} if auto else {})}
 
@@ -1145,6 +1146,8 @@ class App:
         if not shut and n not in (None, 1, 2):
             raise Reply("모르는 조작입니다.")
         self._clear_stop()
+        if pick_engine.holding():  # 물건 앞에 서 있는 로봇의 연결을 그대로 쓴다
+            return self.hold_do({"act": body["act"], "value": n or 0})  # 번호를 안 고른 「그리퍼 열기」는 지금 번호 그대로 벌린다
         why = pick_engine.jaw(self.root, self.real, n if shut else None, 1 if shut else n or 1)
         if why:
             raise Reply(f"그리퍼를 {'닫지' if shut else '벌리지'} 못했습니다: {why}")
@@ -1175,7 +1178,7 @@ class App:
     def hold_do(self, body: dict) -> dict:
         self._clear_stop()
         act, value = body.get("act"), body.get("value") or 0
-        if act not in ("close", "open", "z", "up") or not job._num(value) or (act == "z" and abs(value) > 5) or (act == "close" and value not in range(1, 11)):
+        if act not in ("close", "open", "z", "up") or not job._num(value) or (act == "z" and abs(value) > 5) or (act == "close" and value not in range(1, 11)) or (act == "open" and value not in (0, 1, 2)):
             raise Reply("모르는 조작입니다.")
         why = pick_engine.hold_do(act, value)
         if why:
@@ -1184,12 +1187,12 @@ class App:
         return {**self.hold_state({}), **sent}
 
     def hold_save(self, body: dict) -> dict:
-        """지금 높이와 고른 파지 번호를 이 물건의 값으로 저장한다."""
+        """지금 높이와 벌린 대기 번호, 고른 파지 번호를 이 물건의 값으로 저장한다."""
         view, work = pick_engine.hold_view(), job.load(self.root)
         item = next((i for i in work["items"] if i["id"] == self.hold_item), None)
         if not view["on"] or item is None or body.get("grip") not in range(1, 11):
             raise Reply("저장할 물건이 없습니다. 처음부터 다시 하세요.")
-        item.update(grip=body["grip"], depth=view["depth"])
+        item.update(grip=body["grip"], depth=view["depth"], wait=view["wait"])
         job.save(job.clean(work, self.root), self.root)
         return self.hold_state({})
 
@@ -2170,6 +2173,8 @@ POST_ROUTES = {
     "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/grip/set": App.set_grip_table, "/api/around/set": App.set_around, "/api/grip/auto": App.grip_auto, "/api/grip/jaw": App.move_jaw, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/photos/upload": App.upload, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
 }
 
+FROM_HOME = (App.prepare, App.execute, App.look, App.calib_measure, App.calib_move, App.nudge_home, App.new_floor, App.hold_start, App.auto_shoot, App.auto_move, App.test_gripper)  # 촬영 대기 자세에서 시작하는 일
+
 
 class Handler(SimpleHTTPRequestHandler):
     """정적 파일(app/)과 /api/. 다른 사이트에서 보낸 요청(로봇을 움직일 수 있다)은 Host·Origin·Content-Type으로 막는다."""
@@ -2211,8 +2216,11 @@ class Handler(SimpleHTTPRequestHandler):
             return
         reply = None
         try:
-            if locked and pick_engine.holding() and func not in (App.hold_do, App.hold_save):  # 그리퍼가 물건을 둘러싸고 서 있는 동안 다른 동작을 시작하지 않는다
-                raise Reply("그리퍼를 벌린 채 물건 앞에 멈춰 있습니다. 「그리퍼 맞추기」에서 「벌리고 촬영 대기 자세로」를 먼저 누르세요.")
+            if locked and pick_engine.holding():  # 로봇을 물건 앞에 세워 둔 채 창을 닫을 수 있다. 저장·설정·그리퍼 여닫기는 그대로 되고, 새로 찍거나 움직이는 일만 막는다
+                if func in FROM_HOME:
+                    raise Reply("로봇이 물건 앞에 그대로 서 있습니다. 「촬영 대기 자세로 보내기」를 먼저 누르세요.")
+                if func is App.go_home:
+                    pick_engine.hold_leave()
             reply = (200, func(self.app, body))
         except Reply as e:
             reply = (e.status, {"ok": False, "reason": e.reason})

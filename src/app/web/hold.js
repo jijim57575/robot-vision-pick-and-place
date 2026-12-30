@@ -9,16 +9,16 @@ function holdSay(text, kind = "") {
 function holdDraw(d) {
   $("#hold-title").textContent = d.item ? `그리퍼 맞추기: ${d.item}` : "그리퍼 맞추기";
   $("#hold-z").textContent = d.on ? `윗면에서 ${d.depth} mm 아래, 작업대에서 ${d.from_table} mm 위` : "";
-  document.querySelectorAll("#hold button:not(#hold-up):not(#hold-stop), #hold select").forEach((b) => { b.disabled = !d.on; });
+  document.querySelectorAll("#hold button:not(#hold-stop), #hold select").forEach((b) => { b.disabled = !d.on && b.id !== "hold-leave"; });
   document.querySelectorAll("[data-z]").forEach((b) => { b.disabled = !d.on || d.closed || (Number(b.dataset.z) < 0 ? d.depth >= d.deep : d.depth <= d.low); });
-  $("#hold-up").textContent = d.on ? "벌리고 촬영 대기 자세로" : "닫기";
+  $("#hold-wait").textContent = d.on ? `${d.wait}번 신호로 벌림` : "";
+  if (d.on) $("#jaw-wait").value = d.wait;
 }
 
 async function holdRun(text, path, body) {
   holdSay(text);
   document.querySelectorAll("#hold button:not(#hold-stop)").forEach((b) => { b.disabled = true; });
   const data = await busy(text, () => api(path, body)), now = data.ok ? data : await api("/api/hold");
-  $("#hold-up").disabled = false;
   holdDraw(now);
   if (!data.ok) holdSay(data.reason, "fail");
   return data;
@@ -29,7 +29,9 @@ async function holdStart() {
   const now = await api("/api/hold");
   if (!now.on && !(await confirmDialog("로봇이 물건 앞까지 내려갑니다", "그리퍼를 벌린 채 잡는 높이에서 멈춥니다. 물건은 잡지 않습니다.", ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "맞출 물건이 작업대에 있고 놓을 칸이 정해져 있습니다"], "네, 내려갑니다"))) return;
   $("#hold").showModal();
+  $("#hold-stop").hidden = Boolean(now.on);  // 내려가는 동안에만 쓸모가 있다
   const data = now.on ? now : await holdRun("사진을 찍고 물건 앞으로 가는 중입니다", "/api/hold/start", { confirm: true, estop_ok: true });
+  $("#hold-stop").hidden = true;
   if (!data.ok) return;
   holdDraw(data);
   $("#hold-grip").value = data.grip || 1;
@@ -46,21 +48,21 @@ $("#hold-close").addEventListener("click", async () => {
   const n = Number($("#hold-grip").value), d = await holdRun("닫는 중입니다", "/api/hold/do", { act: "close", value: n });
   if (d.ok) holdSay(`파지위치 ${n}번 신호(${d.sent})를 보냈습니다. 닫히지 않았으면 JRT 프로그램에서 ${n}번을 그리퍼에 저장했는지 보세요`);
 });
-$("#hold-open").addEventListener("click", async () => {
-  if ((await holdRun("벌리는 중입니다", "/api/hold/do", { act: "open" })).ok) holdSay("벌렸습니다", "ok");
-});
+document.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", async () => {
+  const n = Number(b.dataset.open);
+  if ((await holdRun("벌리는 중입니다. 번호를 바꿀 때는 한 번 닫았다가 벌립니다", "/api/hold/do", { act: "open", value: n })).ok) holdSay(`대기위치 ${n}번 신호를 보냈습니다. 눈으로 보고 덜 벌어졌으면 JRT 프로그램에서 ${n}번에 저장된 값을 확인하세요`);
+}));
 $("#hold-save").addEventListener("click", async () => {
   const d = await holdRun("저장하는 중입니다", "/api/hold/save", { grip: Number($("#hold-grip").value) });
-  if (d.ok) holdSay(`${d.item}: 파지위치 ${d.grip}번, 윗면에서 ${d.saved_depth} mm 아래로 저장했습니다. 다음부터 이 값으로 잡습니다`, "ok");
+  if (d.ok) holdSay(`${d.item}: 대기위치 ${d.wait}번, 파지위치 ${d.grip}번, 윗면에서 ${d.saved_depth} mm 아래로 저장했습니다. 다음부터 이 값으로 잡습니다`, "ok");
 });
-$("#hold-up").addEventListener("click", async () => {
-  if (!(await api("/api/hold")).on) return $("#hold").close();
-  const d = await holdRun("벌리고 올라가는 중입니다", "/api/hold/do", { act: "up" });
-  if (d.ok) $("#hold").close();
-  return undefined;
+$("#hold-leave").addEventListener("click", () => $("#hold").close());
+$("#hold-stop").addEventListener("click", () => { stop(); holdSay("다음 이동부터 하지 않습니다. 지금 움직이는 것을 바로 세우려면 펜던트 비상정지를 누르세요", "warn"); });
+$("#hold").addEventListener("cancel", (e) => { if (state.busy) e.preventDefault(); });
+$("#hold").addEventListener("close", async () => {
+  if (!(await api("/api/hold")).on) return;
+  notice($("#test-notice"), "warn", "로봇이 물건 앞에 그대로 있습니다", "이어서 맞추려면 「잡기 직전에 멈추기」, 올리려면 「촬영 대기 자세로 보내기」를 누르세요.");
 });
-$("#hold-stop").addEventListener("click", () => stop());
-$("#hold").addEventListener("cancel", (e) => e.preventDefault());  // Esc로 닫으면 로봇이 내려가 있는 채로 화면만 사라진다
 
 // ---------- 파지위치 자동 고르기와 힘 빼기 ----------
 
@@ -104,4 +106,4 @@ async function moveJaw(act, wait = 1) {
 }
 $("#jaw-grip").replaceChildren(...Array.from({ length: 4 }, (_, i) => el("option", { value: i + 1, textContent: `${i + 1}번` })));
 $("#jaw-close").addEventListener("click", () => moveJaw("close"));
-document.querySelectorAll("[data-loosen]").forEach((b) => b.addEventListener("click", () => moveJaw("open", b.closest("li") ? Number($("#jaw-wait").value) : 1)));
+document.querySelectorAll("[data-loosen]").forEach((b) => b.addEventListener("click", () => moveJaw("open", b.closest("li") ? Number($("#jaw-wait").value) : null)));

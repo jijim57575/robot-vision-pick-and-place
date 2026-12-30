@@ -377,7 +377,7 @@ def hold_view() -> dict:
     """화면에 보일 지금 상태. 멈춰 있지 않으면 on이 False."""
     if not _HOLD:
         return {"on": False}
-    return {"on": True, "closed": _HOLD["closed"], "depth": round(_HOLD["top"] - _HOLD["pose"].z_mm, 1), "from_table": round(_HOLD["pose"].z_mm - _HOLD["table"], 1), "low": round(_HOLD["top"] - _HOLD["high"], 1), "deep": round(_HOLD["top"] - _HOLD["low"], 1)}
+    return {"on": True, "closed": _HOLD["closed"], "wait": _HOLD["wait"], "depth": round(_HOLD["top"] - _HOLD["pose"].z_mm, 1), "from_table": round(_HOLD["pose"].z_mm - _HOLD["table"], 1), "low": round(_HOLD["top"] - _HOLD["high"], 1), "deep": round(_HOLD["top"] - _HOLD["low"], 1)}
 
 
 def hold(token: str, real: bool, root: Path) -> dict:
@@ -424,6 +424,13 @@ def hold(token: str, real: bool, root: Path) -> dict:
     return {"ok": True, "reason": ""}
 
 
+def hold_leave() -> None:
+    """로봇을 세워 둔 자리에 그대로 두고 연결만 다음 동작에 넘긴다."""
+    if _HOLD:
+        _ROBOT["r"] = _HOLD["robot"]
+        _HOLD.clear()
+
+
 def _signals_off() -> None:
     """그리퍼 신호를 모두 끈다. 신호가 켜져 있으면 JRT 프로그램의 조작이 먹지 않는다. 그리퍼는 신호가 켜지는 순간에만 움직이므로 지금 자리에 그대로 있다."""
     if hasattr(_HOLD["gripper"], "_send"):
@@ -431,7 +438,7 @@ def _signals_off() -> None:
 
 
 def hold_do(act: str, value: float = 0) -> str:
-    """멈춰 있는 동안의 조작. close는 value번 파지 위치로 닫고, open은 벌리고, z는 value mm만큼 위아래로 움직이고, up은 벌린 뒤 올라가 촬영 대기 자세로 간다. 못 하면 이유."""
+    """멈춰 있는 동안의 조작. close는 value번 파지 위치로 닫고, open은 대기 위치 value번(0이면 지금 번호)으로 벌리고, z는 value mm만큼 위아래로 움직이고, up은 벌린 뒤 올라가 촬영 대기 자세로 간다. 못 하면 이유."""
     h = _HOLD
     if not h:
         return "잡기 직전에 멈춰 있지 않습니다."
@@ -444,7 +451,11 @@ def hold_do(act: str, value: float = 0) -> str:
             time.sleep(wait)
             _signals_off()
         elif act == "open":
-            open_for(h["gripper"], h["wait"], h["root"], first=False)  # 닫힌 상태에서 벌리므로 바로 간다
+            if value and value != h["wait"] and not h["closed"]:  # 벌린 상태에서는 다른 대기 번호로 바로 가지 않는다. 이 물건의 파지 번호로 한 번 닫고 벌린다
+                h["gripper"].grip()
+                time.sleep(wait)
+            h["wait"] = int(value) or h["wait"]
+            open_for(h["gripper"], h["wait"], h["root"], first=False)
             time.sleep(wait)
             h["closed"] = False
             _signals_off()
@@ -459,7 +470,7 @@ def hold_do(act: str, value: float = 0) -> str:
             h["pose"] = pose
         elif act == "up":
             NOW["where"] = "벌리고 올라가는 중"
-            h["gripper"].release()  # JRT 프로그램에서 닫았을 수도 있으므로 늘 벌리고 올라간다
+            open_for(h["gripper"], h["wait"], h["root"], first=False)  # JRT 프로그램에서 닫았을 수도 있으므로 늘 벌리고 올라간다
             time.sleep(wait)
             h["robot_io"].move_home(h["robot"], h["limits"])
             robot = h["robot"]

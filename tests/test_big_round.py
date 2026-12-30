@@ -108,6 +108,15 @@ class WhichWait(unittest.TestCase):
         self.assertEqual(self.app._own_grip("tire")["grip"], 2)
         self.assertNotIn("wide_mm", self.app._own_grip("tape"))
 
+    def test_saved_wait_wins(self) -> None:
+        """「그리퍼 맞추기」에서 저장한 대기 번호가 굵기보다 앞선다."""
+        path = self.root / "app" / "job.json"
+        work = json.loads(path.read_text(encoding="utf-8"))
+        work["items"][0]["wait"], work["items"][1]["wait"] = 1, 2
+        path.write_text(json.dumps(work), encoding="utf-8")
+        self.assertNotIn("wide_mm", self.app._own_grip("tire"))
+        self.assertIn("wide_mm", self.app._own_grip("tape"))
+
     def test_changed_wait_position(self) -> None:
         (self.root / "app" / "grip_table.json").write_text('{"w2": 45}')
         self.assertAlmostEqual(self.app._own_grip("tire")["wide_mm"], 111 + 2 * 7)
