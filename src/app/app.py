@@ -927,7 +927,21 @@ class App:
     def test_robot(self, _body: dict) -> dict:
         robot_io, limits = self._robot()
         pose, joints = robot_io.read_now(self.real, limits)
-        return {"ok": True, "reason": "로봇 상태를 읽었습니다. 로봇은 움직이지 않았습니다.", "tool_pose": [pose.x_mm, pose.y_mm, pose.z_mm, *pose.rotation_deg], "joints_deg": list(joints)}
+        return {"ok": True, "reason": "로봇 상태를 읽었습니다. 로봇은 움직이지 않았습니다.", "detail": self._status_topics(robot_io, limits), "tool_pose": [pose.x_mm, pose.y_mm, pose.z_mm, *pose.rotation_deg], "joints_deg": list(joints)}
+
+    def _status_topics(self, robot_io, limits) -> str:
+        """로봇이 상태 포트로 보내 주는 값 모두. 그리퍼 완료 신호(DI 0~2)가 펜던트 스크립트를 고치지 않아도 오는지 볼 때 쓴다. 받기만 한다."""
+        if not self.real:
+            return ""
+        try:
+            robot = robot_io._open_real(limits, False)
+        except (robot_io.SafetyError, SystemExit) as e:
+            return str(e)
+        try:
+            time.sleep(1.5)
+            return "\n".join(f"{name}: {json.dumps(value, ensure_ascii=False)[:600]}" for name, (_, value) in sorted(dict(robot._latest).items()))
+        finally:
+            robot.close()
 
     def test_camera(self, _body: dict) -> dict:
         _, folder, args, outs = self.run_all.stage_plan(self.real, self.scene)[0]
@@ -1090,9 +1104,9 @@ class App:
         return {**own, **({"grip": auto} if auto else {})}
 
     def _wide_mm(self) -> float:
-        """대기위치 2번으로 벌렸을 때 턱 안쪽 지름(mm). 부딪힘 검사에 쓰므로 손가락이 가장 멀리 나간 경우로 넉넉히 잡는다."""
+        """대기위치 2번으로 벌렸을 때 턱 안쪽 지름(mm). JRT에 적는 mm는 안쪽 지름과 같은 만큼 바뀐다(12/30 실측 81.5 mm)."""
         w2 = (_read_json(self.root / "app" / "grip_table.json") or {}).get("w2")
-        return pick_engine._load_gripper_io(self.root).JAW_OPEN_DIAMETER_MM + 2 * max(0.0, (w2 if job._num(w2) else WAIT2_MM) - WAIT1_MM)
+        return pick_engine._load_gripper_io(self.root).JAW_OPEN_DIAMETER_MM + max(0.0, (w2 if job._num(w2) else WAIT2_MM) - WAIT1_MM)
 
     def _grip_table(self) -> dict[int, float]:
         """JRT 파지위치 1~4번에 저장한 위치(mm). 화면에서 적은 것만 있다."""

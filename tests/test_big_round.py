@@ -109,7 +109,7 @@ class WhichWait(unittest.TestCase):
         self.app = robot_app.App(self.root, True)
 
     def test_only_thick_items_open_wide(self) -> None:
-        self.assertAlmostEqual(self.app._own_grip("tire")["wide_mm"], 111 + 2 * 5.7)
+        self.assertAlmostEqual(self.app._own_grip("tire")["wide_mm"], 76 + 5.7)
         self.assertEqual(self.app._own_grip("tire")["grip"], 2)
         self.assertNotIn("wide_mm", self.app._own_grip("tape"))
 
@@ -124,7 +124,7 @@ class WhichWait(unittest.TestCase):
 
     def test_changed_wait_position(self) -> None:
         (self.root / "app" / "grip_table.json").write_text('{"w2": 45}')
-        self.assertAlmostEqual(self.app._own_grip("tire")["wide_mm"], 111 + 2 * 7)
+        self.assertAlmostEqual(self.app._own_grip("tire")["wide_mm"], 76 + 7)
 
 
 if __name__ == "__main__":
