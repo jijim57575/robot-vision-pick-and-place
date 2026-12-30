@@ -146,8 +146,8 @@ def default_job(root: Path = ROOT) -> dict:
 
 
 def true_class(label: int, size: list[float] | None) -> int:
-    """AI가 붙인 번호를 크기로 바로잡는다. 테이프보다 훨씬 큰 것은 AI가 테이프라고 해도 새 물건이다."""
-    return NEW_CLASS if label == TAPE_CLASS and size and max(size[:2]) > 2 * TAPE_R_MM + TAPE_BIG_MM else label
+    """AI가 붙인 번호를 크기로 바로잡는다. 테이프보다 훨씬 큰 것은 AI가 테이프나 캐릭터라고 해도 새 물건이다."""
+    return NEW_CLASS if label in (1, TAPE_CLASS) and size and max(size[:2]) > 2 * TAPE_R_MM + TAPE_BIG_MM else label
 
 
 def load(root: Path = ROOT) -> dict:
@@ -346,9 +346,9 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
             if one and one.get("tall"):
                 fill_height(o, one["tall"], depth, floor, eye)
         sample, shown = band_color(lab, o["region"], min(o["rect"][1]))
-        p = eye.to_base(o["u"], o["v"], o["z_top"])
         seen_floor = floor[(o["region"] > 0) & (floor > 0)]
         high = float(np.median(seen_floor)) - o["z_top"] if seen_floor.size else 0.0
+        p = eye.to_base(o["u"], o["v"], o["z_top"] + (high / 2 if o.get("grown") and not o.get("filled") else 0.0))  # 바깥 원의 가운데는 물건 높이의 절반에 해당한다(vision/pick_target.py의 half_depth)
         size = [round(side * o["z_top"] / eye.k["fx"], 1) for side in sorted(o["rect"][1])] + [round(high, 1)]
         kind = true_class(o["label"], size)
         outline = cv2.approxPolyDP(o["contour"], 0.5 if o.get("grown") else 3, True).reshape(-1, 2)

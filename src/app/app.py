@@ -66,7 +66,7 @@ PACK_NAME = re.compile(r"(lessons|photos/\d{8})/[0-9_a-z]{1,40}\.(jpg|png|json)"
 BODY_MAX = 64 * 1024
 OBJECT_MM = 3.0  # 연습 장면 지우기: 바닥보다 이만큼 높거나 depth가 빈 픽셀을 물체로 본다
 BORN = time.time_ns()  # 화면이 앱이 다시 켜졌는지 알아보는 번호
-OPEN_SPARE_MM = 14.0  # 덜 벌려도 물건보다 이만큼은 넓어야 한다(양쪽 7 mm)
+WAIT1_MM, WAIT2_MM = 38.0, 43.7  # JRT 대기위치 1번(테이프용)과 2번(굵은 물건용)에 저장한 위치(mm). 2번을 바꾸면 「장비 시험」에도 적는다
 BIG_MM, BIG_GRIP = 53, 2  # 이보다 굵은 물건은 파지위치 2번으로 잡는다. JRT 프로그램의 2번에 타이어용 폭을 저장해 두었다. 「장비 시험」에 파지위치 표를 적으면 그 표를 따른다
 BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
 NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
@@ -1084,11 +1084,14 @@ class App:
         item = next((i for i in job.load(self.root)["items"] if i["id"] == item_id), {})
         own = {k: item[k] for k in ("grip", "depth") if k in item}
         auto = None if "grip" in own else self._auto_grip(item) or (BIG_GRIP if not self._grip_table() and item.get("class") != 3 and (self._width(item) or 0) > BIG_MM else None)
-        table, closed = _read_json(self.root / "app" / "grip_table.json") or {}, pick_engine._load_gripper_io(self.root).JAW_CLOSED_DIAMETER_MM
-        width = self._width(item) if item else None
-        if job._num(table.get("w2")) and width and closed and closed + table["w2"] >= width + OPEN_SPARE_MM:  # 옆 물건에 걸릴 때만 쓰는, 덜 벌린 폭
-            own["open2_mm"] = closed + table["w2"]
+        if item and item.get("class") != 3 and (self._width(item) or 0) > BIG_MM:  # 굵은 물건은 대기위치 2번으로 더 벌린다. 조금 어긋나도 손가락이 윗면을 누르지 않는다
+            own["wide_mm"] = self._wide_mm()
         return {**own, **({"grip": auto} if auto else {})}
+
+    def _wide_mm(self) -> float:
+        """대기위치 2번으로 벌렸을 때 턱 안쪽 지름(mm). 부딪힘 검사에 쓰므로 손가락이 가장 멀리 나간 경우로 넉넉히 잡는다."""
+        w2 = (_read_json(self.root / "app" / "grip_table.json") or {}).get("w2")
+        return pick_engine._load_gripper_io(self.root).JAW_OPEN_DIAMETER_MM + 2 * max(0.0, (w2 if job._num(w2) else WAIT2_MM) - WAIT1_MM)
 
     def _grip_table(self) -> dict[int, float]:
         """JRT 파지위치 1~4번에 저장한 위치(mm). 화면에서 적은 것만 있다."""
@@ -1119,7 +1122,7 @@ class App:
             if v is None:
                 continue
             if not job._num(v) or not 0 <= v <= 76:
-                raise Reply(f"{'대기위치 2번' if n == 'w2' else f'파지위치 {n}번'}은 0~76 mm로 적으세요. 비워 두면 그 번호는 쓰지 않습니다.")
+                raise Reply(f"{'대기위치 2번' if n == 'w2' else f'파지위치 {n}번'}은 0~76 mm로 적으세요. 비워 두면 {'43.7 mm로 봅니다' if n == 'w2' else '그 번호는 쓰지 않습니다'}.")
             made[n] = round(float(v), 2)
         path = self.root / "app" / "grip_table.json"
         path.write_text(json.dumps(made), encoding="utf-8")
@@ -1139,8 +1142,10 @@ class App:
         shut, n = body.get("act") == "close", body.get("grip")
         if body.get("act") not in ("open", "close") or (shut and n not in range(1, 11)):
             raise Reply("모르는 조작입니다.")
+        if not shut and n not in (None, 1, 2):
+            raise Reply("모르는 조작입니다.")
         self._clear_stop()
-        why = pick_engine.jaw(self.root, self.real, n if shut else None)
+        why = pick_engine.jaw(self.root, self.real, n if shut else None, 1 if shut else n or 1)
         if why:
             raise Reply(f"그리퍼를 {'닫지' if shut else '벌리지'} 못했습니다: {why}")
         return {"ok": True, "reason": f"파지위치 {n}번 신호({pick_engine.preset_dos(n, self.root)})를 보내고 껐습니다. 닫혔는지 눈으로 확인하세요." if shut else "벌리는 신호를 보내고 껐습니다. 벌어졌는지 눈으로 확인하세요."}

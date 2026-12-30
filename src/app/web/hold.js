@@ -91,17 +91,17 @@ $("#grip-auto").addEventListener("click", async () => {
 document.querySelector("[data-sub=test]").addEventListener("click", gripLoad);
 
 /** 그리퍼만 여닫는다. 열기와 「그리퍼 힘 빼기」는 같은 동작이다. */
-async function moveJaw(act) {
+async function moveJaw(act, wait = 1) {
   if (state.busy || state.cont) return;
   const shut = act === "close", n = Number($("#jaw-grip").value), what = shut ? "닫기" : "열기";
   const ask = shut ? ["그리퍼를 닫습니다", `파지위치 ${n}번으로 닫힙니다. 로봇은 움직이지 않습니다.`, ["손가락이 턱 사이에 없습니다"], "닫기"]
     : ["그리퍼를 벌립니다", "잡고 있던 힘이 풀립니다. 로봇은 움직이지 않습니다.", ["잡고 있는 물건은 바로 떨어집니다. 작업대 가까이에 있거나 손으로 받치고 있습니다", "손가락이 턱 사이에 없습니다"], "벌리기"];
   if (!(await confirmDialog(...ask))) return;
-  const d = await busy(`그리퍼 ${what} 중`, () => api("/api/grip/jaw", { act, grip: n, confirm: true, estop_ok: true }));
+  const d = await busy(`그리퍼 ${what} 중`, () => api("/api/grip/jaw", { act, grip: shut ? n : wait, confirm: true, estop_ok: true }));
   notice($("#test-notice"), d.ok ? "ok" : "fail", d.ok ? `그리퍼 ${what} 신호를 보냈습니다` : `그리퍼 ${what}를 못 했습니다`, d.reason || "", d.detail || "");
   if (d.ok) opIdle();
   else opResult("fail", ...cause(d.reason, `그리퍼 ${what}를 못 했습니다`), d.reason || "");
 }
 $("#jaw-grip").replaceChildren(...Array.from({ length: 4 }, (_, i) => el("option", { value: i + 1, textContent: `${i + 1}번` })));
 $("#jaw-close").addEventListener("click", () => moveJaw("close"));
-document.querySelectorAll("[data-loosen]").forEach((b) => b.addEventListener("click", () => moveJaw("open")));
+document.querySelectorAll("[data-loosen]").forEach((b) => b.addEventListener("click", () => moveJaw("open", b.closest("li") ? Number($("#jaw-wait").value) : 1)));
