@@ -810,7 +810,8 @@ def _dark_points(root: Path | None, real: bool, raw: dict, z_mm: float) -> np.nd
 
 JAWS: dict = {}  # 마지막 집기 전 검사에서 걸린 손가락. 화면이 카메라 사진 위에 그린다
 TURNS_DEG = (10, -10, 20, -20, 30, -30, 40, -40, 50, -50, 60)  # 턱 셋이 120°마다 있어 60°까지만 돌려 보면 모든 방향을 본 것이다
-TURN_SPARE_MM = 4.0  # 손목을 돌려 피할 때 손가락 둘레에 더 두는 여유
+ROOM_GOOD_MM, ROOM_LEAST_MM, ROOM_SEEN_MM = 12.0, 5.0, 30.0  # 손가락에서 옆 물건까지: 이만큼이면 넉넉함, 이보다 가까우면 집지 않음, 이보다 먼 것은 재지 않음. 12/30 여유 2 mm로 내려가다 옆 테이프를 눌러 세웠다
+FINGERS: dict = {}  # 이번 경로에서 집을 때 손가락 여유. 화면에 보인다
 
 
 def _turned(path: list[tuple], turn: float) -> list[tuple]:
@@ -822,9 +823,10 @@ def _turned(path: list[tuple], turn: float) -> list[tuple]:
     return out
 
 
-def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: dict, path: list[tuple], is_round: bool, wide_mm: float | None = None, depth: float | None = None, standing: bool = False) -> tuple[list[tuple], float, bool]:
-    """세 손가락이 내려가고 닫힐 자리를 본다. wide_mm이 있으면(굵은 물건) 대기 2번으로 그만큼 벌리는 것부터 본다. 다른 물건에 걸리면 손목을 돌려 비는 방향을 찾고, 그래도 안 되면 대기 1번으로 덜 벌려서 다시 찾는다. 손가락 자리가 사진에 안 보이면 보이는 방향을 먼저 쓴다. (경로, 돌린 각도, 대기 2번으로 벌리는가). 어느 방향도 안 되면 걸린 곳을 JAWS에 남기고 SystemExit."""
+def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: dict, path: list[tuple], is_round: bool, depth: float | None = None, standing: bool = False) -> tuple[list[tuple], float]:
+    """세 손가락이 내려가고 닫힐 자리를 보고, 옆 물건과 여유가 넉넉한 손목 각도를 고른다. (경로, 돌린 각도)를 돌려준다. 어느 방향도 안 되면 걸린 곳을 JAWS에 남기고 SystemExit."""
     JAWS.clear()
+    FINGERS.clear()
     checks, jaw = _load_grasp_check(root), _load_gripper_io(root)
     sizes = (jaw.JAW_OPEN_DIAMETER_MM, jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM, jaw.JAW_CLOSED_DIAMETER_MM)
     why = None
@@ -834,12 +836,11 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
         if any(s is None for s in sizes):
             raise
         why = e
-    small, thick, width, closed = sizes
-    open_d = wide_mm or small
+    open_d, thick, width, closed = sizes
     points, mine = checks.scene_points(_dirs(root)[0])
     dark = _dark_points(root, real, raw, path[GRIP_AT - 1][1].z_mm)
     points, mine = np.hstack([points, dark]), np.concatenate([mine, np.zeros(dark.shape[1], bool)])
-    close = np.hypot(points[0] - raw["x_mm"], points[1] - raw["y_mm"]) < open_d / 2 + thick + 30  # 손가락이 닿을 수 있는 곳만 본다
+    close = np.hypot(points[0] - raw["x_mm"], points[1] - raw["y_mm"]) < open_d / 2 + thick + ROOM_SEEN_MM + 5  # 손가락이 닿을 수 있는 곳만 본다
     points, mine = points[:, close], mine[close]
     grip = path[GRIP_AT - 1][1]
 
@@ -854,31 +855,38 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
         with contextlib.redirect_stdout(None):  # 방향마다 같은 참고 말이 되풀이되지 않게 한다
             return checks.blocked_jaws(*at, wide - spare, thick + spare, width + spare) + [t for t in checks.blocked_paths(*at, wide, width + spare, closed) if not (standing and checks.NOTHING in t)]
 
+    if why is None and dark.size and look(0.0, 0.0):
+        why = SystemExit("집기 전 검사: 손가락 자리에 높이를 못 잰 물건이 있습니다. 그 물건을 치우거나 멀리 옮기세요.")
+    dist = np.hypot(points[0] - raw["x_mm"], points[1] - raw["y_mm"])
+    edge = float(np.percentile(dist[mine & (points[2] > grip.z_mm)], 98)) if (mine & (points[2] > grip.z_mm)).any() else closed / 2
+    other = points[:, ~mine & (points[2] > grip.z_mm) & (dist > edge + checks.EDGE_TOL_MM)]  # 집을 물건의 번진 테두리는 옆 물건이 아니다
+
+    def room(turn: float) -> float:
+        """손목을 turn° 돌렸을 때 벌린 손가락에서 가장 가까운 옆 물건까지(mm). ROOM_SEEN_MM보다 멀면 ROOM_SEEN_MM."""
+        first = grip.rotation_deg[2] + turn + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
+        gaps = [np.hypot(along - np.clip(along, edge, open_d / 2 + thick), across - np.clip(across, -width / 2, width / 2)) for _, along, across in checks._jaw_views(other, raw["x_mm"], raw["y_mm"], first)]
+        return min([ROOM_SEEN_MM, *(float(np.partition(g, 4)[4]) for g in gaps if g.size > 4)])  # 튄 점 몇 개는 물건이 아니다
+
+    rooms = {t: room(t) for t in ((0, *TURNS_DEG) if is_round else (0,))}
+    # 여유가 ROOM_GOOD_MM 넘는 방향 가운데 세 손가락 자리가 다 보이고 적게 돌리는 것부터. 그런 방향이 없으면 여유가 큰 것부터 본다
+    order = sorted(rooms, key=lambda t: (0, unseen(t, open_d), abs(t)) if rooms[t] >= ROOM_GOOD_MM else (1, -rooms[t], abs(t)))
+    for turn in order:
+        if look(turn, 0.0) or rooms[turn] < ROOM_LEAST_MM:
+            continue
+        made = _turned(path, turn) if turn else path
+        try:
+            if turn:
+                move_path.check_path(made, limits)
+                _check_reach(root, real, move_path, limits, made)
+                _check_clearance(root, move_path, limits, made)
+                _check_around(root, limits, raw, depth)
+        except (SystemExit, move_path.robot_io.SafetyError):
+            continue
+        print(f"손목을 {turn:+d}° 돌려 집습니다. 손가락에서 옆 물건까지 {rooms[turn]:.0f} mm{' 넘게' if rooms[turn] >= ROOM_SEEN_MM else ''}입니다.")
+        FINGERS.update(room_mm=round(rooms[turn], 1), far=rooms[turn] >= ROOM_SEEN_MM, turn=turn)
+        return made, float(turn)
     if why is None:
-        if dark.size and look(0.0, 0.0):
-            why = SystemExit("집기 전 검사: 손가락 자리에 높이를 못 잰 물건이 있습니다. 그 물건을 치우거나 멀리 옮기세요.")
-        elif wide_mm and look(0.0, 0.0):
-            why = SystemExit("집기 전 검사: 넓게 벌린 손가락 자리에 다른 물건이 있습니다. 그 물건을 멀리 옮기세요.")
-        elif not is_round or not unseen(0.0, open_d):
-            return path, 0.0, bool(wide_mm)
-    tries = [(wide, spare, turn) for wide in (open_d, *([small] if wide_mm else [])) for spare in (TURN_SPARE_MM, 0.0) for turn in ((0, *TURNS_DEG) if wide != open_d else TURNS_DEG)]
-    if is_round:
-        for blind in (False, True):  # 세 손가락 자리가 모두 보이는 방향부터 찾는다
-            if blind and why is None:  # 안 보이는 자리가 남지만 걸리는 것은 없다. 원래 방향으로 간다
-                return path, 0.0, bool(wide_mm)
-            for wide, spare, turn in tries:
-                if look(turn, spare, wide) or not blind and unseen(turn, wide):
-                    continue
-                made = _turned(path, turn)
-                try:
-                    move_path.check_path(made, limits)
-                    _check_reach(root, real, move_path, limits, made)
-                    _check_clearance(root, move_path, limits, made)
-                    _check_around(root, limits, raw, depth)
-                except (SystemExit, move_path.robot_io.SafetyError):
-                    continue
-                print(f"{'안 보이는 자리를' if why is None else '옆 물건을'} 피하려고 손목을 {turn:+d}° 돌려 집습니다." + (" 그리퍼를 대기 1번으로 덜 벌립니다." if wide != open_d else ""))
-                return made, float(turn), bool(wide_mm) and wide == open_d
+        why = SystemExit(f"집기 전 검사: 손가락이 옆 물건에 너무 가깝습니다(가장 넓은 방향도 {max(rooms.values()):.0f} mm). 물건 사이를 더 띄우세요.")
     best = min((0, *TURNS_DEG), key=lambda t: len(look(t, 0.0))) if is_round else 0  # 가장 덜 걸리는 방향을 그려 준다
     first = grip.rotation_deg[2] + best + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
     high, rows = points[2] > grip.z_mm, []
@@ -1030,8 +1038,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             raise SystemExit("촬영 대기 자세가 없어 충돌 거리를 계산하지 못합니다.")
         if real:
             _check_around(root, limits, check_raw, depth)  # 바로 앞 _check_clearance가 지나 본 길을 쓴다
-            path, turn, widely = _avoid(root, real, move_path, limits, check_raw, path, target.get("yaw_base_deg") is None, (dest or {}).get("wide_mm"), depth, bool((dest or {}).get("standing")))
-            used.update({"OPEN_PRESET": 2} if widely else {})
+            path, turn = _avoid(root, real, move_path, limits, check_raw, path, target.get("yaw_base_deg") is None, depth, bool((dest or {}).get("standing")))
             if turn:
                 used["TURN_DEG"] = turn
             _lap("집기 전 검사(턱 자리)")
@@ -1043,7 +1050,22 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         token=token, used=False, real=real, root=root, path=path, limits=limits, target=target, raw=raw, offset=offset, nooffset=nooffset, slot=slot, spot=spot,
         cls=name, grip=(dest or {}).get("grip"), wait=(dest or {}).get("wait"), settings=settings, overrides=used, expected_s=round(sum(r["expected_s"] or 0.0 for r in rows), 1),
     )
-    return {"token": token, "path": rows, "slot": slot, "overrides_used": used, "ok": True, "reason": "", **grip}
+    return {"token": token, "path": rows, "slot": slot, "overrides_used": used, "ok": True, "reason": "", **grip, "fingers": _fingers(root, move_path, path, raw, spot) if real else None}
+
+
+def _fingers(root: Path | None, move_path: ModuleType, path: list[tuple], raw: dict, spot: dict) -> dict:
+    """집을 때와 놓을 때 벌린 세 손가락이 설 자리(베이스 mm 네 귀퉁이). 화면이 카메라 사진 위에 그린다."""
+    jaw = _load_gripper_io(root)
+    a, b, w = jaw.JAW_OPEN_DIAMETER_MM / 2, jaw.JAW_OPEN_DIAMETER_MM / 2 + jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM / 2
+    out = {"z_mm": path[GRIP_AT - 1][1].z_mm, **FINGERS}
+    for key, n, at in (("pick", GRIP_AT, raw), ("place", RELEASE_AT, spot)):
+        first = path[n - 1][1].rotation_deg[2] + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
+        rows = []
+        for k in range(3):
+            c, s = math.cos(math.radians(first + 120 * k)), math.sin(math.radians(first + 120 * k))
+            rows.append([[round(at["x_mm"] + p * c - q * s, 1), round(at["y_mm"] + p * s + q * c, 1)] for p, q in ((a, -w), (b, -w), (b, w), (a, w))])
+        out[key] = {"at": [at["x_mm"], at["y_mm"]], "jaws": rows}
+    return out
 
 
 def plan(real: bool, cls_name: str | None = None, root: Path | None = None, nooffset: bool = False, dest: dict | None = None) -> dict:

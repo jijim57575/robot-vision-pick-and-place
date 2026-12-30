@@ -254,6 +254,22 @@ class StandInFront(unittest.TestCase):
 
 
 
+class GrayIsNotBlack(unittest.TestCase):
+    """12/30 회색 3D 출력물을 검정 테이프로 봤다. 색값은 모두 실제 사진에서 나왔다."""
+    BLACK = ([26.4, 4.3, 15.1], [5.4, 0.8, 0.9], [18.7, 2.3, 1.0])
+
+    def gap(self, seen: list[float]) -> float:
+        return min(job.color_gap(seen, s) for s in self.BLACK)
+
+    def test_gray_print(self) -> None:
+        for seen in ([46.1, 3.0, 4.3], [49.5, 3.4, 4.2], [59.6, 3.6, 4.4]):
+            self.assertGreater(self.gap(seen), job.COLOR_MAX)
+
+    def test_black_tape(self) -> None:
+        for seen in ([3.7, 0.2, 0.3], [15.1, 1.3, 4.3], [18.3, 0.5, 9.1]):
+            self.assertLess(self.gap(seen), job.COLOR_MAX)
+
+
 class NoTwins(unittest.TestCase):
     def test_no_method_is_defined_twice(self) -> None:
         """같은 이름을 두 번 쓰면 앞의 것이 말없이 사라진다. 「새 버전 적용」이 그렇게 안 된 적이 있다(12/30)."""

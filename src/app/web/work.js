@@ -103,12 +103,42 @@ function drawMap(svg, edit) {
     else if (o.state !== "todo") tag(g, o.u, o.v + 14, STATE_TEXT[o.state], "#8a5a00");
   }
   if (!edit && work.jaws) drawJaws(svg);
+  else if (!edit && work.fingers && $("#see-jaws").checked) drawFingers(svg);
   const defs = svgAdd(svg, "defs", {});
   const m = svgAdd(defs, "marker", { id: "arrow", viewBox: "0 0 10 10", refX: 7, refY: 5, markerWidth: 4, markerHeight: 4, orient: "auto" });
   svgAdd(m, "path", { d: "M0 0L10 5L0 10z", fill: "#fff" });
 }
 
 /** 집지 못한 이유를 사진 위에 그린다: 벌린 손가락 세 개가 내려갈 자리. 다른 것에 닿는 손가락은 빨강, 닿는 곳은 동그라미. */
+/** 이번에 집을 때(흰색)와 놓을 때(노란색) 벌린 손가락이 설 자리. */
+function drawFingers(svg) {
+  for (const key of ["place", "pick"]) {
+    const { at, jaws } = work.fingers[key], g = svgAdd(svg, "g", { class: `fingers ${key}` });
+    jaws.forEach((corner, i) => {
+      const mid = [0, 1].map((k) => corner.reduce((sum, c) => sum + c[k], 0) / 4);
+      svgAdd(g, "line", { x1: at[0], y1: at[1], x2: mid[0], y2: mid[1] });
+      svgAdd(g, "polygon", { points: corner.map((c) => c.join(",")).join(" ") });
+      svgAdd(g, "text", { x: mid[0], y: mid[1] }, i + 1);
+    });
+  }
+}
+
+/** 「손가락 자리 보기」를 켜 두면 움직이기 전에 멈춰 사진에서 확인받는다. 집어도 되면 true. */
+function lookFirst() {
+  if (!$("#see-jaws").checked || !work.fingers) return Promise.resolve(true);
+  const f = work.fingers, o = (work.view.objects || []).find((x) => x.n === work.view.chosen);
+  opShow("ok", `${o ? o.name : "물건"} 손가락 자리`, [`옆 물건까지 ${f.far ? "30 mm 넘게" : `${Math.round(f.room_mm)} mm`} 남음. 흰색 집기, 노란색 놓기`]);
+  paint();
+  const buttons = [$("#op-look-ok"), $("#op-look-no")];
+  buttons.forEach((b) => { b.hidden = false; });
+  return new Promise((resolve) => {
+    const done = (yes) => { clearInterval(timer); buttons.forEach((b) => { b.hidden = true; b.onclick = null; }); resolve(yes); };
+    const timer = setInterval(() => { if (state.stopAsked) done(false); }, 200);
+    buttons[0].onclick = () => done(true);
+    buttons[1].onclick = () => done(false);
+  });
+}
+
 function drawJaws(svg) {
   const { rows, at } = work.jaws, g = svgAdd(svg, "g", { class: "jaws" });
   for (const j of rows) {
@@ -314,6 +344,7 @@ function opMoving(plan) {
 
 function opPrepared(data) {
   work.jaws = data.jaws || null;
+  work.fingers = (data.ok && data.fingers) || null;
   paint();
   if (data.stage === "놓은 뒤 확인") {
     startLabel("계속하기");
@@ -881,6 +912,8 @@ function whyCell(r) {
 function wireWork() {
   for (const id of ["#app-stop", "#op-stop"]) $(id).addEventListener("click", stop);
   $("#op-start").addEventListener("click", startWork);
+  $("#see-jaws").checked = localStorage.getItem("see-jaws") === "1";
+  $("#see-jaws").addEventListener("change", () => { localStorage.setItem("see-jaws", $("#see-jaws").checked ? "1" : "0"); paint(); });
   $("#op-shut").addEventListener("click", () => {  // 읽은 안내를 치운다. 멈춘 이유는 「작업 기록」에 남는다
     state.opResult = false;
     opIdle();
