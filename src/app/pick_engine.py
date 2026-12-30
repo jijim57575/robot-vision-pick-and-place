@@ -29,7 +29,10 @@ import dataclasses
 import json
 import math
 import secrets
+import select
+import socket
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -235,7 +238,7 @@ def return_home(root: Path | None, real: bool) -> str:
     """연달아 옮기던 로봇을 촬영 대기 자세로 돌려보낸다. 못 가면 이유를 돌려준다."""
     robot_io = load_robot_io(root)
     limits = robot_io.load_limits((root or ROOT) / "calibration" / "robot.json")
-    robot = (_ROBOT.pop("r", None) if real else None) or robot_io.connect(real, limits)
+    robot = (_take() if real else None) or robot_io.connect(real, limits)
     empty = bool(_AWAY)  # 물건을 놓고 올라온 자리에서 돌아가는 길이면 그리퍼가 비어 있다
     _AWAY.clear()
     try:
@@ -252,20 +255,38 @@ def return_home(root: Path | None, real: bool) -> str:
     return ""
 
 
-def jaw(root: Path | None, real: bool, preset: int | None = None, wait: int = 1) -> str:
-    """그리퍼만 움직인 뒤 신호를 모두 끈다. preset이 있으면 그 파지 위치로 닫고, 없으면 대기 위치 wait번으로 벌린다. 로봇은 움직이지 않는다. 못 하면 이유를 돌려준다.
+JAW_SAID = [""]  # 장비 시험에서 마지막으로 여닫은 뒤 그리퍼가 보낸 신호를 글로
+
+
+def gripper_io_wait(root: Path | None) -> int:
+    return _load_gripper_io(root).WAIT_PRESET
+
+
+def say_grip(robot) -> str:
+    got = grip_signals(robot)
+    if got is None:
+        return "그리퍼가 보내는 신호를 읽지 못했습니다."
+    on = [name for name, v in zip(GRIP_DI, got) if v]
+    return f"그리퍼가 보낸 신호: {', '.join(on) if on else '없음'}"
+
+
+def jaw(root: Path | None, real: bool, preset: int | None = None, wait: int | None = None, off: bool = False) -> str:
+    """그리퍼만 움직인 뒤 신호를 모두 끈다. preset이 있으면 그 파지 위치로 닫고, 없으면 대기 위치 wait번으로 벌린다. off면 여닫지 않고 신호만 끈다. 로봇은 움직이지 않는다. 못 하면 이유를 돌려준다.
 
     JEGK는 스스로 잠기는 구조라 신호만 꺼서는 물건을 놓지 않는다. 모터 힘만 빼는 신호는 없어서 벌리는 것으로 푼다."""
     robot_io = _load_move_path(root).robot_io
     limits = robot_io.load_limits((root or ROOT) / "calibration" / "robot.json")
-    robot = (_ROBOT.pop("r", None) if real else None) or robot_io.connect(real, limits)
+    robot = (_take() if real else None) or robot_io.connect(real, limits)
     try:
         gripper = connect_gripper(real, limits, robot, root, preset=preset)
-        if preset is None:
-            open_for(gripper, wait, root, first=False)
-        else:
-            gripper.grip()
-        time.sleep(gripper_wait_s(root))
+        if not off:
+            if preset is None:
+                open_for(gripper, wait, root)
+            else:
+                gripper.grip()
+            time.sleep(gripper_wait_s(root))
+            if real:
+                JAW_SAID[0] = check_grip(root, robot, f"장비 시험 {f'파지 {preset}번' if preset else f'대기 {wait or gripper_io_wait(root)}번'}", not preset) or say_grip(robot)
         if hasattr(gripper, "_send"):
             gripper._send((0, 0, 0, 0))  # 켜 둔 신호가 있으면 JRT 프로그램의 조작이 먹지 않는다
     except (robot_io.SafetyError, SystemExit) as e:
@@ -326,10 +347,12 @@ def load_robot_io(root: Path | None = None) -> ModuleType:
     return _load_move_path(root).robot_io
 
 
-def connect_gripper(real: bool, limits, robot, root: Path | None = None, name: str | None = None, preset: int | None = None):
-    """그리퍼에 접속하는 단 하나의 자리. 지금은 gripper gripper_io. 전동 그리퍼(JEGK) 어댑터는 여기만 바꾼다. name은 집을 물체 이름이다(파지 위치 번호를 고른다). preset은 물건마다 맞춰 저장한 번호로, 있으면 name보다 앞선다."""
+def connect_gripper(real: bool, limits, robot, root: Path | None = None, name: str | None = None, preset: int | None = None, wait: int | None = None):
+    """그리퍼에 접속하는 단 하나의 자리. wait는 이 물건을 집고 놓을 때 벌리는 대기 위치 번호로, 없으면 WAIT_PRESET이다. 지금은 gripper gripper_io. 전동 그리퍼(JEGK) 어댑터는 여기만 바꾼다. name은 집을 물체 이름이다(파지 위치 번호를 고른다). preset은 물건마다 맞춰 저장한 번호로, 있으면 name보다 앞선다."""
     gripper = _load_gripper_io(root).connect_gripper(real, limits, robot, name)
     use_preset(gripper, preset, root)
+    if wait and hasattr(gripper, "_wait"):
+        gripper._wait = _load_gripper_io(root).WAIT_SIGNALS[wait]
     return gripper
 
 
@@ -346,19 +369,17 @@ def use_preset(gripper, preset: int | None, root: Path | None = None) -> None:
         print(f"물건에 맞춘 파지 위치 {preset}번으로 잡습니다.")
 
 
-def open_for(gripper, wait: int, root: Path | None, first: bool = True) -> None:
-    """대기 위치 wait번으로 벌린다. 닫는 신호는 보내지 않는다. first면(집으러 가기 전) 늘 되던 1번으로 먼저 벌리고 2번으로 더 벌린다. 2번 신호를 그리퍼가 놓쳐도 닫힌 채 물건으로 내려가지 않는다."""
-    if wait != 1 and hasattr(gripper, "_wait"):
-        g = _load_gripper_io(root)
-        if first:
-            gripper.release_once()
-            time.sleep(gripper_wait_s(root))
-        gripper._wait = g.WAIT_SIGNALS[wait]
-        print(f"그리퍼를 대기 {wait}번으로 벌립니다.")
-        gripper.release_once()
-        gripper._wait = g.WAIT_SIGNALS[1]  # 놓을 때는 1번으로 충분하고, 옆 칸 물건에 덜 가까이 간다
-    else:
-        getattr(gripper, "release_once", gripper.release)()
+def open_for(gripper, wait: int | None, root: Path | None) -> None:
+    """대기 위치 wait번으로 벌린다. None이면 늘 쓰는 번호(gripper_io의 WAIT_PRESET). 닫는 신호는 보내지 않는다."""
+    if not hasattr(gripper, "_wait"):  # 연습 그리퍼
+        gripper.release()
+        return
+    usual = gripper._wait
+    gripper._wait = _load_gripper_io(root).WAIT_SIGNALS[wait] if wait else usual
+    try:
+        gripper.release()  # 신호를 놓칠 때에 대비해 한 번 더 보낸다
+    finally:
+        gripper._wait = usual
 
 
 # ---------- 그리퍼 맞추기: 벌린 채 잡기 직전 자리에서 멈춘다 ----------
@@ -392,18 +413,11 @@ def hold(token: str, real: bool, root: Path) -> dict:
     robot = None
     try:
         NOW["where"] = "로봇 연결"
-        robot = _ROBOT.pop("r", None) if real else None
-        if robot is not None:
-            try:
-                robot.joints_deg()
-            except Exception:  # noqa: BLE001  끊겼으면 새로 접속
-                with contextlib.suppress(Exception):
-                    robot.close()
-                robot = None
+        robot = _take() if real else None
         robot = robot or robot_io.connect(real, limits)
-        gripper = connect_gripper(real, limits, robot, root, p["cls"], p["grip"])
+        gripper = connect_gripper(real, limits, robot, root, p["cls"], p["grip"], p["wait"])
         _require_start(robot_io, robot, limits, real)
-        open_for(gripper, p["overrides"].get("OPEN_PRESET", 1), root)
+        open_for(gripper, None, root)
         NOW["where"] = "물건 위로 가는 중"
         (_, above, speed), (_, grip, _) = p["path"][0], p["path"][GRIP_AT - 1]
         robot_io.move_to(robot, limits, above, speed)
@@ -417,7 +431,7 @@ def hold(token: str, real: bool, root: Path) -> dict:
         return {"ok": False, "reason": f"{e} 그리퍼는 닫지 않았습니다. 「촬영 대기 자세로 보내기」로 올리세요."}
     top, table = p["target"]["z_mm"], p["target"]["table_z_mm"]
     low = max(limits.z_min_mm, table + checks.FLOOR_CLEAR_MM + 1, top - (gripper_io.JAW_LENGTH_MM or 38.0) + 1)
-    _HOLD.update(robot=robot, gripper=gripper, robot_io=robot_io, limits=limits, pose=grip, top=top, table=table, low=min(low, grip.z_mm), high=max(top - 3, grip.z_mm), closed=False, root=root, wait=p["overrides"].get("OPEN_PRESET", 1))
+    _HOLD.update(robot=robot, gripper=gripper, robot_io=robot_io, limits=limits, pose=grip, top=top, table=table, low=min(low, grip.z_mm), high=max(top - 3, grip.z_mm), closed=False, root=root, wait=p["wait"] or gripper_io.WAIT_PRESET)
     _signals_off()
     return {"ok": True, "reason": ""}
 
@@ -450,7 +464,7 @@ def hold_do(act: str, value: float = 0) -> str:
             _signals_off()
         elif act == "open":
             h["wait"] = int(value) or h["wait"]
-            open_for(h["gripper"], h["wait"], h["root"], first=False)
+            open_for(h["gripper"], h["wait"], h["root"])
             time.sleep(wait)
             h["closed"] = False
             _signals_off()
@@ -465,7 +479,7 @@ def hold_do(act: str, value: float = 0) -> str:
             h["pose"] = pose
         elif act == "up":
             NOW["where"] = "벌리고 올라가는 중"
-            open_for(h["gripper"], h["wait"], h["root"], first=False)  # JRT 프로그램에서 닫았을 수도 있으므로 늘 벌리고 올라간다
+            open_for(h["gripper"], h["wait"], h["root"])  # JRT 프로그램에서 닫았을 수도 있으므로 늘 벌리고 올라간다
             time.sleep(wait)
             h["robot_io"].move_home(h["robot"], h["limits"])
             robot = h["robot"]
@@ -555,6 +569,78 @@ _ROBOT: dict = {}  # 다음 회에 다시 쓸 실제 로봇 연결
 def robot_kept() -> bool:
     """앞 회의 브리지 연결을 갖고 있는가(상태등용). 연결을 새로 열거나 명령을 보내지 않는다."""
     return "r" in _ROBOT
+
+
+_WARM = threading.Lock()  # 미리 연결하는 동안 잡고 있다
+
+
+def warming() -> bool:
+    return _WARM.locked()
+
+
+def warm(root: Path | None, busy: threading.Lock) -> None:
+    """펜던트 스크립트와 미리 연결해 둔다. 스크립트가 접속해 올 때까지 1~13 s 걸려 「동작」 때 기다리지 않게 한다. 로봇에 움직이라는 명령은 보내지 않는다.
+
+    busy(동작 중 자물쇠)를 쥔 채 _WARM을 먼저 잡는다. 그래야 동작이 쓰고 있는 연결을 없는 것으로 보고 하나 더 열지 않는다."""
+    if not busy.acquire(blocking=False):
+        return
+    try:
+        drop_dead()
+        if "r" in _ROBOT or _HOLD or not _WARM.acquire(blocking=False):
+            return
+    finally:
+        busy.release()
+    try:
+        robot_io = load_robot_io(root)
+        with contextlib.suppress(robot_io.SafetyError, SystemExit, OSError):
+            _ROBOT["r"] = robot_io.connect(True, robot_io.load_limits((root or ROOT) / "calibration" / "robot.json"))
+    finally:
+        _WARM.release()
+
+
+def borrow(robot_io, limits, real: bool = True):
+    """남겨 둔 연결을 빌린다. 없으면 새로 접속한다. 다 쓰면 give_back으로 돌려놓는다."""
+    _AWAY.clear()
+    return (_take() if real else None) or robot_io.connect(real, limits)
+
+
+def give_back(robot, real: bool = True) -> None:
+    if real:
+        _ROBOT["r"] = robot
+    else:
+        robot.close()
+
+
+def _alive(robot) -> bool:
+    """남겨 둔 연결을 지금도 쓸 수 있는가. 펜던트에서 스크립트를 멈추면 브리지가 끊긴다."""
+    try:
+        robot.joints_deg()
+        link = getattr(robot, "_bridge", None)
+        if link is not None and select.select([link], [], [], 0)[0]:
+            return bool(link.recv(1, socket.MSG_PEEK))
+    except Exception:  # noqa: BLE001  끊겼으면 새로 접속한다
+        return False
+    return True
+
+
+def _take():
+    """남겨 둔 로봇 연결을 꺼낸다. 미리 연결하는 중이면 끝나기를 기다린다. 없거나 끊겼으면 None."""
+    with _WARM:
+        robot = _ROBOT.pop("r", None)
+    if robot is not None and not _alive(robot):
+        with contextlib.suppress(Exception):
+            robot.close()
+        return None
+    return robot
+
+
+def drop_dead() -> None:
+    """쉬는 동안 끊긴 연결을 버린다. 그래야 다시 미리 연결한다."""
+    robot = _ROBOT.get("r")
+    if robot is not None and not _alive(robot):
+        _ROBOT.pop("r", None)
+        with contextlib.suppress(Exception):
+            robot.close()
 
 
 def release_robot() -> None:
@@ -661,12 +747,12 @@ def _lower_for_grip(root: Path | None, real: bool, settings: dict, name: str, ta
     return checks.lower_to_depth(path, {GRIP_AT: target["z_mm"], RELEASE_AT: checks.release_top(target["z_mm"], spot["z_mm"])}, depth), depth
 
 
-def _grasp_check(root: Path | None, move_path: ModuleType, raw: dict, path: list[tuple]) -> None:
+def _grasp_check(root: Path | None, move_path: ModuleType, raw: dict, path: list[tuple], standing: bool = False) -> None:
     """gripper grasp_check.py로 세 턱이 내려갈 자리를 vision 장면 depth에서 본다. 걸리면 SystemExit. 턱 자리는 보정 전 물체 자리(raw)에서 본다."""
     jaw = _load_gripper_io(root)
     grip = path[GRIP_AT - 1][1]
     jaw0_deg = grip.rotation_deg[2] + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
-    _load_grasp_check(root).check(_dirs(root)[0], raw["x_mm"], raw["y_mm"], grip.z_mm, jaw0_deg, jaw.JAW_OPEN_DIAMETER_MM, jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM, jaw.JAW_CLOSED_DIAMETER_MM)
+    _load_grasp_check(root).check(_dirs(root)[0], raw["x_mm"], raw["y_mm"], grip.z_mm, jaw0_deg, jaw.JAW_OPEN_DIAMETER_MM, jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM, jaw.JAW_CLOSED_DIAMETER_MM, **({"standing": True} if standing else {}))
 
 
 TOUCH: dict = {}  # 마지막 둘레 검사에서 걸린 곳 {"part", "who", "at"}. 화면이 사진 위에 그린다
@@ -736,14 +822,14 @@ def _turned(path: list[tuple], turn: float) -> list[tuple]:
     return out
 
 
-def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: dict, path: list[tuple], is_round: bool, wide_mm: float | None = None, depth: float | None = None) -> tuple[list[tuple], float, bool]:
+def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: dict, path: list[tuple], is_round: bool, wide_mm: float | None = None, depth: float | None = None, standing: bool = False) -> tuple[list[tuple], float, bool]:
     """세 손가락이 내려가고 닫힐 자리를 본다. wide_mm이 있으면(굵은 물건) 대기 2번으로 그만큼 벌리는 것부터 본다. 다른 물건에 걸리면 손목을 돌려 비는 방향을 찾고, 그래도 안 되면 대기 1번으로 덜 벌려서 다시 찾는다. 손가락 자리가 사진에 안 보이면 보이는 방향을 먼저 쓴다. (경로, 돌린 각도, 대기 2번으로 벌리는가). 어느 방향도 안 되면 걸린 곳을 JAWS에 남기고 SystemExit."""
     JAWS.clear()
     checks, jaw = _load_grasp_check(root), _load_gripper_io(root)
     sizes = (jaw.JAW_OPEN_DIAMETER_MM, jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM, jaw.JAW_CLOSED_DIAMETER_MM)
     why = None
     try:
-        _grasp_check(root, move_path, raw, path)
+        _grasp_check(root, move_path, raw, path, standing)
     except SystemExit as e:
         if any(s is None for s in sizes):
             raise
@@ -766,7 +852,7 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
         first = grip.rotation_deg[2] + turn + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
         at = (points, mine, raw["x_mm"], raw["y_mm"], grip.z_mm, first)
         with contextlib.redirect_stdout(None):  # 방향마다 같은 참고 말이 되풀이되지 않게 한다
-            return checks.blocked_jaws(*at, wide - spare, thick + spare, width + spare) + checks.blocked_paths(*at, wide, width + spare, closed)
+            return checks.blocked_jaws(*at, wide - spare, thick + spare, width + spare) + [t for t in checks.blocked_paths(*at, wide, width + spare, closed) if not (standing and checks.NOTHING in t)]
 
     if why is None:
         if dark.size and look(0.0, 0.0):
@@ -886,7 +972,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         key = name if name in by_class else "default"  # 클래스별 놓을 곳이 없으면 앱 놓을 곳 화면·M11과 같은 이름
         point = move_path.choose_place(place, name)
         if dest is not None:  # 앱의 작업 설정이 고른 자리. 높이는 그 자리 작업대 + 물체 높이 + 조금 띄움
-            place = {**place, "near_ok": bool(dest.get("from_xy"))}  # 위치 보정은 방금 놓은 테이프를 가까이 옮겨도 된다
+            place = {**place, "near_ok": bool(dest.get("from_xy") or dest.get("standing"))}  # 위치 보정은 방금 놓은 테이프를 가까이 옮겨도 된다. 앞에 서 보기만 할 때는 물건이 칸에 놓여 있어도 된다
             key, point = dest["id"], {**place, "x_mm": dest["x_mm"], "y_mm": dest["y_mm"], "z_mm": round(dest["z_mm"] + raw["height_mm"] + dest["gap_mm"], 1)}
         color = _tape_color(root, real) if dest is None and key in SECOND_SPOT else None
         if color == "보라" and SECOND_SPOT[key] in by_class:  # 모델은 테이프 색을 구분하지 않으므로 마스크 안 색으로 나눈다. 보라는 두 번째 자리
@@ -944,7 +1030,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             raise SystemExit("촬영 대기 자세가 없어 충돌 거리를 계산하지 못합니다.")
         if real:
             _check_around(root, limits, check_raw, depth)  # 바로 앞 _check_clearance가 지나 본 길을 쓴다
-            path, turn, widely = _avoid(root, real, move_path, limits, check_raw, path, target.get("yaw_base_deg") is None, (dest or {}).get("wide_mm"), depth)
+            path, turn, widely = _avoid(root, real, move_path, limits, check_raw, path, target.get("yaw_base_deg") is None, (dest or {}).get("wide_mm"), depth, bool((dest or {}).get("standing")))
             used.update({"OPEN_PRESET": 2} if widely else {})
             if turn:
                 used["TURN_DEG"] = turn
@@ -955,7 +1041,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
     _latest.clear()
     _latest.update(
         token=token, used=False, real=real, root=root, path=path, limits=limits, target=target, raw=raw, offset=offset, nooffset=nooffset, slot=slot, spot=spot,
-        cls=name, grip=(dest or {}).get("grip"), settings=settings, overrides=used, expected_s=round(sum(r["expected_s"] or 0.0 for r in rows), 1),
+        cls=name, grip=(dest or {}).get("grip"), wait=(dest or {}).get("wait"), settings=settings, overrides=used, expected_s=round(sum(r["expected_s"] or 0.0 for r in rows), 1),
     )
     return {"token": token, "path": rows, "slot": slot, "overrides_used": used, "ok": True, "reason": "", **grip}
 
@@ -1003,25 +1089,18 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
     robot = gripper = None
     try:
         _lap("동작 시작", reset=True)
-        robot = _ROBOT.pop("r", None) if real else None  # 앞 회의 브리지 연결을 그대로 쓴다(새로 접속하면 약 7 s)
-        if robot is not None:
-            try:
-                robot.joints_deg()
-            except Exception:  # noqa: BLE001  끊겼으면 새로 접속
-                with contextlib.suppress(Exception):
-                    robot.close()
-                robot = None
+        robot = _take() if real else None  # 앞 회나 미리 해 둔 브리지 연결을 그대로 쓴다(새로 접속하면 1~13 s)
         if robot is None:
             robot = robot_io.connect(real, limits)
         _lap("로봇 연결")
         run.where = "그리퍼 연결"
-        gripper = connect_gripper(real, limits, robot, p["root"], p["cls"], p["grip"])
+        gripper = connect_gripper(real, limits, robot, p["root"], p["cls"], p["grip"], p["wait"])
         _lap("그리퍼 연결")
         steps = {GRIP_AT: (gripper.grip, True), RELEASE_AT: (gripper.release, False)}
         run.where = "홈 포즈 확인"
         _require_start(robot_io, robot, limits, real)
         _lap("홈 포즈 확인")
-        open_for(gripper, p["overrides"].get("OPEN_PRESET", 1), p["root"])  # 시작할 때는 재전송 없이
+        open_for(gripper, None, p["root"])
         _lap("그리퍼 열기 신호")
         opened = time.monotonic()
         run.started = True
@@ -1031,6 +1110,9 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
             free = n >= move_path.PLACE_FROM
             if n == 2 and real:  # 사진을 찍느라 다물었던 그리퍼가 다 벌어진 다음에 내려간다
                 time.sleep(max(0.0, gripper_io.JEGK_MOVE_S + TUCK_SPARE_S - (time.monotonic() - opened)))
+                bad = check_grip(p["root"], robot, "내려가기 전 벌린 뒤", True)
+                if bad:
+                    raise robot_io.SafetyError(bad)
             if n in steps and speed > SLOW_MM_S:  # 집기와 놓기 직전 SLOW_LAST_MM는 천천히 내려간다
                 robot_io.move_to(robot, limits, dataclasses.replace(pose, z_mm=pose.z_mm + SLOW_LAST_MM), speed, xy_free=free)
                 speed = SLOW_MM_S
@@ -1047,6 +1129,10 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
                 run.on_n, run.off_n = (n, run.off_n) if after else (run.on_n, n)
                 time.sleep(gripper_io.GRIP_WAIT_S)
                 run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
+                if real:
+                    bad = check_grip(p["root"], robot, "닫은 뒤" if after else "놓은 뒤", not after)
+                    if bad:
+                        raise robot_io.SafetyError(bad)
                 _lap(f"그리퍼 기다림 GRIP_WAIT_S={gripper_io.GRIP_WAIT_S}")
         _lap("경유점 끝")
         if stay:  # 같은 사진에 옮길 물건이 더 있다. 홈으로 가지 않고 놓은 자리 위에서 기다린다
@@ -1067,6 +1153,39 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
             gripper.disconnect()
         if robot is not None:
             robot.close()
+
+
+GRIP_DI = ("대기 완료", "파지 완료", "오류")  # 그리퍼가 DI 0~2로 보내는 신호. 선 이름 IN-1~3과 그리퍼 앞면 불의 순서로 짝지었다. 실제 로봇에서 12/30 14:06 못 놓았을 때 DI 2가, 14:18~14:19 제대로 벌어졌을 때 DI 0이 켜졌다. DI 1은 14:31 타이어를 잡았을 때 켜졌고, 테이프를 잡았을 때는 세 번 모두 꺼져 있었다. 그래서 DI 1이 꺼졌다고 못 잡은 것으로 보지 않는다
+
+
+def grip_signals(robot) -> list[int] | None:
+    """그리퍼가 지금 보내는 신호 세 개(GRIP_DI 순서). 로봇 상태 포트에서 받기만 하므로 펜던트 스크립트를 고치지 않아도 된다. 못 읽으면 None."""
+    try:
+        return [int(v) for v in robot.status("monitor/io/digital")["input"][:3]]
+    except Exception:  # noqa: BLE001  상태 포트가 없거나 연습 로봇이면 모른다
+        return None
+
+
+GRIP_DONE_S = 2.0  # 닫은 뒤 「파지 완료」가 안 오면 이만큼 더 기다린다(s). JRT 속도 30%면 GRIP_WAIT_S 안에 다 못 닫힐 수 있다. 끝까지 안 와도 멈추지는 않는다
+OPEN_DONE_S = 2.0  # 벌린 뒤 「대기 완료」가 안 오면 이만큼 더 기다린다(s)
+
+
+def check_grip(root: Path | None, robot, when: str, opened: bool = False) -> str:
+    """여닫은 뒤 그리퍼 신호를 status_log.jsonl에 적고, 오류거나 벌린 뒤(opened) 「대기 완료」가 안 오면 이유를 돌려준다."""
+    want, began = 0 if opened else 1 if when == "닫은 뒤" else None, time.monotonic()
+    got, until = grip_signals(robot), began + (OPEN_DONE_S if opened else GRIP_DONE_S)
+    while want is not None and got and not got[want] and not got[2] and time.monotonic() < until:
+        time.sleep(0.1)
+        got = grip_signals(robot)
+    with contextlib.suppress(Exception):
+        now = {"time": datetime.now().strftime("%m-%d %H:%M:%S"), "when": when, "DI": got, "DO": robot.status("monitor/io/digital")["output"][:4], "더 기다린 초": round(time.monotonic() - began, 1)}
+        with (_dirs(root)[4] / "status_log.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(now, ensure_ascii=False) + "\n")
+    if got and got[2] and not got[0]:
+        return f"그리퍼가 오류를 보냈습니다({when}). 제대로 여닫히지 않았습니다."
+    if opened and got and not got[0]:
+        return f"그리퍼가 벌어졌다는 신호를 보내지 않았습니다({when})."
+    return ""
 
 
 def _stop_message(run: _Run, why: str) -> str:

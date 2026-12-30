@@ -222,6 +222,7 @@ const shortWhy = (text) => text.replace(/^[^:.]{2,14}: /, "");
 
 /** 멈춘 이유를 큰 제목과 한 줄 설명으로 나눈다. 모르는 이유는 짐작하지 않고 원문을 보인다. */
 const CAUSES = [
+  [/그리퍼가 오류를 보냈|벌어졌다는 신호를/, "그리퍼가 벌어지지 않았어요. 손으로 받치고 물건을 빼세요"],
   [/비상정지가 눌/, "비상정지가 눌려 있어요"],
   [/「정지」를 눌러|정지를 요청/, "「정지」를 눌러 멈췄어요"],
   [/충돌 검사/, "그리퍼가 로봇 몸에 너무 가까워져요"],
@@ -313,6 +314,14 @@ function opMoving(plan) {
 function opPrepared(data) {
   work.jaws = data.jaws || null;
   paint();
+  if (data.stage === "놓은 뒤 확인") {
+    startLabel("계속하기");
+    return opResult("fail", "담기지 않아 멈췄습니다", [data.reason, "칸과 그리퍼를 눈으로 확인한 뒤 「계속하기」를 누르세요"]);
+  }
+  if (data.stage === "그리퍼") {
+    startLabel("계속하기");
+    return opResult("fail", "그리퍼를 확인하세요", [data.reason, "「그리퍼 힘 빼기」로 물건을 빼고, 벌어진 것을 본 뒤 「계속하기」를 누르세요"]);
+  }
   if (data.stage === "칸") {
     startLabel("계속하기");
     return opResult("warn", `${data.left.join(", ")} 칸에 물건이 남아 있어요`, ["꺼내고 「계속하기」를 누르세요"]);

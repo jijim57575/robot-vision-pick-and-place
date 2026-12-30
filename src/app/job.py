@@ -27,7 +27,7 @@ AT_SPOT_MM = 45.0  # 자리에서 이 안에 있는 물체는 그 자리에 놓�
 CLEAR_MM = 75.0  # 놓을 때 벌린 턱이 닿지 않도록, 자리에서 이 안에 다른 물체가 있으면 쓰지 않는다
 SPOT_GAP_MM = 85.0  # 자리 사이 거리. 실제로 나란히 놓아 본 두 자리가 약 87 mm다
 JAW_CLEAR_MM = 3.0  # 이보다 가까운 자리도, 벌린 턱이 옆 자리 테이프에서 이만큼 떨어지면 쓴다
-JAW_OUT_MM, JAW_HALF_MM, TAPE_R_MM = 46.0, 7.0, 21.5  # 놓을 때 벌린 턱의 바깥 끝(대기 1번 지름 76 ÷ 2 + 두께 8), 턱 폭의 반, 테이프 반지름
+JAW_OUT_MM, JAW_HALF_MM, TAPE_R_MM = 48.8, 7.0, 21.5  # 놓을 때 벌린 턱의 바깥 끝(대기 2번 지름 81.5 ÷ 2 + 두께 8), 턱 폭의 반, 테이프 반지름
 COLUMN_STEP_MM = 74.0  # 세로로 세 칸을 놓을 때 칸 사이 거리. 턱 방향 때문에 세로로는 더 붙일 수 있다
 TAPE_MM = 25.0  # 자리 표시와 「사진 안에 다 보이는가」 검사에 쓰는 반지름
 DRAW_MM = 24.0  # 화면에 그리는 자리 원의 반지름. 테이프(약 22.5 mm)보다 살짝 크다
@@ -287,8 +287,6 @@ def clean(data: dict, root: Path = ROOT) -> dict:
             made["tall"] = round(float(it["tall"]), 1)
         if it.get("grip") in range(1, 11) and not isinstance(it["grip"], bool):  # 이 물건을 잡을 때 쓰는 JRT 파지 위치 번호와 집는 깊이. 「그리퍼 맞추기」에서 저장한다
             made["grip"] = it["grip"]
-        if it.get("wait") in (1, 2) and not isinstance(it["wait"], bool):  # 이 물건을 집으러 갈 때 벌리는 JRT 대기 위치 번호
-            made["wait"] = it["wait"]
         if _num(it.get("depth")) and 3 <= it["depth"] <= 60:
             made["depth"] = round(float(it["depth"]), 1)
         if it.get("learn"):  # AI에게 새로 가르칠 물건. seen은 배우기 전 모델이 이 물건을 부른 번호
@@ -508,12 +506,53 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
     sits = lambda o: any(math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM for s in job["spots"])  # noqa: E731
     alone = lambda o: min((math.dist((o["x_mm"], o["y_mm"]), (x["x_mm"], x["y_mm"])) for x in rows if x is not o), default=999.0)  # noqa: E731  막힌 물건이 있으면 가장 떨어져 있는 것부터 해 본다
     ready = sorted((o for o in order if o["state"] == "todo"), key=lambda o: (not sits(o), -alone(o) if skipped else 0, rank.get(o["spot"], 99)))  # 남의 자리를 막고 있는 물건부터 옮기면 뒤 물건이 들어갈 자리가 생긴다
-    chosen, away = (ready[0], None) if ready else step_aside(order, spots, items, floor, depth, eye, root)
+    again = read_again(root)
+    if again:  # 앞에서 담지 못한 물건을 먼저 다시 한다. 다른 물건으로 넘어가지 않는다
+        ready = [o for o in ready if o["item"] == again]
+    chosen, away = (ready[0], None) if ready else (None, None) if again else step_aside(order, spots, items, floor, depth, eye, root)
     dest = away or next(({k: s[k] for k in ("id", "name", "x_mm", "y_mm", "z_mm")} for s in spots if chosen and s["id"] == chosen["spot"]), None)
-    if dest and not away and chosen["spot"] in rank:
+    pick = read_pick(root)
+    if pick:  # 「그리퍼 맞추기」에서 사람이 고른 물건. 주문이나 놓을 칸과 상관없이 그 물건 앞으로 간다
+        chosen = min((o for o in rows if can_hold(o)), key=lambda o: math.hypot(o["u"] - pick[0], o["v"] - pick[1]), default=None)
+        chosen = chosen if chosen and math.hypot(chosen["u"] - pick[0], chosen["v"] - pick[1]) < 30 else None
+        at = next((s for s in spots if chosen and s["id"] == chosen["spot"] and s["u"] is not None), None) or next((s for s in spots if s["u"] is not None), None)
+        away, dest = None, chosen and at and {k: at[k] for k in ("id", "name", "x_mm", "y_mm", "z_mm")}
+    if dest and not pick and not away and chosen["spot"] in rank:
         dest["turns_deg"] = plan.turns(next(s for s in spots if s["id"] == chosen["spot"]), filled)
     view = {"size": [depth.shape[1], depth.shape[0]], "objects": rows, "spots": spots, "chosen": chosen and chosen["n"], "states": STATES}
     return view, dest
+
+
+def can_hold(o: dict) -> bool:
+    """「그리퍼 맞추기」에서 그 앞까지 내려갈 수 있는 물건인가."""
+    return bool(o["item"]) and (bool(o["inside"]) or circle_seen(o)) and not o.get("flat") and o["state"] not in ("size", "close", "shape", "tall")
+
+
+HOLD_CUT_MAX = 0.4  # 앞에 서 보기만 할 때는 원으로 맞춘 물건이 지름의 이만큼까지 사진 밖으로 나가도 된다
+
+
+def circle_seen(o: dict, size: tuple[int, int] = (1280, 1024)) -> bool:
+    """칸에 놓여 사진 끝에서 잘렸지만 원으로 맞춰 가운데를 아는 물건인가. 외곽선이 사진 밖까지 이어진 온전한 원이면 맞춘 것이고, 사진 끝에서 끊겼으면 가운데를 모르는 것이다."""
+    xs, ys = zip(*o["outline"])
+    w, h = max(xs) - min(xs), max(ys) - min(ys)
+    out = max(-min(xs), -min(ys), max(xs) - size[0], max(ys) - size[1])
+    return 0 < out <= HOLD_CUT_MAX * max(w, h) and abs(w - h) < 0.05 * max(w, h)
+
+
+def read_pick(root: Path) -> list[float] | None:
+    """「그리퍼 맞추기」에서 고른 물건의 사진 위치 [u, v]. 새로 찍거나 다 내려가면 비운다."""
+    try:
+        return json.loads((root / "vision" / "captures" / "pick.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def read_again(root: Path) -> str | None:
+    """이 사진에서 먼저 다시 옮겨야 하는 물건 id. 앱이 놓은 뒤 확인에서 적고, 새로 찍으면 비운다."""
+    try:
+        return json.loads((root / "vision" / "captures" / "again.json").read_text(encoding="utf-8"))["item"]
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def put_list(root: Path) -> dict[str, str]:

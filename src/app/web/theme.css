@@ -117,3 +117,6 @@ th { background: none; color: var(--ink-2); font-weight: 400; } th, td { border-
 
 .od-side #od-clear { margin-left: auto; min-height: 2rem; padding: 0 0.6rem; font-size: 0.88rem; }
 .od-side footer time { white-space: nowrap; }
+.hold-pick { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 1rem; padding: 0.9rem 1.2rem; } .hold-pick[hidden], .hold footer[hidden], .hold-box[hidden] { display: none; }
+.hold-pick svg { width: 100%; height: auto; background: #222; } .hold-pick ul { list-style: none; margin: 0 0 0.8rem; padding: 0; display: grid; gap: 0.4rem; max-height: 22rem; overflow: auto; } .hold-pick li .btn { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; min-height: 3rem; } .hold-pick li span { color: var(--ink-2); font-weight: 400; }
+.hold-shape { fill: rgba(255, 255, 255, 0.12); stroke: #fff; stroke-width: 5; cursor: pointer; } .hold-shape:hover { fill: rgba(255, 255, 255, 0.35); } .hold-shape.off { stroke-dasharray: 14 10; opacity: 0.6; cursor: default; } .hold-no { font-size: 64px; font-weight: 700; fill: #fff; paint-order: stroke; stroke: #000; stroke-width: 12px; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
