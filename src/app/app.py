@@ -902,7 +902,7 @@ class App:
         pick_engine.give_back(robot, self.real)
         return {"ok": True, "reason": "촬영 대기 자세에 도착했습니다."}
 
-    def restart(self, body: dict) -> dict:
+    def start_over(self, body: dict) -> dict:
         """하던 일을 처음부터 다시 할 수 있게 한다. 촬영 대기 자세로 보내고, 앞 사진과 앞에서 옮긴 기록에 기대던 판단을 지운다. 주문은 그대로 두고 빈 칸부터 다시 센다. 물건은 집지 않는다."""
         _confirmed(body)
         self._clear_stop()
@@ -2324,7 +2324,7 @@ GET_ROUTES = {
 }
 POST_ROUTES = {
     "/api/errors/fix": App.fix_error,
-    "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home, "/api/job/restart": App.restart,
+    "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home, "/api/job/restart": App.start_over,
     "/api/restart": App.restart, "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,

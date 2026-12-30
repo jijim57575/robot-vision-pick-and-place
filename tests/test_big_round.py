@@ -1,5 +1,6 @@
 """타이어처럼 굵고 가운데가 뚫린 물건의 가운데 찾기와 대기위치 2번 시험. 로봇과 카메라 없이 돈다."""
 
+import ast
 import json
 import shutil
 import sys
@@ -249,6 +250,18 @@ class StandInFront(unittest.TestCase):
 
     def test_clipped_outline_has_no_center(self) -> None:
         self.assertFalse(job.can_hold(self.row(1100, 1279, 300, 640, inside=False, state="edge")))
+
+
+
+
+class NoTwins(unittest.TestCase):
+    def test_no_method_is_defined_twice(self) -> None:
+        """같은 이름을 두 번 쓰면 앞의 것이 말없이 사라진다. 「새 버전 적용」이 그렇게 안 된 적이 있다(12/30)."""
+        for path in SRC.rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for box in [tree, *(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef))]:
+                names = [n.name for n in box.body if isinstance(n, ast.FunctionDef)]
+                self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [], path.name)
 
 
 if __name__ == "__main__":
