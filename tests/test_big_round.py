@@ -113,6 +113,40 @@ class GripDoubt(unittest.TestCase):
             self.assertEqual(app._grip_doubt(), "")
 
 
+class AfterCheck(unittest.TestCase):
+    """담기지 않았을 때 다음 물건으로 넘어가지 않는다."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "app").mkdir()
+        item = {"class": 2, "color": "#000000", "samples": [[1, 1, 1]], "on": True, "spots": []}
+        (root / "app" / "job.json").write_text(json.dumps({"spots": [], "items": [{**item, "id": "orange", "name": "주황"}]}), encoding="utf-8")
+        for name in ("calibration", "gripper"):
+            shutil.copytree(SRC / name, root / name, ignore=shutil.ignore_patterns("__pycache__", "captures"))
+        self.app = robot_app.App(root, True)
+
+    def run_of(self, reason: str) -> dict:
+        r = {"item": "주황", "spot": "c2", "slot": "2번", "seen": False, "ok": True, "reason": reason}
+        self.app.runs.append(r)
+        return r
+
+    def test_visible_item_is_retried_once(self) -> None:
+        for why in self.app.RETRY:
+            self.app.runs.clear()
+            self.assertEqual(self.app._after_check([self.run_of(f"{why}: 설명")])["item"], "orange")
+            self.assertIn("두 번", self.app._after_check([self.run_of(f"{why}: 설명")])["stop"])
+
+    def test_anything_else_stops(self) -> None:
+        for why in ("사진에 안 보임", "알아보지 못함", "다른 물건으로 보임", "윤곽을 못 찾음"):
+            self.app.runs.clear()
+            self.assertIn("stop", self.app._after_check([self.run_of(f"{why}: 설명")]))
+
+    def test_all_good(self) -> None:
+        self.assertEqual(self.app._after_check([]), {})
+
+
 class GripNumber(unittest.TestCase):
     def test_thick_items_use_grip_2(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

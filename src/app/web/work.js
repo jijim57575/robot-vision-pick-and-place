@@ -313,9 +313,13 @@ function opMoving(plan) {
 function opPrepared(data) {
   work.jaws = data.jaws || null;
   paint();
+  if (data.stage === "놓은 뒤 확인") {
+    startLabel("계속하기");
+    return opResult("fail", "담기지 않아 멈췄습니다", [data.reason, "칸과 그리퍼를 눈으로 확인한 뒤 「계속하기」를 누르세요"]);
+  }
   if (data.stage === "그리퍼") {
     startLabel("계속하기");
-    return opResult("fail", "그리퍼를 확인하세요", [data.reason, "「그리퍼 열기」로 물건을 빼고, 벌어진 것을 본 뒤 「계속하기」를 누르세요"]);
+    return opResult("fail", "그리퍼를 확인하세요", [data.reason, "「그리퍼 힘 빼기」로 물건을 빼고, 벌어진 것을 본 뒤 「계속하기」를 누르세요"]);
   }
   if (data.stage === "칸") {
     startLabel("계속하기");

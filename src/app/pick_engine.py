@@ -1045,6 +1045,8 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
                 run.on_n, run.off_n = (n, run.off_n) if after else (run.on_n, n)
                 time.sleep(gripper_io.GRIP_WAIT_S)
                 run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
+                if real:
+                    _note_status(p["root"], robot, "닫은 뒤" if after else "벌린 뒤")
                 _lap(f"그리퍼 기다림 GRIP_WAIT_S={gripper_io.GRIP_WAIT_S}")
         _lap("경유점 끝")
         if stay:  # 같은 사진에 옮길 물건이 더 있다. 홈으로 가지 않고 놓은 자리 위에서 기다린다
@@ -1065,6 +1067,17 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
             gripper.disconnect()
         if robot is not None:
             robot.close()
+
+
+def _note_status(root: Path | None, robot, when: str) -> None:
+    """그리퍼를 여닫은 뒤 로봇이 상태 포트로 보내 준 값을 status_log.jsonl에 적는다. 그리퍼 완료 신호(DI 0~2)가 어떤 이름으로 오는지 찾는 데 쓴다. 받기만 하고, 못 적어도 작업은 그대로 한다."""
+    with contextlib.suppress(Exception):
+        path = _dirs(root)[4] / "status_log.jsonl"
+        if path.exists() and path.stat().st_size > 2_000_000:
+            return
+        data = {k: v[1] for k, v in sorted(dict(robot._latest).items()) if not k.startswith("motion/")}
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"time": datetime.now().strftime("%H:%M:%S"), "when": when, "status": data}, ensure_ascii=False)[:20000] + "\n")
 
 
 def _stop_message(run: _Run, why: str) -> str:

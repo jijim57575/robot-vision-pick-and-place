@@ -489,7 +489,17 @@ class App:
             if self._learn_placed():  # 방금 놓은 물건의 색을 새로 기억했으면 같은 사진으로 다시 판단한다
                 again, stopped = self._run_stages(skip_capture=True)
                 stages = [s for s in stages if s["name"] == "촬영"] + again
-            self._confirm_last()
+            again = self._after_check(self._confirm_last())
+            if again.get("stop"):
+                pick_engine.discard()
+                return {"ok": False, "stage": "놓은 뒤 확인", "reason": again["stop"], "stages": stages}
+            if again.get("item"):  # 같은 사진으로 다시 판단해 그 물건만 고른다
+                (self.root / "vision" / "captures" / "again.json").write_text(json.dumps({"item": again["item"]}), encoding="utf-8")
+                more, stopped = self._run_stages(skip_capture=True)
+                stages = [s for s in stages if s["name"] == "촬영"] + more
+                if stopped:
+                    pick_engine.discard()
+                    return {"ok": False, "stage": "놓은 뒤 확인", "reason": f"{again['why']}. 다시 옮길 수 없어 멈췄습니다: {stopped['reason']}", "stages": stages}
         doubt = self._grip_doubt()
         if doubt:  # 놓은 물건이 사진 어디에도 없으면 아직 물고 있을 수 있다. 그대로 내려가면 다음 물건을 누른다
             pick_engine.discard()
@@ -561,7 +571,7 @@ class App:
 
     def _new_scene(self) -> None:
         """새로 찍기 전에, 앞 사진에만 맞는 기록을 지운다."""
-        for name in ("left_uv.json", "skip_uv.json", "put.json"):
+        for name in ("left_uv.json", "skip_uv.json", "put.json", "again.json"):
             (self.root / "vision" / "captures" / name).unlink(missing_ok=True)
 
     def set_aside_old(self) -> None:
@@ -790,11 +800,38 @@ class App:
         self._doubt_path().unlink(missing_ok=True)
         return {"ok": True, "reason": ""}
 
-    def _confirm_last(self) -> None:
-        """새로 찍은 사진으로 바로 앞에 옮긴 물체가 정한 자리에 있는지 본다. 정확도는 이 확인 결과로 센다."""
-        view = self._view()
+    RETRY = ("집지 못함", "벗어나서 놓임", "칸 밖에 있음")  # 물건이 작업대에 보이므로 그리퍼는 비어 있다. 같은 물건을 한 번만 다시 한다
+
+    def _after_check(self, lost: list[dict]) -> dict:
+        """놓은 뒤 확인에서 담기지 않은 것이 있을 때 할 일. 없으면 빈 dict, 한 번 더면 {"item", "why"}, 멈춰야 하면 {"stop"}."""
+        for run in lost:
+            what = f"{run['item']} → {run['slot']}: {run['reason']}"
+            tries = 0
+            for r in reversed([r for r in self.runs if r["item"] == run["item"] and r["spot"] == run["spot"]]):  # 이 물건을 이 칸에 연달아 실패한 횟수
+                if r["seen"] is not False:
+                    break
+                tries += 1
+            if not run["reason"].startswith(self.RETRY):  # 안 보이거나 무엇인지 모르면 사람이 봐야 한다
+                return {"stop": what}
+            if tries >= 2:
+                return {"stop": f"두 번 해도 담지 못했습니다. {what}"}
+        if len(lost) > 1:
+            return {"stop": "여러 물건을 담지 못했습니다. " + " / ".join(f"{r['item']}: {r['reason']}" for r in lost)}
+        item = lost and next((i["id"] for i in job.load(self.root)["items"] if i["name"] == lost[0]["item"]), None)
+        return {"item": item, "why": f"{lost[0]['item']}: {lost[0]['reason']}"} if item else {}
+
+    def _confirm_last(self) -> list[dict]:
+        """새로 찍은 사진으로 바로 앞에 옮긴 물체가 정한 자리에 있는지 본다. 정확도는 이 확인 결과로 센다. 이번에 담기지 않은 것으로 밝혀진 회를 돌려준다."""
+        view, lost = self._view(), []
         for last in self.runs:  # 한 번 찍고 여러 개를 옮겼으면 모두 이 사진으로 본다
             spot = next((s for s in view.get("spots", []) if s["id"] == last["spot"]), None)
+            if last["ok"] and last["seen"] is None and last["spot"] == "aside":  # 비켜 놓은 물건은 칸이 아니라 작업대 어딘가에 보이면 된다
+                last["seen"] = any(o["name"] == last["item"] for o in view["objects"])
+                if not last["seen"]:
+                    last["reason"] = "사진에 안 보임: 비켜 놓은 물건이 보이지 않습니다. 그리퍼에 남아 있는지 확인하세요"
+                    self._doubt_path().write_text(f"{last['item']}: 비켜 놓은 뒤 보이지 않습니다. 그리퍼가 아직 물고 있을 수 있습니다.", encoding="utf-8")
+                    lost.append(last)
+                continue
             if not last["ok"] or last["seen"] is not None or spot is None or spot["u"] is None:
                 continue
             held = next((o for o in view["objects"] if o["n"] == spot["holds"]), None)
@@ -802,10 +839,12 @@ class App:
             if last["seen"]:
                 continue
             last["reason"] = job.why_missing(view, spot, last, job.Eye(self.root))
+            lost.append(last)
             if self.real:
                 if last["reason"].startswith("사진에 안 보임"):
                     self._doubt_path().write_text(f"{last['item']}: {last['slot']} 칸에도 작업대에도 보이지 않습니다. 그리퍼가 아직 물고 있을 수 있습니다.", encoding="utf-8")
                 last["err"] = self.keep_error("놓은 뒤 확인", f"{last['item']} → {last['slot']}: {last['reason']}")
+        return lost
 
     def get_runs(self, _body: dict) -> dict:
         """앱을 켠 뒤의 결과. done은 로봇이 끝까지 움직인 횟수, right는 다음 사진에서 제자리에 있는 것을 확인한 횟수다."""

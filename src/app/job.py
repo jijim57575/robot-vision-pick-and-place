@@ -506,12 +506,23 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
     sits = lambda o: any(math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM for s in job["spots"])  # noqa: E731
     alone = lambda o: min((math.dist((o["x_mm"], o["y_mm"]), (x["x_mm"], x["y_mm"])) for x in rows if x is not o), default=999.0)  # noqa: E731  막힌 물건이 있으면 가장 떨어져 있는 것부터 해 본다
     ready = sorted((o for o in order if o["state"] == "todo"), key=lambda o: (not sits(o), -alone(o) if skipped else 0, rank.get(o["spot"], 99)))  # 남의 자리를 막고 있는 물건부터 옮기면 뒤 물건이 들어갈 자리가 생긴다
-    chosen, away = (ready[0], None) if ready else step_aside(order, spots, items, floor, depth, eye, root)
+    again = read_again(root)
+    if again:  # 앞에서 담지 못한 물건을 먼저 다시 한다. 다른 물건으로 넘어가지 않는다
+        ready = [o for o in ready if o["item"] == again]
+    chosen, away = (ready[0], None) if ready else (None, None) if again else step_aside(order, spots, items, floor, depth, eye, root)
     dest = away or next(({k: s[k] for k in ("id", "name", "x_mm", "y_mm", "z_mm")} for s in spots if chosen and s["id"] == chosen["spot"]), None)
     if dest and not away and chosen["spot"] in rank:
         dest["turns_deg"] = plan.turns(next(s for s in spots if s["id"] == chosen["spot"]), filled)
     view = {"size": [depth.shape[1], depth.shape[0]], "objects": rows, "spots": spots, "chosen": chosen and chosen["n"], "states": STATES}
     return view, dest
+
+
+def read_again(root: Path) -> str | None:
+    """이 사진에서 먼저 다시 옮겨야 하는 물건 id. 앱이 놓은 뒤 확인에서 적고, 새로 찍으면 비운다."""
+    try:
+        return json.loads((root / "vision" / "captures" / "again.json").read_text(encoding="utf-8"))["item"]
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def put_list(root: Path) -> dict[str, str]:
