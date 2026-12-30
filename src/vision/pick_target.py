@@ -221,6 +221,7 @@ def known_circle(edge: np.ndarray, sizes_px: list[float]) -> tuple[np.ndarray, f
 
 
 HOLE_PX = 15  # 타공판 구멍 하나를 메울 크기. 구멍 간격(약 30 px)보다 작아야 옆 물건과 붙지 않는다
+TAPE_LABEL, TAPE_ROUND_MM, TAPE_ROUND_TOL_MM, TAPE_ROUND_TOP_MM = 2, 43.0, 4.0, 60.0  # AI가 테이프로 본 것이 사진 끝에서 잘렸거나 넓힌 원이 60 mm보다 작으면, 굵기가 테이프나 등록한 물건과 4 mm 안에서 맞아야 믿는다(12/30 칸에 담긴 회색을 54 mm로 봄)
 KNOWN_FIT, KNOWN_ARC_DEG = 0.6, 100.0  # 등록한 굵기의 원으로 볼 조건: 보이는 테두리의 이 비율이 맞고, 이 각도보다 넓게 보인다
 
 
@@ -262,6 +263,8 @@ def whole_round(o: dict, ev: np.ndarray, fx: float, least: float = 1.06, sizes: 
         c = np.linalg.lstsq(np.column_stack([2 * on, np.ones(len(on))]), (on ** 2).sum(1), rcond=None)[0]
         if not cut or arc_deg(on, c[:2]) >= 180:  # 반 바퀴도 안 보이면 굵기를 믿을 수 없다
             middle, r = (float(c[0]), float(c[1])), float(np.sqrt(c[2] + c[0] ** 2 + c[1] ** 2))
+    if middle and o.get("label") == TAPE_LABEL and (cut or 2 * r * o["z_top"] / fx < TAPE_ROUND_TOP_MM) and min(abs(2 * r * o["z_top"] / fx - d) for d in (TAPE_ROUND_MM, *sizes)) > TAPE_ROUND_TOL_MM:  # 그림자까지 넓혀 잰 테이프. 아는 굵기로 다시 맞춘다
+        middle = None
     if middle is None and cut:
         known = known_circle(edge, [d * fx / o["z_top"] for d in sizes])
         if known:

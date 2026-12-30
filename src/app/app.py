@@ -180,6 +180,7 @@ class App:
     def __init__(self, root: Path, real: bool, nooffset: bool = False) -> None:
         self.root, self.real, self.nooffset = Path(root), real, nooffset
         self.lock = threading.Lock()
+        self.ahead: dict | None = None  # 로봇이 나르는 동안 미리 계산한 다음 물건
         self.moved = 0
         self.reuse_scene = False  # 연습: 옮긴 물체를 지운 장면을 다시 검출한다(새로 만들면 물체가 되살아난다)
         self.scene = 0  # 연습 장면 번호. 장면의 목표 물체를 다 옮기면 다음 번호로 넘어간다
@@ -264,8 +265,11 @@ class App:
         speed = float(cfg.get("TRAVEL_MM_S") or 20)
         return {
             "ok": True, "items": sorted(rows, key=lambda r: not r["here"]), "auto": bool(cfg.get("CARRY_AUTO")), "spare_mm": cfg.get("CARRY_SPARE_MM") or pick_engine.CARRY_SPARE_MM, "height_mm": cfg.get("CARRY_MM") or normal,
-            "open_go": bool(cfg.get("OPEN_GO")), "top_mm": top, "now_mm": round(now), "normal_mm": normal, "saved_s": round(4 * (normal - now) / speed, 1), "speed": speed,
+            "open_go": bool(cfg.get("OPEN_GO")), "ahead": self.ahead_on(), "top_mm": top, "now_mm": round(now), "normal_mm": normal, "saved_s": round(4 * (normal - now) / speed, 1), "speed": speed,
         }
+
+    def ahead_on(self) -> bool:
+        return pick_engine.read_settings(self.root).get("AHEAD") is not False
 
     def set_carry(self, body: dict) -> dict:
         """옮길 때 높이 설정을 저장한다. 다음에 만드는 경로부터 쓴다."""
@@ -278,7 +282,7 @@ class App:
                 if not job._num(body[key]) or not low <= body[key] <= high:
                     raise Reply(f"{what}은(는) {low:g}~{high:g} mm로 정하세요.".replace("여유은(는)", "여유는").replace("높이은(는)", "높이는"))
                 cfg[name] = float(body[key])
-        for key, name in (("auto", "CARRY_AUTO"), ("open_go", "OPEN_GO")):
+        for key, name in (("auto", "CARRY_AUTO"), ("open_go", "OPEN_GO"), ("ahead", "AHEAD")):
             if key in body:
                 cfg[name] = body[key] is True
         path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -313,7 +317,8 @@ class App:
                 continue
             if name == "검출":
                 self.target_path = outs[0]
-            self.stage, pick_engine.NOW["where"] = name, ""
+            if not pick_engine.thinking_ahead():  # 미리 계산하는 동안 화면에는 로봇이 하는 일을 보인다
+                self.stage, pick_engine.NOW["where"] = name, ""
             start = time.monotonic()
             reason = self._stage_fast(name, args, outs)  # 상주 프로그램 하나로 촬영·검출·좌표변환
             if reason is None:
@@ -513,10 +518,18 @@ class App:
         return ", ".join(r["id"] for r in readiness.run_all(self.root, self.real, self.nooffset) if r["status"] == "fail")
 
     def prepare(self, body: dict) -> dict:
+        ahead, self.ahead = self.ahead, None
+        if ahead:
+            ahead["thread"].join()
         self.stage, pick_engine.NOW["where"] = "촬영", ""
         pick_engine.discard()  # 새로 찍다가 멈추면 전에 만든 경로가 남아 있지 않게 먼저 버린다
         pick_engine.RUN_ID[0] = datetime.now().strftime("%H%M%S")  # 시간 기록용 회 번호
         os.environ["AUTO_ENTER"] = "1"  # 앱에서 찍을 때는 Enter를 누르지 않는다
+        if ahead and ahead.get("reply") and body.get("same") and pick_engine.away() and not self._grip_doubt():  # 로봇이 앞 물건을 나르는 동안 다 계산해 두었다. 준비 점검은 「동작」 때 한다
+            self.stage_s = {}
+            pick_engine.put_plan(ahead["plan"])
+            pick_engine.timing_log("미리 계산한 것 씀", ahead["seconds"])
+            return {**ahead["reply"], "moved": self.moved}
         t0 = time.monotonic()
         failed = self._failed_checks()
         print(f"[시간] 촬영 전 준비 점검: {time.monotonic() - t0:.2f} s", flush=True)
@@ -570,8 +583,51 @@ class App:
                 self.scene, self.reuse_scene, self.moved = self.scene + 1, False, 0
                 pick_engine.reset_slots(self.root)
             return {"ok": False, "done": finished, "moved": moved, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
+        return self._find_path(stages)
+
+    # ---------- 미리 계산: 로봇이 물건을 나르는 동안 다음 물건의 경로를 만든다 ----------
+
+    def _think_ahead(self, ahead: dict, found: dict, region: np.ndarray, mine: dict | None) -> None:
+        """사진 속 물건을 놓을 자리로 옮겨 그리고 다음 물건을 고른다. 안 되면 아무것도 남기지 않고, 그러면 놓은 뒤에 원래대로 계산한다."""
+        began = time.monotonic()
+        try:
+            self._redraw(found, region, mine)
+            ahead["drawn"] = True
+            stages, stopped = self._run_stages(skip_capture=True)
+            reply = None if stopped else self._find_path(stages)
+            if reply and reply["ok"]:
+                ahead.update(plan=pick_engine.keep_plan(), seconds=time.monotonic() - began, reply=reply)
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            print(f"미리 계산하지 못해 놓은 뒤에 다시 합니다: {e}", flush=True)
+        finally:
+            pick_engine._FROM.clear()
+
+    def settle_ahead(self) -> None:
+        """미리 계산하던 것이 있으면 끝나기를 기다렸다가 버린다. 그 사이에 설정이나 사진이 바뀌면 맞지 않는다."""
+        ahead, self.ahead = self.ahead, None
+        if ahead:
+            ahead["thread"].join()
+            pick_engine.discard()
+
+    def _scene_files(self) -> list[Path]:
+        folder = self.image_path("scene").parent
+        return [self.target_path, *(folder / n for n in ("scene_color.png", "scene_depth.tiff", "target_mask.png", "target.png", "job_view.json", "left_uv.json", "skip_uv.json", "put.json")), self.root / "calibration" / "base_target.json"]
+
+    def _redraw(self, found: dict, region: np.ndarray, mine: dict | None) -> None:
+        """실제 장비에서 사진 한 장으로 이어서 옮길 때: 옮긴 물건을 사진에서도 놓은 자리로 옮긴다."""
+        folder = self.image_path("scene").parent
+        job.move_in_scene(folder, region, found["dest"], self.root)
+        if self.real:
+            gone = _read_json(folder / "left_uv.json") or []
+            (folder / "left_uv.json").write_text(json.dumps([*gone, [found["u"], found["v"]]]), encoding="utf-8")
+            if mine and mine.get("item"):
+                (folder / "put.json").write_text(json.dumps({**job.put_list(self.root), found["dest"]["id"]: mine["item"]}), encoding="utf-8")
+
+    def _find_path(self, stages: list[dict]) -> dict:
+        """검출이 끝난 사진에서 이번에 집을 물건의 경로를 만든다."""
         t0 = time.monotonic()
-        self.stage = "경로"
+        if not pick_engine.thinking_ahead():
+            self.stage = "경로"
         dest = (_read_json(self.target_path) or {}).get("dest") if self.target_path else None
         dest = dest and {**dest, "gap_mm": job.RELEASE_GAP_MM, **self._own_grip()}
         p = self._plan(dest)
@@ -803,31 +859,46 @@ class App:
         seen = self._view()  # 놓은 뒤 확인에서 「그대로 있는지, 굴러갔는지」를 가리려고 집기 전 자리를 적어 둔다
         mine = next((o for o in seen.get("objects", []) if o["n"] == seen.get("chosen")), None)
         others = [[o["x_mm"], o["y_mm"]] for o in seen.get("objects", []) if mine and o is not mine and o["name"] == mine["name"]]
-        out = pick_engine.execute(str(body.get("token") or ""), self.real, self.root, stay)
+        found = _read_json(self.target_path) if self.target_path else None
+        region = cv2.imread(str(self.image_path("mask")), cv2.IMREAD_GRAYSCALE)
+        ahead, before = {}, {}
+        if self.real and stay and found and found.get("dest") and region is not None and self.ahead_on():
+            before = {p: p.read_bytes() for p in self._scene_files() if p.exists()}  # 놓지 못하고 멈추면 사진과 판단을 되돌린다
+
+            def gripped(pose) -> None:
+                pick_engine._FROM["pose"] = pose
+                ahead["thread"] = threading.Thread(target=self._think_ahead, args=(ahead, found, region, mine), name=pick_engine.AHEAD_NAME, daemon=True)
+                ahead["thread"].start()
+        out = pick_engine.execute(str(body.get("token") or ""), self.real, self.root, stay, gripped if before else None)
+        if ahead and out["ok"]:
+            self.ahead = ahead
+        elif ahead:
+            ahead["thread"].join()
+            pick_engine.discard()
+            for p in self._scene_files():
+                p.write_bytes(before[p]) if p in before else p.unlink(missing_ok=True)
         if self.log_demo and out["reason"] != pick_engine.MISMATCH:  # 확인 번호가 틀려 거절된 요청은 회가 아니다
             self._log_demo(out)
         if out["reason"] != pick_engine.MISMATCH:
             self.runs.append({
                 "n": len(self.runs) + 1, "from": mine and [mine["x_mm"], mine["y_mm"]], "others": others,
                 "time": datetime.now().strftime("%H:%M:%S"), "ok": bool(out["ok"]), "slot": (out.get("slot") or {}).get("name", ""),
-                "item": self._item_name(), "spot": (out.get("slot") or {}).get("key"), "seen": None, "seconds": round(sum(self.stage_s.values()) + time.monotonic() - t0, 1), "reason": "" if out["ok"] else out["reason"],
+                "item": (mine or {}).get("name", ""), "spot": (out.get("slot") or {}).get("key"), "seen": None, "seconds": round(sum(self.stage_s.values()) + time.monotonic() - t0, 1), "reason": "" if out["ok"] else out["reason"],
             })
         if self.real and not out["ok"] and "멈췄습니다" in out["reason"] and "첫 이동 전" not in out["reason"]:
             self._doubt_path().write_text("옮기다가 멈췄습니다. 그리퍼가 물건을 물고 있거나 닫혀 있을 수 있습니다.", encoding="utf-8")
         if out["ok"]:
             self.moved += 1
             if not self.real or stay:  # 연습이거나 다음 물건을 이어서 옮길 때: 사진 속 물건도 놓은 자리로 옮긴다
-                found = _read_json(self.target_path) if self.target_path else None
-                if found:
-                    region = cv2.imread(str(self.image_path("mask")), cv2.IMREAD_GRAYSCALE)
+                if ahead:
+                    ahead["thread"].join()  # 거의 늘 이미 끝나 있다
+                    if not ahead.get("drawn"):
+                        self.ahead = None
+                        for p, data in before.items():
+                            p.write_bytes(data)
+                if found and not ahead.get("drawn"):
                     if found.get("dest") and region is not None:
-                        folder = self.image_path("scene").parent
-                        job.move_in_scene(folder, region, found["dest"], self.root)
-                        if self.real:
-                            gone = _read_json(folder / "left_uv.json") or []
-                            (folder / "left_uv.json").write_text(json.dumps([*gone, [found["u"], found["v"]]]), encoding="utf-8")
-                            if mine and mine.get("item"):
-                                (folder / "put.json").write_text(json.dumps({**job.put_list(self.root), found["dest"]["id"]: mine["item"]}), encoding="utf-8")
+                        self._redraw(found, region, mine)
                     else:
                         erase_target(self.target_path.parent, found["u"], found["v"])
                     self.reuse_scene = not self.real
@@ -1146,10 +1217,6 @@ class App:
     def _view(self) -> dict:
         """마지막 사진의 판단(job_view.json). 없으면 빈 dict."""
         return _read_json(job.view_path(self.root, self.real)) or {}
-
-    def _item_name(self) -> str:
-        view = self._view()
-        return next((o["name"] for o in view.get("objects", []) if o["n"] == view.get("chosen")), "")
 
     def _floor(self) -> np.ndarray:
         floor = cv2.imread(str(self.root / "vision" / "captures" / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED)
@@ -2436,6 +2503,8 @@ class Handler(SimpleHTTPRequestHandler):
             return
         reply = None
         try:
+            if locked and func is not App.prepare:
+                self.app.settle_ahead()
             if locked and pick_engine.holding():  # 로봇을 물건 앞에 세워 둔 채 창을 닫을 수 있다. 저장·설정·그리퍼 여닫기는 그대로 되고, 새로 찍거나 움직이는 일만 막는다
                 if func in FROM_HOME:
                     raise Reply("로봇이 물건 앞에 그대로 서 있습니다. 「촬영 대기 자세로 보내기」를 먼저 누르세요.")
