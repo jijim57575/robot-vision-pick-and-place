@@ -571,7 +571,7 @@ class App:
 
     def _new_scene(self) -> None:
         """새로 찍기 전에, 앞 사진에만 맞는 기록을 지운다."""
-        for name in ("left_uv.json", "skip_uv.json", "put.json", "again.json"):
+        for name in ("left_uv.json", "skip_uv.json", "put.json", "again.json", "pick.json"):
             (self.root / "vision" / "captures" / name).unlink(missing_ok=True)
 
     def set_aside_old(self) -> None:
@@ -1248,13 +1248,43 @@ class App:
         item = next((i for i in job.load(self.root)["items"] if i["id"] == self.hold_item), None)
         return {"ok": True, **view, "item": item and item["name"], "grip": self._own_grip(self.hold_item).get("grip") if item else None, "own": bool((item or {}).get("grip")), "saved_depth": (item or {}).get("depth")}
 
+    def hold_look(self, _body: dict) -> dict:
+        """사진을 찍어 알아본 물건 목록을 보여 준다. 로봇은 움직이지 않는다."""
+        failed = self._failed_checks()
+        if failed:
+            raise Reply(f"준비 점검을 통과하지 못한 항목이 있습니다: {failed}")
+        self.look({})
+        view = self._view()
+        return {"ok": True, "size": view.get("size"), "objects": [
+            {"n": o["n"], "name": o["name"], "size": o["size"], "outline": o["outline"], "ok": job.can_hold(o), "why": "" if job.can_hold(o) else "등록하지 않은 물건" if not o["item"] and o["inside"] else job.STATES.get(o["state"], "갈 수 없음")}
+            for o in view.get("objects", [])]}
+
     def hold_start(self, body: dict) -> dict:
-        """찍고, 벌린 채 잡는 높이까지 가서 멈춘다. 물건은 잡지 않는다."""
+        """목록에서 고른 물건(n) 앞으로, 벌린 채 잡는 높이까지 가서 멈춘다. 물건은 잡지 않는다."""
         _confirmed(body)
         self._clear_stop()
-        p = self.prepare({})
+        if self._grip_doubt():
+            raise Reply(self._grip_doubt())
+        o = next((o for o in self._view().get("objects", []) if o["n"] == body.get("n") and job.can_hold(o)), None)
+        if o is None:
+            raise Reply("고른 물건을 찾지 못했습니다. 사진을 다시 찍고 고르세요.")
+        problem = self._wait_pose_problem()
+        if problem:
+            raise Reply(problem)
+        path = self.root / "vision" / "captures" / "pick.json"
+        path.write_text(json.dumps([o["u"], o["v"]]), encoding="utf-8")
+        try:
+            _, stopped = self._run_stages(skip_capture=True)
+            if stopped:
+                raise Reply(stopped["reason"])
+            dest = (_read_json(self.target_path) or {}).get("dest")
+            if not dest:
+                raise Reply("그 물건으로 가는 길을 만들지 못했습니다. 놓을 칸이 하나도 없으면 「물건·칸 설정」에서 먼저 정하세요.")
+            p = self._plan({**dest, "gap_mm": job.RELEASE_GAP_MM, **self._own_grip()})
+        finally:
+            path.unlink(missing_ok=True)
         if not p["ok"]:
-            raise Reply("사진에 옮길 수 있는 물건이 없습니다. 물건을 등록하고 놓을 칸을 정한 뒤 다시 누르세요." if p.get("done") else p["reason"])
+            raise Reply(p["reason"])
         view = self._view()
         self.hold_item = next((o["item"] for o in view.get("objects", []) if o["n"] == view.get("chosen")), None)
         if (self.root / "app" / "STOP_REQUEST").exists():
@@ -2274,10 +2304,10 @@ POST_ROUTES = {
     "/api/restart": App.restart, "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/grip/set": App.set_grip_table, "/api/around/set": App.set_around, "/api/grip/auto": App.grip_auto, "/api/grip/jaw": App.move_jaw, "/api/grip/empty": App.grip_empty, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/photos/upload": App.upload, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order, "/api/orders/delete": App.delete_orders, "/api/orders/again": App.order_again,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/hold/look": App.hold_look, "/api/grip/set": App.set_grip_table, "/api/around/set": App.set_around, "/api/grip/auto": App.grip_auto, "/api/grip/jaw": App.move_jaw, "/api/grip/empty": App.grip_empty, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/photos/upload": App.upload, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order, "/api/orders/delete": App.delete_orders, "/api/orders/again": App.order_again,
 }
 
-FROM_HOME = (App.prepare, App.execute, App.look, App.calib_measure, App.calib_move, App.nudge_home, App.new_floor, App.hold_start, App.auto_shoot, App.auto_move, App.test_gripper)  # 촬영 대기 자세에서 시작하는 일
+FROM_HOME = (App.prepare, App.execute, App.look, App.calib_measure, App.calib_move, App.nudge_home, App.new_floor, App.hold_start, App.hold_look, App.auto_shoot, App.auto_move, App.test_gripper)  # 촬영 대기 자세에서 시작하는 일
 
 
 class Handler(SimpleHTTPRequestHandler):

@@ -511,10 +511,29 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         ready = [o for o in ready if o["item"] == again]
     chosen, away = (ready[0], None) if ready else (None, None) if again else step_aside(order, spots, items, floor, depth, eye, root)
     dest = away or next(({k: s[k] for k in ("id", "name", "x_mm", "y_mm", "z_mm")} for s in spots if chosen and s["id"] == chosen["spot"]), None)
-    if dest and not away and chosen["spot"] in rank:
+    pick = read_pick(root)
+    if pick:  # 「그리퍼 맞추기」에서 사람이 고른 물건. 주문이나 놓을 칸과 상관없이 그 물건 앞으로 간다
+        chosen = min((o for o in rows if can_hold(o)), key=lambda o: math.hypot(o["u"] - pick[0], o["v"] - pick[1]), default=None)
+        chosen = chosen if chosen and math.hypot(chosen["u"] - pick[0], chosen["v"] - pick[1]) < 30 else None
+        at = next((s for s in spots if chosen and s["id"] == chosen["spot"] and s["u"] is not None), None) or next((s for s in spots if s["u"] is not None), None)
+        away, dest = None, chosen and at and {k: at[k] for k in ("id", "name", "x_mm", "y_mm", "z_mm")}
+    if dest and not pick and not away and chosen["spot"] in rank:
         dest["turns_deg"] = plan.turns(next(s for s in spots if s["id"] == chosen["spot"]), filled)
     view = {"size": [depth.shape[1], depth.shape[0]], "objects": rows, "spots": spots, "chosen": chosen and chosen["n"], "states": STATES}
     return view, dest
+
+
+def can_hold(o: dict) -> bool:
+    """「그리퍼 맞추기」에서 그 앞까지 내려갈 수 있는 물건인가."""
+    return bool(o["item"]) and bool(o["inside"]) and not o.get("flat") and o["state"] not in ("size", "close", "shape", "tall", "edge")
+
+
+def read_pick(root: Path) -> list[float] | None:
+    """「그리퍼 맞추기」에서 고른 물건의 사진 위치 [u, v]. 새로 찍거나 다 내려가면 비운다."""
+    try:
+        return json.loads((root / "vision" / "captures" / "pick.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def read_again(root: Path) -> str | None:

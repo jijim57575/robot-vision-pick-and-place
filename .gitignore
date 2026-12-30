@@ -16,6 +16,7 @@ src/app/STOP_REQUEST
 src/app/GRIP_CHECK
 src/app/status_log.jsonl
 src/vision/captures/again.json
+src/vision/captures/pick.json
 src/app/job*.json
 src/calibration/offset_*.json
 src/calibration/robot_2*.json
