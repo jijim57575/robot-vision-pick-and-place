@@ -545,7 +545,7 @@ class App:
 
     def _new_scene(self) -> None:
         """새로 찍기 전에, 앞 사진에만 맞는 기록을 지운다."""
-        for name in ("left_uv.json", "skip_uv.json"):
+        for name in ("left_uv.json", "skip_uv.json", "put.json"):
             (self.root / "vision" / "captures" / name).unlink(missing_ok=True)
 
     def set_aside_old(self) -> None:
@@ -728,6 +728,8 @@ class App:
                         if self.real:
                             gone = _read_json(folder / "left_uv.json") or []
                             (folder / "left_uv.json").write_text(json.dumps([*gone, [found["u"], found["v"]]]), encoding="utf-8")
+                            if mine and mine.get("item"):
+                                (folder / "put.json").write_text(json.dumps({**job.put_list(self.root), found["dest"]["id"]: mine["item"]}), encoding="utf-8")
                     else:
                         erase_target(self.target_path.parent, found["u"], found["v"])
                     self.reuse_scene = not self.real

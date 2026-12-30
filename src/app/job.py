@@ -27,7 +27,7 @@ AT_SPOT_MM = 45.0  # 자리에서 이 안에 있는 물체는 그 자리에 놓�
 CLEAR_MM = 75.0  # 놓을 때 벌린 턱이 닿지 않도록, 자리에서 이 안에 다른 물체가 있으면 쓰지 않는다
 SPOT_GAP_MM = 85.0  # 자리 사이 거리. 실제로 나란히 놓아 본 두 자리가 약 87 mm다
 JAW_CLEAR_MM = 3.0  # 이보다 가까운 자리도, 벌린 턱이 옆 자리 테이프에서 이만큼 떨어지면 쓴다
-JAW_OUT_MM, JAW_HALF_MM, TAPE_R_MM = 63.5, 7.0, 21.5  # 다 벌린 턱의 바깥 끝(지름 111 ÷ 2 + 두께 8), 턱 폭의 반, 테이프 반지름
+JAW_OUT_MM, JAW_HALF_MM, TAPE_R_MM = 46.0, 7.0, 21.5  # 놓을 때 벌린 턱의 바깥 끝(대기 1번 지름 76 ÷ 2 + 두께 8), 턱 폭의 반, 테이프 반지름
 COLUMN_STEP_MM = 74.0  # 세로로 세 칸을 놓을 때 칸 사이 거리. 턱 방향 때문에 세로로는 더 붙일 수 있다
 TAPE_MM = 25.0  # 자리 표시와 「사진 안에 다 보이는가」 검사에 쓰는 반지름
 DRAW_MM = 24.0  # 화면에 그리는 자리 원의 반지름. 테이프(약 22.5 mm)보다 살짝 크다
@@ -172,8 +172,8 @@ def order_now(root: Path = ROOT) -> dict:
         return {}
 
 
-def jaw_room(a: dict, b: dict, root: Path = ROOT) -> float:
-    """자리 a에 놓고 턱을 벌릴 때 자리 b에 있는 테이프까지 남는 거리(mm). 음수면 닿는다."""
+def jaw_room(a: dict, b: dict, root: Path = ROOT, r_mm: float = TAPE_R_MM) -> float:
+    """자리 a에 놓고 턱을 벌릴 때 자리 b에 있는 물건(반지름 r_mm, 기본은 테이프)까지 남는 거리(mm). 음수면 닿는다."""
     try:
         rz = json.loads((root / "calibration" / "robot.json").read_text(encoding="utf-8"))["tool_rotation_deg"][2]
         first = json.loads((root / "settings.json").read_text(encoding="utf-8"))["move_path"]["JAW_OFFSET_FROM_TOOL_X_DEG"]
@@ -183,7 +183,7 @@ def jaw_room(a: dict, b: dict, root: Path = ROOT) -> float:
     for n in range(3):
         t = math.radians(rz + first + 120 * n)
         along, side = dx * math.cos(t) + dy * math.sin(t), -dx * math.sin(t) + dy * math.cos(t)
-        room = min(room, math.hypot(along - min(max(along, 0.0), JAW_OUT_MM), side - min(max(side, -JAW_HALF_MM), JAW_HALF_MM)) - TAPE_R_MM)
+        room = min(room, math.hypot(along - min(max(along, 0.0), JAW_OUT_MM), side - min(max(side, -JAW_HALF_MM), JAW_HALF_MM)) - r_mm)
     return room
 
 
@@ -390,6 +390,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         o.update(item=item and item["id"], name=item["name"] if item else f"모르는 {o['class_name']}", state="", spot=None)
     px = eye.px_per_mm()
     skipped = skip_list(root)
+    put = put_list(root)
     spots = []
     for s in job["spots"]:
         at = eye.spot_pixel(s, floor)
@@ -399,6 +400,10 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
             continue
         row.update(u=round(at[0], 1), v=round(at[1], 1), z_mm=round(at[2], 1))
         here = [o for o in rows if math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < AT_SPOT_MM]
+        if s["id"] in put and here:  # 이 사진으로 옮기기를 시작한 뒤 로봇이 놓은 물건. 사진에는 옮겨 그린 것이라 끝이 잘려 못 알아볼 수 있다
+            o, item = min(here, key=lambda o: math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"]))), items.get(put[s["id"]])
+            if item and o["item"] is None:
+                o.update(item=item["id"], name=item["name"], size=item.get("size") or o["size"])
         for o in here:  # 제자리에 있는 물체만 「놓음」이다. 다른 물체는 자리를 막고 있을 뿐이라 아래에서 따로 판단한다
             if row["item"] and o["item"] == row["item"]:
                 row["holds"], o["spot"], o["state"] = o["n"], s["id"], "placed"
@@ -435,11 +440,14 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         else:
             mine = [s for sid in item["spots"] for s in spots if s["id"] == sid]
             o["state"] = "extra" if want and mine and all(s["id"] in given or s["holds"] is not None for s in mine) else "full"  # 주문한 만큼 이미 담았거나 담을 것이 정해졌으면 남는 물건이다. 칸이 막힌 것과 다르다
+            tight = lambda s: next((t for t in spots if t["id"] != s["id"] and t["holds"] is not None and jaw_room(s, t, root, max((items.get(t["item"]) or {}).get("size", [2 * TAPE_R_MM])[:2]) / 2) < 0), None)  # noqa: E731  놓고 벌릴 때 턱이 닿는 옆 칸
             for s in sorted(mine, key=lambda s: s["x_mm"]):  # 로봇에 가까운 칸부터 채운다. 턱 하나가 +X 쪽으로 벌어져, 먼 칸에 타이어가 먼저 있으면 놓고 벌릴 때 1.5 mm쯤 닿는다. 가까운 칸부터면 4.5 mm 남는다(12/30 계산)
                 near = [x for x in rows if x is not o and x["state"] != "placed" and not in_next(x, s) and math.dist((x["x_mm"], x["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < CLEAR_MM]
                 if near and "block" not in o:
                     o["block"] = [s["name"], near[0]["name"]]  # 칸 옆에 있어 못 놓게 하는 물건. 화면이 이유로 보여 준다
-                if not s["full"] and s["id"] not in given and not near:
+                if not s["full"] and not near and tight(s) and "block" not in o:
+                    o["block"] = [s["name"], f"{tight(s)['name']} 칸의 {items[tight(s)['item']]['name']}"]
+                if not s["full"] and s["id"] not in given and not near and not tight(s):
                     o["state"], o["spot"] = "todo", s["id"]
                     given.add(s["id"])
                     break
@@ -450,6 +458,14 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
     dest = away or next(({k: s[k] for k in ("id", "name", "x_mm", "y_mm", "z_mm")} for s in spots if chosen and s["id"] == chosen["spot"]), None)
     view = {"size": [depth.shape[1], depth.shape[0]], "objects": rows, "spots": spots, "chosen": chosen and chosen["n"], "states": STATES}
     return view, dest
+
+
+def put_list(root: Path) -> dict[str, str]:
+    """지금 사진으로 옮기기를 시작한 뒤 로봇이 놓은 것 {자리 id: 물건 id}. 새로 찍으면 비운다."""
+    try:
+        return json.loads((root / "vision" / "captures" / "put.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def skip_list(root: Path) -> list[dict]:
