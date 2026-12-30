@@ -50,6 +50,9 @@ function drawShop() {
 function drawOrders() {
   if (!work.orders) return;
   const rank = { "작업 중": 0, 대기: 1, 완료: 2, 취소: 3 }, list = [...work.orders.orders].sort((a, b) => rank[a.state] - rank[b.state] || (a.state === "완료" ? b.id.localeCompare(a.id) : a.id.localeCompare(b.id)));
+  const ended = list.filter((o) => ["완료", "취소"].includes(o.state)).length;
+  $("#od-clear").hidden = !ended;
+  $("#od-clear").textContent = `끝난 주문 ${ended}건 지우기`;
   $("#od-list").replaceChildren(...(list.length ? list.slice(0, 40).map((o) => {
     const act = el("span", { className: "act" });
     if (["대기", "작업 중"].includes(o.state)) {
@@ -61,6 +64,16 @@ function drawOrders() {
       });
       first.disabled = off.disabled = state.busy || state.cont;
       act.append(first, off);
+    }
+    if (["완료", "취소"].includes(o.state)) {
+      const again = el("button", { type: "button", className: "btn btn-quiet", textContent: "다시 주문" }), del = el("button", { type: "button", className: "btn btn-quiet", textContent: "지우기" });
+      again.addEventListener("click", async () => { const d = await api("/api/orders/again", { id: o.id }); if (d.ok) { $("#od-say").textContent = `주문 ${d.made.id}을 받았습니다`; await gotOrders(d); opIdle(); } });
+      del.addEventListener("click", async () => {
+        const d = await api("/api/orders/delete", { id: o.id });
+        if (d.ok) await gotOrders(d);
+      });
+      again.disabled = del.disabled = state.busy || state.cont;
+      act.append(again, del);
     }
     return el("li", { className: `s${rank[o.state]}` }, el("header", {}, el("strong", { textContent: o.id }), el("span", { textContent: o.who }), el("em", { textContent: o.state })),
       el("p", {}, ...o.lines.map((l) => { const d = el("span", { className: "dot", title: `${l.spot} ${l.item}` }); d.style.background = colorBy(l.item); return el("span", { className: "line" }, d, `${l.spot} ${l.item}`); })),
@@ -205,6 +218,11 @@ function wireOrder() {
     $("#od-say").textContent = `주문서에서 ${data.count}건을 읽었습니다`;
     await gotOrders(data);
     opIdle();
+  });
+  $("#od-clear").addEventListener("click", async () => {
+    if (!(await confirmDialog("끝난 주문을 목록에서 지웁니다", "완료했거나 취소한 주문만 지웁니다. 기다리는 주문은 그대로 둡니다.", [], "지우기"))) return;
+    const d = await api("/api/orders/delete", { ended: true });
+    if (d.ok) await gotOrders(d);
   });
   $("#od-save").addEventListener("click", async () => { const d = await api("/api/orders/file"); if (d.ok) saveText("orders.csv", d.text); });
   $("#od-form-file").addEventListener("click", () => saveText("order_form.csv", `주문번호,주문자,품목,수량\r\n${work.orders.items.map((i, k) => `${k + 1},홍길동,${i.name},1`).slice(0, 1).join("\r\n")}\r\n`));

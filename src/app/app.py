@@ -66,7 +66,7 @@ PACK_NAME = re.compile(r"(lessons|photos/\d{8})/[0-9_a-z]{1,40}\.(jpg|png|json)"
 BODY_MAX = 64 * 1024
 OBJECT_MM = 3.0  # 연습 장면 지우기: 바닥보다 이만큼 높거나 depth가 빈 픽셀을 물체로 본다
 BORN = time.time_ns()  # 화면이 앱이 다시 켜졌는지 알아보는 번호
-OPEN_SPARE_MM = 14.0  # 덜 벌려도 물건보다 이만큼은 넓어야 한다(양쪽 7 mm)
+WAIT1_MM, WAIT2_MM = 38.0, 43.7  # JRT 대기위치 1번(테이프용)과 2번(굵은 물건용)에 저장한 위치(mm). 2번을 바꾸면 「장비 시험」에도 적는다
 BIG_MM, BIG_GRIP = 53, 2  # 이보다 굵은 물건은 파지위치 2번으로 잡는다. JRT 프로그램의 2번에 타이어용 폭을 저장해 두었다. 「장비 시험」에 파지위치 표를 적으면 그 표를 따른다
 BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
 NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
@@ -504,7 +504,7 @@ class App:
         self.stage = "경로"
         dest = (_read_json(self.target_path) or {}).get("dest") if self.target_path else None
         dest = dest and {**dest, "gap_mm": job.RELEASE_GAP_MM, **self._own_grip()}
-        p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest)
+        p = self._plan(dest)
         for _ in range(3):  # 이미 놓은 물체를 골랐으면 그 물체를 빼고 같은 사진으로 다시 검출
             if p["ok"] or not p["reason"].startswith("@@PLACED") or not self.target_path:
                 break
@@ -532,7 +532,7 @@ class App:
                 if stopped:
                     break
                 dest = (_read_json(self.target_path) or {}).get("dest")
-                p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest and {**dest, "gap_mm": job.RELEASE_GAP_MM, **self._own_grip()})
+                p = self._plan(dest and {**dest, "gap_mm": job.RELEASE_GAP_MM, **self._own_grip()})
                 if p["ok"]:
                     print(f"못 집는 물건은 건너뜁니다: {first['reason'][:120]}", flush=True)
                     stages.append({"name": "경로", "ok": True, "reason": "", "seconds": 0.0})
@@ -543,9 +543,20 @@ class App:
                 p, (base, found) = first, seen
         return {**p, "stage": "" if p["ok"] else "경로", "stages": stages, "target": found, "base": base, "moved": self.moved}
 
+    def _plan(self, dest: dict | None) -> dict:
+        """경로를 만든다. 옆 물건에 안 닿게 손목을 돌려 놓다가 놓는 자리에서 팔이 걸리면, 다음으로 여유가 큰 각도로 다시 만든다."""
+        turns = ((dest or {}).get("turns_deg") or [0])[:4]
+        for turn in turns:
+            p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest and {**dest, "turn_deg": turn})
+            if p["ok"] or not re.search(r"경유점 [456]|놓을 자리|놓을 곳", p["reason"]):
+                break
+        if p["ok"] and turn:
+            print(f"옆 물건에 닿지 않게 손목을 {turn:+d}° 돌려 놓습니다.", flush=True)
+        return p
+
     def _new_scene(self) -> None:
         """새로 찍기 전에, 앞 사진에만 맞는 기록을 지운다."""
-        for name in ("left_uv.json", "skip_uv.json"):
+        for name in ("left_uv.json", "skip_uv.json", "put.json"):
             (self.root / "vision" / "captures" / name).unlink(missing_ok=True)
 
     def set_aside_old(self) -> None:
@@ -728,6 +739,8 @@ class App:
                         if self.real:
                             gone = _read_json(folder / "left_uv.json") or []
                             (folder / "left_uv.json").write_text(json.dumps([*gone, [found["u"], found["v"]]]), encoding="utf-8")
+                            if mine and mine.get("item"):
+                                (folder / "put.json").write_text(json.dumps({**job.put_list(self.root), found["dest"]["id"]: mine["item"]}), encoding="utf-8")
                     else:
                         erase_target(self.target_path.parent, found["u"], found["v"])
                     self.reuse_scene = not self.real
@@ -927,7 +940,21 @@ class App:
     def test_robot(self, _body: dict) -> dict:
         robot_io, limits = self._robot()
         pose, joints = robot_io.read_now(self.real, limits)
-        return {"ok": True, "reason": "로봇 상태를 읽었습니다. 로봇은 움직이지 않았습니다.", "tool_pose": [pose.x_mm, pose.y_mm, pose.z_mm, *pose.rotation_deg], "joints_deg": list(joints)}
+        return {"ok": True, "reason": "로봇 상태를 읽었습니다. 로봇은 움직이지 않았습니다.", "detail": self._status_topics(robot_io, limits), "tool_pose": [pose.x_mm, pose.y_mm, pose.z_mm, *pose.rotation_deg], "joints_deg": list(joints)}
+
+    def _status_topics(self, robot_io, limits) -> str:
+        """로봇이 상태 포트로 보내 주는 값 모두. 그리퍼 완료 신호(DI 0~2)가 펜던트 스크립트를 고치지 않아도 오는지 볼 때 쓴다. 받기만 한다."""
+        if not self.real:
+            return ""
+        try:
+            robot = robot_io._open_real(limits, False)
+        except (robot_io.SafetyError, SystemExit) as e:
+            return str(e)
+        try:
+            time.sleep(1.5)
+            return "\n".join(f"{name}: {json.dumps(value, ensure_ascii=False)[:600]}" for name, (_, value) in sorted(dict(robot._latest).items()))
+        finally:
+            robot.close()
 
     def test_camera(self, _body: dict) -> dict:
         _, folder, args, outs = self.run_all.stage_plan(self.real, self.scene)[0]
@@ -1084,11 +1111,15 @@ class App:
         item = next((i for i in job.load(self.root)["items"] if i["id"] == item_id), {})
         own = {k: item[k] for k in ("grip", "depth") if k in item}
         auto = None if "grip" in own else self._auto_grip(item) or (BIG_GRIP if not self._grip_table() and item.get("class") != 3 and (self._width(item) or 0) > BIG_MM else None)
-        table, closed = _read_json(self.root / "app" / "grip_table.json") or {}, pick_engine._load_gripper_io(self.root).JAW_CLOSED_DIAMETER_MM
-        width = self._width(item) if item else None
-        if job._num(table.get("w2")) and width and closed and closed + table["w2"] >= width + OPEN_SPARE_MM:  # 옆 물건에 걸릴 때만 쓰는, 덜 벌린 폭
-            own["open2_mm"] = closed + table["w2"]
+        thick = item.get("class") != 3 and bool(item) and (self._width(item) or 0) > BIG_MM
+        if item.get("wait", 2 if thick else 1) == 2:  # 굵은 물건은 대기위치 2번으로 더 벌린다. 조금 어긋나도 손가락이 윗면을 누르지 않는다. 「그리퍼 맞추기」에서 저장한 번호가 있으면 그것을 쓴다
+            own["wide_mm"] = self._wide_mm()
         return {**own, **({"grip": auto} if auto else {})}
+
+    def _wide_mm(self) -> float:
+        """대기위치 2번으로 벌렸을 때 턱 안쪽 지름(mm). JRT에 적는 mm는 안쪽 지름과 같은 만큼 바뀐다(12/30 실측 81.5 mm)."""
+        w2 = (_read_json(self.root / "app" / "grip_table.json") or {}).get("w2")
+        return pick_engine._load_gripper_io(self.root).JAW_OPEN_DIAMETER_MM + max(0.0, (w2 if job._num(w2) else WAIT2_MM) - WAIT1_MM)
 
     def _grip_table(self) -> dict[int, float]:
         """JRT 파지위치 1~4번에 저장한 위치(mm). 화면에서 적은 것만 있다."""
@@ -1119,7 +1150,7 @@ class App:
             if v is None:
                 continue
             if not job._num(v) or not 0 <= v <= 76:
-                raise Reply(f"{'대기위치 2번' if n == 'w2' else f'파지위치 {n}번'}은 0~76 mm로 적으세요. 비워 두면 그 번호는 쓰지 않습니다.")
+                raise Reply(f"{'대기위치 2번' if n == 'w2' else f'파지위치 {n}번'}은 0~76 mm로 적으세요. 비워 두면 {'43.7 mm로 봅니다' if n == 'w2' else '그 번호는 쓰지 않습니다'}.")
             made[n] = round(float(v), 2)
         path = self.root / "app" / "grip_table.json"
         path.write_text(json.dumps(made), encoding="utf-8")
@@ -1139,8 +1170,12 @@ class App:
         shut, n = body.get("act") == "close", body.get("grip")
         if body.get("act") not in ("open", "close") or (shut and n not in range(1, 11)):
             raise Reply("모르는 조작입니다.")
+        if not shut and n not in (None, 1, 2):
+            raise Reply("모르는 조작입니다.")
         self._clear_stop()
-        why = pick_engine.jaw(self.root, self.real, n if shut else None)
+        if pick_engine.holding():  # 물건 앞에 서 있는 로봇의 연결을 그대로 쓴다
+            return self.hold_do({"act": body["act"], "value": n or 0})  # 번호를 안 고른 「그리퍼 열기」는 지금 번호 그대로 벌린다
+        why = pick_engine.jaw(self.root, self.real, n if shut else None, 1 if shut else n or 1)
         if why:
             raise Reply(f"그리퍼를 {'닫지' if shut else '벌리지'} 못했습니다: {why}")
         return {"ok": True, "reason": f"파지위치 {n}번 신호({pick_engine.preset_dos(n, self.root)})를 보내고 껐습니다. 닫혔는지 눈으로 확인하세요." if shut else "벌리는 신호를 보내고 껐습니다. 벌어졌는지 눈으로 확인하세요."}
@@ -1170,7 +1205,7 @@ class App:
     def hold_do(self, body: dict) -> dict:
         self._clear_stop()
         act, value = body.get("act"), body.get("value") or 0
-        if act not in ("close", "open", "z", "up") or not job._num(value) or (act == "z" and abs(value) > 5) or (act == "close" and value not in range(1, 11)):
+        if act not in ("close", "open", "z", "up") or not job._num(value) or (act == "z" and abs(value) > 5) or (act == "close" and value not in range(1, 11)) or (act == "open" and value not in (0, 1, 2)):
             raise Reply("모르는 조작입니다.")
         why = pick_engine.hold_do(act, value)
         if why:
@@ -1179,12 +1214,12 @@ class App:
         return {**self.hold_state({}), **sent}
 
     def hold_save(self, body: dict) -> dict:
-        """지금 높이와 고른 파지 번호를 이 물건의 값으로 저장한다."""
+        """지금 높이와 벌린 대기 번호, 고른 파지 번호를 이 물건의 값으로 저장한다."""
         view, work = pick_engine.hold_view(), job.load(self.root)
         item = next((i for i in work["items"] if i["id"] == self.hold_item), None)
         if not view["on"] or item is None or body.get("grip") not in range(1, 11):
             raise Reply("저장할 물건이 없습니다. 처음부터 다시 하세요.")
-        item.update(grip=body["grip"], depth=view["depth"])
+        item.update(grip=body["grip"], depth=view["depth"], wait=view["wait"])
         job.save(job.clean(work, self.root), self.root)
         return self.hold_state({})
 
@@ -1654,6 +1689,20 @@ class App:
             orders.set_now(self.root, None, {})
             self._reassign()
         return self.get_orders({})
+
+    def delete_orders(self, body: dict) -> dict:
+        """주문을 목록에서 지운다. id 하나, 또는 ended면 완료·취소한 주문 모두."""
+        rows = self._orders(lambda: orders.listing(self.root))
+        numbers = [o["id"] for o in rows if o["state"] in (orders.DONE, orders.CANCEL)] if body.get("ended") else [str(body.get("id") or "")]
+        count = self._orders(lambda: orders.remove(self.root, numbers))
+        return {**self.get_orders({}), "count": count}
+
+    def order_again(self, body: dict) -> dict:
+        """같은 물건으로 새 주문을 넣는다."""
+        old = next((o for o in self._orders(lambda: orders.listing(self.root)) if o["id"] == body.get("id")), None)
+        if old is None:
+            raise Reply("그 주문을 찾지 못했습니다.")
+        return self.add_order({"who": old["who"], "names": [x["item"] for x in old["lines"]]})
 
     # ---------- 촬영 자세 옮기기 ----------
 
@@ -2162,8 +2211,10 @@ POST_ROUTES = {
     "/api/restart": App.restart, "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,
-    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/grip/set": App.set_grip_table, "/api/around/set": App.set_around, "/api/grip/auto": App.grip_auto, "/api/grip/jaw": App.move_jaw, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/photos/upload": App.upload, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order,
+    "/api/calib/measure": App.calib_measure, "/api/calib/move": App.calib_move, "/api/calib/save": App.calib_save, "/api/home/nudge": App.nudge_home, "/api/floor/new": App.new_floor, "/api/speed": App.set_speed, "/api/job/column": App.column, "/api/job/add": App.add_items, "/api/hold/start": App.hold_start, "/api/grip/set": App.set_grip_table, "/api/around/set": App.set_around, "/api/grip/auto": App.grip_auto, "/api/grip/jaw": App.move_jaw, "/api/hold/do": App.hold_do, "/api/hold/save": App.hold_save, "/api/auto/shoot": App.auto_shoot, "/api/auto/move": App.auto_move, "/api/photos/upload": App.upload, "/api/learn/start": App.learn_start, "/api/learn/stop": App.learn_stop, "/api/orders/add": App.add_order, "/api/orders/import": App.import_orders, "/api/orders/start": App.start_order, "/api/orders/finish": App.finish_order, "/api/orders/cancel": App.cancel_order, "/api/orders/delete": App.delete_orders, "/api/orders/again": App.order_again,
 }
+
+FROM_HOME = (App.prepare, App.execute, App.look, App.calib_measure, App.calib_move, App.nudge_home, App.new_floor, App.hold_start, App.auto_shoot, App.auto_move, App.test_gripper)  # 촬영 대기 자세에서 시작하는 일
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -2206,8 +2257,11 @@ class Handler(SimpleHTTPRequestHandler):
             return
         reply = None
         try:
-            if locked and pick_engine.holding() and func not in (App.hold_do, App.hold_save):  # 그리퍼가 물건을 둘러싸고 서 있는 동안 다른 동작을 시작하지 않는다
-                raise Reply("그리퍼를 벌린 채 물건 앞에 멈춰 있습니다. 「그리퍼 맞추기」에서 「벌리고 촬영 대기 자세로」를 먼저 누르세요.")
+            if locked and pick_engine.holding():  # 로봇을 물건 앞에 세워 둔 채 창을 닫을 수 있다. 저장·설정·그리퍼 여닫기는 그대로 되고, 새로 찍거나 움직이는 일만 막는다
+                if func in FROM_HOME:
+                    raise Reply("로봇이 물건 앞에 그대로 서 있습니다. 「촬영 대기 자세로 보내기」를 먼저 누르세요.")
+                if func is App.go_home:
+                    pick_engine.hold_leave()
             reply = (200, func(self.app, body))
         except Reply as e:
             reply = (e.status, {"ok": False, "reason": e.reason})

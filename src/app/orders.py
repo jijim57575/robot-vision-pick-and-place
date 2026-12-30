@@ -1,7 +1,7 @@
 """주문서: 「주문하기」 화면에서 받은 주문을 orders/orders.csv에 적고, 그 파일을 읽어 로봇이 할 일(order_now.json)을 만든다.
 
 - 한 줄이 물건 하나다. 엑셀로 열어 고치거나 줄을 더한 뒤 저장하면 다음에 읽을 때 그대로 반영한다
-- 상태: 대기 → 작업 중 → 완료. 취소한 주문도 지우지 않고 「취소」로 남긴다
+- 상태: 대기 → 작업 중 → 완료. 취소한 주문은 「취소」로 남고, 화면에서 「지우기」를 누르면 목록에서 빠져 orders/deleted.csv로 옮겨진다
 - 「완료」는 로봇이 다 움직인 때가 아니라, 마지막 사진에서 모든 칸에 맞는 물건이 보일 때 적는다
 
 실행: 단독 실행 없음. app.py가 쓴다
@@ -97,7 +97,7 @@ def add(root: Path, who: str, names: list[str], spots: list[str], known: list[st
         raise OrderError(f"한 번에 {len(spots)}개까지 주문할 수 있습니다(놓을 칸이 {len(spots)}개).")
     rows, now = read(root), datetime.now()
     day = f"{now:%m%d}-"
-    last = max((int(r["주문번호"][5:]) for r in rows if r["주문번호"].startswith(day) and r["주문번호"][5:].isdigit()), default=0)
+    last = max((int(r["주문번호"][5:]) for r in [*rows, *_deleted(root)] if r["주문번호"].startswith(day) and r["주문번호"][5:].isdigit()), default=0)
     number = f"{day}{last + 1:03d}"
     rows += [{"주문번호": number, "주문시각": f"{now:%Y-%m-%d %H:%M:%S}", "주문자": _safe(who) or "손님", "칸": s, "품목": n, "상태": WAIT, "완료시각": "", "걸린시간(초)": ""} for s, n in zip(spots, names)]
     write(root, rows)
@@ -135,6 +135,25 @@ def mark(root: Path, number: str, state: str, seconds: float | None = None) -> N
             r["완료시각"] = f"{datetime.now():%Y-%m-%d %H:%M:%S}" if state == DONE else ""
             r["걸린시간(초)"] = f"{seconds:.0f}" if state == DONE and seconds else ""
     write(root, rows)
+
+
+def _deleted(root: Path) -> list[dict]:
+    path = _path(root).with_name("deleted.csv")
+    return parse(path.read_text(encoding="utf-8-sig")) if path.exists() else []
+
+
+@_one_at_a_time
+def remove(root: Path, numbers: list[str]) -> int:
+    """주문을 목록에서 지운다. 지운 줄은 deleted.csv에 남겨 되찾을 수 있다. 작업 중인 주문은 지우지 않는다. 지운 주문 수를 돌려준다."""
+    rows, gone = read(root), set(numbers)
+    out = [r for r in rows if r["주문번호"] in gone]
+    if any(r["상태"] == DOING for r in out):
+        raise OrderError("작업 중인 주문은 지울 수 없습니다. 먼저 「취소」를 누르세요.")
+    if not out:
+        raise OrderError("지울 주문이 없습니다.")
+    _path(root).with_name("deleted.csv").write_text("\ufeff" + dump([*_deleted(root), *out]), encoding="utf-8", newline="")
+    write(root, [r for r in rows if r["주문번호"] not in gone])
+    return len({r["주문번호"] for r in out})
 
 
 def set_now(root: Path, order: dict | None, job: dict, fresh: bool = True) -> None:
