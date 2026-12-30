@@ -1192,6 +1192,10 @@ def check_grip(root: Path | None, robot, when: str, opened: bool = False, again=
         again()
         when += ", 한 번 더 보냄"
         got = read(0, OPEN_DONE_S)
+    if when == "닫은 뒤":  # 제대로 물었어도 JRT에 저장한 위치까지 눌리면 「잡기 실패」가 온다(12/30 15:48 타이어). 못 집었으면 놓은 뒤 사진에서 가려 한 번 더 집으므로 여기서 멈추지 않는다
+        if got and got[2]:
+            print("그리퍼가 「잡기 실패」 신호를 보냈지만 계속합니다. 잘 물었는데도 이러면 JRT 파지위치 값을 더 작게 저장하세요.", flush=True)
+        return ""
     if got and got[2] and not got[0]:
         return f"그리퍼가 오류를 보냈습니다({when}). 제대로 여닫히지 않았습니다."
     if opened and got and not got[0]:

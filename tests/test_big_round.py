@@ -153,6 +153,15 @@ class GripSignals(unittest.TestCase):
         self.assertEqual(self.said([1, 0, 0], True), "")
         self.assertIn("벌어졌다는 신호", self.said([0, 0, 0], True))
 
+    def test_grip_fail_signal_does_not_stop(self) -> None:
+        """잘 물고도 「잡기 실패」가 올 수 있다. 닫은 뒤에는 멈추지 않는다."""
+        class Robot:
+            def status(self, topic: str) -> dict:
+                return {"input": [0, 0, 1, 0, 0, 0, 0, 0], "output": [0, 0, 0, 1]}
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "app").mkdir()
+            self.assertEqual(pick_engine.check_grip(Path(tmp), Robot(), "닫은 뒤"), "")
+
     def test_open_is_sent_once_more(self) -> None:
         """오류가 켜져 있으면 벌리는 신호를 한 번 더 보내고, 그때 벌어지면 그대로 간다."""
         old, pick_engine.OPEN_DONE_S = pick_engine.OPEN_DONE_S, 0.0

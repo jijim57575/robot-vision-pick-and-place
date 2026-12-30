@@ -69,6 +69,9 @@ function notice(box, kind, title, body = "", detail = "") {
   box.className = `notice ${kind}`;
   box.tabIndex = -1;
   box.replaceChildren(icon(STATUS_ICON[kind]), el("p", { className: "notice-title", textContent: title }));
+  const shut = el("button", { type: "button", className: "btn btn-quiet notice-shut", textContent: "닫기" });
+  shut.addEventListener("click", () => { box.hidden = true; });
+  box.append(shut);
   if (body) box.append(el("p", { className: "notice-body", textContent: body }));
   if (detail) box.append(el("details", {}, el("summary", { textContent: "자세히 (오류 원문)" }), el("pre", { textContent: detail })));
   box.hidden = false;
