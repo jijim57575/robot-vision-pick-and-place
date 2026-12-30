@@ -116,13 +116,13 @@ class GripDoubt(unittest.TestCase):
 class GripSignals(unittest.TestCase):
     """그리퍼가 DI로 보내는 오류를 읽는다."""
 
-    def said(self, di: list[int]) -> str:
+    def said(self, di: list[int], opened: bool = False) -> str:
         class Robot:
             def status(self, topic: str) -> dict:
                 return {"input": di + [0] * 5, "output": [1, 0, 0, 0, 0, 0, 0, 0]}
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "app").mkdir()
-            why = pick_engine.check_grip(Path(tmp), Robot(), "놓은 뒤")
+            why = pick_engine.check_grip(Path(tmp), Robot(), "놓은 뒤", opened)
             self.assertIn("DI", (Path(tmp) / "app" / "status_log.jsonl").read_text(encoding="utf-8"))
             return why
 
@@ -132,6 +132,12 @@ class GripSignals(unittest.TestCase):
     def test_no_error(self) -> None:
         for di in ([1, 0, 0], [0, 1, 0], [0, 0, 0]):
             self.assertEqual(self.said(di), "")
+
+    def test_open_needs_done_signal(self) -> None:
+        old, pick_engine.OPEN_DONE_S = pick_engine.OPEN_DONE_S, 0.0
+        self.addCleanup(setattr, pick_engine, "OPEN_DONE_S", old)
+        self.assertEqual(self.said([1, 0, 0], True), "")
+        self.assertIn("벌어졌다는 신호", self.said([0, 0, 0], True))
 
     def test_unknown_robot(self) -> None:
         self.assertIsNone(pick_engine.grip_signals(object()))

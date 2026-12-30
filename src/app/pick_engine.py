@@ -283,7 +283,7 @@ def jaw(root: Path | None, real: bool, preset: int | None = None, wait: int | No
                 gripper.grip()
             time.sleep(gripper_wait_s(root))
             if real:
-                JAW_SAID[0] = check_grip(root, robot, f"장비 시험 {f'파지 {preset}번' if preset else f'대기 {wait or gripper_io_wait(root)}번'}") or say_grip(robot)
+                JAW_SAID[0] = check_grip(root, robot, f"장비 시험 {f'파지 {preset}번' if preset else f'대기 {wait or gripper_io_wait(root)}번'}", not preset) or say_grip(robot)
         if hasattr(gripper, "_send"):
             gripper._send((0, 0, 0, 0))  # 켜 둔 신호가 있으면 JRT 프로그램의 조작이 먹지 않는다
     except (robot_io.SafetyError, SystemExit) as e:
@@ -1047,7 +1047,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
             free = n >= move_path.PLACE_FROM
             if n == 2 and real:  # 사진을 찍느라 다물었던 그리퍼가 다 벌어진 다음에 내려간다
                 time.sleep(max(0.0, gripper_io.JEGK_MOVE_S + TUCK_SPARE_S - (time.monotonic() - opened)))
-                bad = check_grip(p["root"], robot, "내려가기 전 벌린 뒤")
+                bad = check_grip(p["root"], robot, "내려가기 전 벌린 뒤", True)
                 if bad:
                     raise robot_io.SafetyError(bad)
             if n in steps and speed > SLOW_MM_S:  # 집기와 놓기 직전 SLOW_LAST_MM는 천천히 내려간다
@@ -1067,7 +1067,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
                 time.sleep(gripper_io.GRIP_WAIT_S)
                 run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
                 if real:
-                    bad = check_grip(p["root"], robot, "닫은 뒤" if after else "놓은 뒤")
+                    bad = check_grip(p["root"], robot, "닫은 뒤" if after else "놓은 뒤", not after)
                     if bad:
                         raise robot_io.SafetyError(bad)
                 _lap(f"그리퍼 기다림 GRIP_WAIT_S={gripper_io.GRIP_WAIT_S}")
@@ -1092,7 +1092,7 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
             robot.close()
 
 
-GRIP_DI = ("대기 완료", "파지 완료", "오류")  # 그리퍼가 DI 0~2로 보내는 신호. 선 이름 IN-1~3과 그리퍼 앞면 불의 순서로 짝지었다. 12/30 14:06 테이프를 못 놓았을 때 DI 2가 켜진 것만 실제로 확인했다
+GRIP_DI = ("대기 완료", "파지 완료", "오류")  # 그리퍼가 DI 0~2로 보내는 신호. 선 이름 IN-1~3과 그리퍼 앞면 불의 순서로 짝지었다. 실제 로봇에서 12/30 14:06 못 놓았을 때 DI 2가, 14:18~14:19 제대로 벌어졌을 때 DI 0이 켜졌다. DI 1은 닫은 뒤에도 켜지지 않아 아직 모른다
 
 
 def grip_signals(robot) -> list[int] | None:
@@ -1103,14 +1103,24 @@ def grip_signals(robot) -> list[int] | None:
         return None
 
 
-def check_grip(root: Path | None, robot, when: str) -> str:
-    """여닫은 뒤 그리퍼 신호를 status_log.jsonl에 적고, 오류를 보내고 있으면 이유를 돌려준다."""
-    got = grip_signals(robot)
+OPEN_DONE_S = 2.0  # 벌린 뒤 「대기 완료」가 안 오면 이만큼 더 기다린다(s)
+
+
+def check_grip(root: Path | None, robot, when: str, opened: bool = False) -> str:
+    """여닫은 뒤 그리퍼 신호를 status_log.jsonl에 적고, 오류거나 벌린 뒤(opened) 「대기 완료」가 안 오면 이유를 돌려준다."""
+    got, until = grip_signals(robot), time.monotonic() + OPEN_DONE_S
+    while opened and got and not got[0] and not got[2] and time.monotonic() < until:
+        time.sleep(0.1)
+        got = grip_signals(robot)
     with contextlib.suppress(Exception):
         now = {"time": datetime.now().strftime("%m-%d %H:%M:%S"), "when": when, "DI": got, "DO": robot.status("monitor/io/digital")["output"][:4]}
         with (_dirs(root)[4] / "status_log.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(now, ensure_ascii=False) + "\n")
-    return f"그리퍼가 오류를 보냈습니다({when}). 제대로 여닫히지 않았습니다." if got and got[2] and not got[0] else ""
+    if got and got[2] and not got[0]:
+        return f"그리퍼가 오류를 보냈습니다({when}). 제대로 여닫히지 않았습니다."
+    if opened and got and not got[0]:
+        return f"그리퍼가 벌어졌다는 신호를 보내지 않았습니다({when})."
+    return ""
 
 
 def _stop_message(run: _Run, why: str) -> str:
