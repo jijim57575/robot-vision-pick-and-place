@@ -1222,11 +1222,18 @@ class App:
         """그리퍼만 열거나 닫는다. act는 open 또는 close, close면 grip이 파지 위치 번호다."""
         _confirmed(body)
         shut, n = body.get("act") == "close", body.get("grip")
-        if body.get("act") not in ("open", "close") or (shut and n not in range(1, 11)):
+        if body.get("act") not in ("open", "close", "off") or (shut and n not in range(1, 11)):
             raise Reply("모르는 조작입니다.")
         if not shut and n not in (None, 1, 2):
             raise Reply("모르는 조작입니다.")
         self._clear_stop()
+        if body["act"] == "off":
+            if pick_engine.holding():
+                raise Reply("잡기 직전에 멈춰 있을 때는 이미 신호가 모두 꺼져 있습니다.")
+            why = pick_engine.jaw(self.root, self.real, off=True)
+            if why:
+                raise Reply(f"신호를 끄지 못했습니다: {why}")
+            return {"ok": True, "reason": "그리퍼 신호 4개를 모두 껐습니다. 이제 JRT 프로그램으로 움직일 수 있습니다."}
         if pick_engine.holding():  # 물건 앞에 서 있는 로봇의 연결을 그대로 쓴다
             return self.hold_do({"act": body["act"], "value": n or 0})  # 번호를 안 고른 「그리퍼 열기」는 지금 번호 그대로 벌린다
         why = pick_engine.jaw(self.root, self.real, n if shut else None, None if shut else n)

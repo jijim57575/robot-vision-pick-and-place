@@ -104,6 +104,11 @@ async function moveJaw(act, wait = 1) {
   if (d.ok) opIdle();
   else opResult("fail", ...cause(d.reason, `그리퍼 ${what}를 못 했습니다`), d.reason || "");
 }
+$("#jaw-off").addEventListener("click", async () => {
+  if (state.busy || state.cont) return;
+  const d = await busy("그리퍼 신호 끄는 중", () => api("/api/grip/jaw", { act: "off", confirm: true, estop_ok: true }));
+  notice($("#test-notice"), d.ok ? "ok" : "fail", d.ok ? "그리퍼 신호를 껐습니다" : "그리퍼 신호를 끄지 못했습니다", d.reason || "", d.detail || "");
+});
 $("#jaw-grip").replaceChildren(...Array.from({ length: 4 }, (_, i) => el("option", { value: i + 1, textContent: `${i + 1}번` })));
 $("#jaw-close").addEventListener("click", () => moveJaw("close"));
 document.querySelectorAll("[data-loosen]").forEach((b) => b.addEventListener("click", () => moveJaw("open", b.closest("li") ? Number($("#jaw-wait").value) : null)));
