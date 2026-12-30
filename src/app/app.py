@@ -902,6 +902,23 @@ class App:
         pick_engine.give_back(robot, self.real)
         return {"ok": True, "reason": "촬영 대기 자세에 도착했습니다."}
 
+    def restart(self, body: dict) -> dict:
+        """하던 일을 처음부터 다시 할 수 있게 한다. 촬영 대기 자세로 보내고, 앞 사진과 앞에서 옮긴 기록에 기대던 판단을 지운다. 주문은 그대로 두고 빈 칸부터 다시 센다. 물건은 집지 않는다."""
+        _confirmed(body)
+        self._clear_stop()
+        if pick_engine.holding():
+            pick_engine.hold_leave()
+        self.go_home(body)
+        pick_engine.discard()
+        self._new_scene()
+        for r in self.runs:  # 「작업 기록」에는 남기고, 놓은 뒤 확인과 실패 횟수에서는 뺀다
+            r["spot"] = None
+        path, now = self.root / "app" / "order_now.json", job.order_now(self.root)
+        if now.get("id"):
+            path.write_text(json.dumps({**now, "fresh": True}, ensure_ascii=False), encoding="utf-8")
+        self._reassign()
+        return {**self.get_orders({}), "reason": "촬영 대기 자세에 도착했습니다. 칸을 비우고 「시작」을 누르세요."}
+
     # 화면에서 목표 클래스(vision pick_target.py의 TARGET)를 바꾼다. 다음 「촬영」부터 쓴다
     TARGET_NAMES: ClassVar[dict[int, str]] = {1: "캐릭터", 2: "테이프", 3: "타이레놀"}
 
@@ -2307,7 +2324,7 @@ GET_ROUTES = {
 }
 POST_ROUTES = {
     "/api/errors/fix": App.fix_error,
-    "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home,
+    "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home, "/api/job/restart": App.restart,
     "/api/restart": App.restart, "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
     "/api/job/save": App.save_job, "/api/job/reset": App.reset_job, "/api/job/spot": App.new_spot, "/api/job/look": App.look,

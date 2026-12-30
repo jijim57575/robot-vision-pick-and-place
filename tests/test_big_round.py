@@ -153,6 +153,25 @@ class GripSignals(unittest.TestCase):
         self.assertEqual(self.said([1, 0, 0], True), "")
         self.assertIn("벌어졌다는 신호", self.said([0, 0, 0], True))
 
+    def test_open_is_sent_once_more(self) -> None:
+        """오류가 켜져 있으면 벌리는 신호를 한 번 더 보내고, 그때 벌어지면 그대로 간다."""
+        old, pick_engine.OPEN_DONE_S = pick_engine.OPEN_DONE_S, 0.0
+        self.addCleanup(setattr, pick_engine, "OPEN_DONE_S", old)
+        for after, said in (([1, 0, 0], ""), ([0, 0, 1], "한 번 더 보냄")):
+            state = {"di": [0, 0, 1], "sent": 0}
+
+            class Robot:
+                def status(self, topic: str) -> dict:
+                    return {"input": state["di"] + [0] * 5, "output": [1, 0, 0, 0]}
+
+            def again() -> None:
+                state.update(di=after, sent=state["sent"] + 1)
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "app").mkdir()
+                why = pick_engine.check_grip(Path(tmp), Robot(), "내려가기 전 벌린 뒤", True, again)
+            self.assertEqual(state["sent"], 1)
+            self.assertTrue(said in why if said else why == "")
+
     def test_unknown_robot(self) -> None:
         self.assertIsNone(pick_engine.grip_signals(object()))
 

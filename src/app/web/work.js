@@ -880,6 +880,7 @@ function whyCell(r) {
 function wireWork() {
   for (const id of ["#app-stop", "#op-stop"]) $(id).addEventListener("click", stop);
   $("#op-start").addEventListener("click", startWork);
+  $("#op-restart").addEventListener("click", restartWork);
   $("#op-more").addEventListener("click", () => confirmDialog("엔지니어에게 보여 줄 내용", work.detail, [], "닫기"));
   document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
   document.querySelectorAll("[data-sub]").forEach((b) => b.addEventListener("click", () => showSub(b.dataset.sub)));

@@ -105,7 +105,7 @@ th { background: none; color: var(--ink-2); font-weight: 400; } th, td { border-
 
 .btn, .subtabs button, .speed, .count span, .count strong { white-space: nowrap; }
 .ph-body svg:empty { background: var(--ground); }
-.op-more { display: grid; grid-template-columns: 1.45fr 1fr; } .op-more .btn { padding: 0 0.3rem; font-size: 0.95rem; } .op-more .btn + .btn { border-left-width: 1px; }
+.op-more { display: grid; grid-template-columns: 1.5fr 1fr 1.1fr; } .op-more .btn { padding: 0 0.3rem; font-size: 0.95rem; } .op-more .btn + .btn { border-left-width: 1px; }
 #sub-test .tests { gap: 0.3rem; margin: 0.5rem 0; } .jaw-pick select { min-height: 2rem; font: inherit; margin-right: 0.6rem; } #test-notice { margin: 0.4rem 0; } .grip-form { margin-top: 0.8rem; padding-top: 1rem; border-top: 1px solid var(--line); } .grip-form p { margin: 0.3rem 0 0.6rem; } .grip-in { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: center; } .grip-in label { display: flex; align-items: center; gap: 0.4rem; } .grip-in input { width: 5.5rem; min-height: 2.5rem; padding: 0 0.5rem; font: inherit; } #hold-how { font-style: normal; color: var(--ink-2); }
 #alarm { left: 13.5rem; top: 0; transform: none; width: auto; right: 0; border-radius: 0; box-shadow: none; background: var(--red); } #alarm button { border-width: 1px; border-radius: 0; }
 

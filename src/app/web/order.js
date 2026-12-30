@@ -173,6 +173,21 @@ async function closeOrder() {
 }
 
 /** 작업자 「시작」: 주문이 있으면 주문서대로, 없으면 물건마다 정한 자리로 나눈다. */
+/** 하던 일을 버리고 촬영 대기 자세에서 다시 시작할 수 있게 한다. 주문은 남는다. */
+async function restartWork() {
+  if (state.busy || state.cont) return;
+  const now = ordersNow();
+  if (!(await confirmDialog("처음부터 다시 합니다", now ? `주문 ${now.id}을 첫 물건부터 다시 담습니다. 로봇은 촬영 대기 자세로 갑니다.` : "로봇이 촬영 대기 자세로 갑니다.", ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "그리퍼가 물건을 물고 있지 않습니다"], "촬영 대기 자세로 보내기"))) return;
+  const d = await busy("촬영 대기 자세로 가는 중", () => api("/api/job/restart", { confirm: true, estop_ok: true }));
+  if (!d.ok) return opResult("fail", "처음으로 돌아가지 못했습니다", [d.reason || ""], d.detail || "");
+  Object.assign(work, { startText: "", began: 0, ended: 0, done: 0, all: 0, finished: null, firstRun: Math.max(0, ...(work.runs || []).map((r) => r.n)) });
+  state.opResult = false;
+  await gotOrders(d);
+  resetStages();
+  drawList();
+  opShow("ok", "처음부터 할 수 있습니다", ["칸에 놓인 물건을 왼쪽으로 옮기세요", "「처음부터 시작」을 누르세요"]);
+  startLabel("처음부터 시작");
+}
 async function startWork() {
   state.opResult = false;
   work.finished = null;
