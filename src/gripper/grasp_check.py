@@ -152,6 +152,9 @@ def blocked_jaws(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: f
     return found
 
 
+NOTHING = "닿는 것이 없습니다"  # blocked_paths가 닫히는 길에 물체가 안 보일 때 쓰는 말
+
+
 def blocked_paths(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: float, grip_z_mm: float, jaw0_deg: float, open_d: float, width: float, closed_d: float) -> list[str]:
     """턱마다 닫히는 길(가운데에서 closed_d ÷ 2부터 open_d ÷ 2까지, 폭은 턱 폭)을 보고, 목표 물체에 먼저 닿지 않는 턱의 설명을 모아 돌려준다.
 
@@ -223,9 +226,10 @@ def draw_view(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: floa
     return np.vstack([head, img])
 
 
-def check(code_dir: Path, x_mm: float, y_mm: float, grip_z_mm: float, jaw0_deg: float, open_d: float | None, thick: float | None, width: float | None, closed_d: float | None) -> str:
+def check(code_dir: Path, x_mm: float, y_mm: float, grip_z_mm: float, jaw0_deg: float, open_d: float | None, thick: float | None, width: float | None, closed_d: float | None, standing: bool = False) -> str:
     """세 턱 자리가 비었고 세 턱 모두 닫히면서 목표 물체에 먼저 닿으면 화면에 낼 한 줄을 돌려주고, 아니면 SystemExit.
 
+    standing이면 집지 않고 앞에 서 보기만 한다. 사진 밖이라 닫히는 길에 물체가 안 보이는 것은 막지 않는다. 턱이 내려갈 자리는 그대로 본다.
     open_d, thick, width, closed_d는 gripper_io.py의 JAW_OPEN_DIAMETER_MM, JAW_THICK_MM, JAW_WIDTH_MM, JAW_CLOSED_DIAMETER_MM이다.
 
     어느 쪽이든 위에서 본 그림을 code_dir/gripper/captures/grasp_check.png에 남긴다."""
@@ -234,6 +238,8 @@ def check(code_dir: Path, x_mm: float, y_mm: float, grip_z_mm: float, jaw0_deg: 
     points, in_target = scene_points(code_dir)
     found = blocked_jaws(points, in_target, x_mm, y_mm, grip_z_mm, jaw0_deg, open_d, thick, width)
     paths = blocked_paths(points, in_target, x_mm, y_mm, grip_z_mm, jaw0_deg, open_d, width, closed_d)
+    if standing:
+        paths = [p for p in paths if NOTHING not in p]
     view = code_dir / "gripper" / "captures" / "grasp_check.png"
     view.parent.mkdir(parents=True, exist_ok=True)
     cv2.imencode(".png", draw_view(points, in_target, x_mm, y_mm, grip_z_mm, jaw0_deg, open_d, thick, width, found, closed_d, paths))[1].tofile(view)  # cv2.imwrite는 한글이 든 경로에 못 쓴다

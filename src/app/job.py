@@ -525,7 +525,18 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
 
 def can_hold(o: dict) -> bool:
     """「그리퍼 맞추기」에서 그 앞까지 내려갈 수 있는 물건인가."""
-    return bool(o["item"]) and bool(o["inside"]) and not o.get("flat") and o["state"] not in ("size", "close", "shape", "tall", "edge")
+    return bool(o["item"]) and (bool(o["inside"]) or circle_seen(o)) and not o.get("flat") and o["state"] not in ("size", "close", "shape", "tall")
+
+
+HOLD_CUT_MAX = 0.4  # 앞에 서 보기만 할 때는 원으로 맞춘 물건이 지름의 이만큼까지 사진 밖으로 나가도 된다
+
+
+def circle_seen(o: dict, size: tuple[int, int] = (1280, 1024)) -> bool:
+    """칸에 놓여 사진 끝에서 잘렸지만 원으로 맞춰 가운데를 아는 물건인가. 외곽선이 사진 밖까지 이어진 온전한 원이면 맞춘 것이고, 사진 끝에서 끊겼으면 가운데를 모르는 것이다."""
+    xs, ys = zip(*o["outline"])
+    w, h = max(xs) - min(xs), max(ys) - min(ys)
+    out = max(-min(xs), -min(ys), max(xs) - size[0], max(ys) - size[1])
+    return 0 < out <= HOLD_CUT_MAX * max(w, h) and abs(w - h) < 0.05 * max(w, h)
 
 
 def read_pick(root: Path) -> list[float] | None:

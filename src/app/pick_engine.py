@@ -745,12 +745,12 @@ def _lower_for_grip(root: Path | None, real: bool, settings: dict, name: str, ta
     return checks.lower_to_depth(path, {GRIP_AT: target["z_mm"], RELEASE_AT: checks.release_top(target["z_mm"], spot["z_mm"])}, depth), depth
 
 
-def _grasp_check(root: Path | None, move_path: ModuleType, raw: dict, path: list[tuple]) -> None:
+def _grasp_check(root: Path | None, move_path: ModuleType, raw: dict, path: list[tuple], standing: bool = False) -> None:
     """gripper grasp_check.py로 세 턱이 내려갈 자리를 vision 장면 depth에서 본다. 걸리면 SystemExit. 턱 자리는 보정 전 물체 자리(raw)에서 본다."""
     jaw = _load_gripper_io(root)
     grip = path[GRIP_AT - 1][1]
     jaw0_deg = grip.rotation_deg[2] + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
-    _load_grasp_check(root).check(_dirs(root)[0], raw["x_mm"], raw["y_mm"], grip.z_mm, jaw0_deg, jaw.JAW_OPEN_DIAMETER_MM, jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM, jaw.JAW_CLOSED_DIAMETER_MM)
+    _load_grasp_check(root).check(_dirs(root)[0], raw["x_mm"], raw["y_mm"], grip.z_mm, jaw0_deg, jaw.JAW_OPEN_DIAMETER_MM, jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM, jaw.JAW_CLOSED_DIAMETER_MM, **({"standing": True} if standing else {}))
 
 
 TOUCH: dict = {}  # 마지막 둘레 검사에서 걸린 곳 {"part", "who", "at"}. 화면이 사진 위에 그린다
@@ -820,14 +820,14 @@ def _turned(path: list[tuple], turn: float) -> list[tuple]:
     return out
 
 
-def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: dict, path: list[tuple], is_round: bool, wide_mm: float | None = None, depth: float | None = None) -> tuple[list[tuple], float, bool]:
+def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: dict, path: list[tuple], is_round: bool, wide_mm: float | None = None, depth: float | None = None, standing: bool = False) -> tuple[list[tuple], float, bool]:
     """세 손가락이 내려가고 닫힐 자리를 본다. wide_mm이 있으면(굵은 물건) 대기 2번으로 그만큼 벌리는 것부터 본다. 다른 물건에 걸리면 손목을 돌려 비는 방향을 찾고, 그래도 안 되면 대기 1번으로 덜 벌려서 다시 찾는다. 손가락 자리가 사진에 안 보이면 보이는 방향을 먼저 쓴다. (경로, 돌린 각도, 대기 2번으로 벌리는가). 어느 방향도 안 되면 걸린 곳을 JAWS에 남기고 SystemExit."""
     JAWS.clear()
     checks, jaw = _load_grasp_check(root), _load_gripper_io(root)
     sizes = (jaw.JAW_OPEN_DIAMETER_MM, jaw.JAW_THICK_MM, jaw.JAW_WIDTH_MM, jaw.JAW_CLOSED_DIAMETER_MM)
     why = None
     try:
-        _grasp_check(root, move_path, raw, path)
+        _grasp_check(root, move_path, raw, path, standing)
     except SystemExit as e:
         if any(s is None for s in sizes):
             raise
@@ -850,7 +850,7 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
         first = grip.rotation_deg[2] + turn + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
         at = (points, mine, raw["x_mm"], raw["y_mm"], grip.z_mm, first)
         with contextlib.redirect_stdout(None):  # 방향마다 같은 참고 말이 되풀이되지 않게 한다
-            return checks.blocked_jaws(*at, wide - spare, thick + spare, width + spare) + checks.blocked_paths(*at, wide, width + spare, closed)
+            return checks.blocked_jaws(*at, wide - spare, thick + spare, width + spare) + [t for t in checks.blocked_paths(*at, wide, width + spare, closed) if not (standing and checks.NOTHING in t)]
 
     if why is None:
         if dark.size and look(0.0, 0.0):
@@ -970,7 +970,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
         key = name if name in by_class else "default"  # 클래스별 놓을 곳이 없으면 앱 놓을 곳 화면·M11과 같은 이름
         point = move_path.choose_place(place, name)
         if dest is not None:  # 앱의 작업 설정이 고른 자리. 높이는 그 자리 작업대 + 물체 높이 + 조금 띄움
-            place = {**place, "near_ok": bool(dest.get("from_xy"))}  # 위치 보정은 방금 놓은 테이프를 가까이 옮겨도 된다
+            place = {**place, "near_ok": bool(dest.get("from_xy") or dest.get("standing"))}  # 위치 보정은 방금 놓은 테이프를 가까이 옮겨도 된다. 앞에 서 보기만 할 때는 물건이 칸에 놓여 있어도 된다
             key, point = dest["id"], {**place, "x_mm": dest["x_mm"], "y_mm": dest["y_mm"], "z_mm": round(dest["z_mm"] + raw["height_mm"] + dest["gap_mm"], 1)}
         color = _tape_color(root, real) if dest is None and key in SECOND_SPOT else None
         if color == "보라" and SECOND_SPOT[key] in by_class:  # 모델은 테이프 색을 구분하지 않으므로 마스크 안 색으로 나눈다. 보라는 두 번째 자리
@@ -1028,7 +1028,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             raise SystemExit("촬영 대기 자세가 없어 충돌 거리를 계산하지 못합니다.")
         if real:
             _check_around(root, limits, check_raw, depth)  # 바로 앞 _check_clearance가 지나 본 길을 쓴다
-            path, turn, widely = _avoid(root, real, move_path, limits, check_raw, path, target.get("yaw_base_deg") is None, (dest or {}).get("wide_mm"), depth)
+            path, turn, widely = _avoid(root, real, move_path, limits, check_raw, path, target.get("yaw_base_deg") is None, (dest or {}).get("wide_mm"), depth, bool((dest or {}).get("standing")))
             used.update({"OPEN_PRESET": 2} if widely else {})
             if turn:
                 used["TURN_DEG"] = turn

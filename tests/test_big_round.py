@@ -192,5 +192,22 @@ class GripNumber(unittest.TestCase):
             self.assertEqual(app._own_grip("tape"), {})
 
 
+
+class StandInFront(unittest.TestCase):
+    """「잡기 직전에 멈추기」는 칸에 놓인 물건에도 갈 수 있어야 한다."""
+
+    def row(self, x0: int, x1: int, y0: int, y1: int, **more) -> dict:
+        return {"item": "a", "inside": True, "flat": False, "state": "placed", "outline": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], **more}
+
+    def test_placed_is_fine(self) -> None:
+        self.assertTrue(job.can_hold(self.row(100, 300, 100, 300)))
+
+    def test_known_circle_cut_by_edge(self) -> None:
+        self.assertTrue(job.can_hold(self.row(956, 1337, 757, 1137, inside=False, state="edge")))
+
+    def test_clipped_outline_has_no_center(self) -> None:
+        self.assertFalse(job.can_hold(self.row(1100, 1279, 300, 640, inside=False, state="edge")))
+
+
 if __name__ == "__main__":
     unittest.main()

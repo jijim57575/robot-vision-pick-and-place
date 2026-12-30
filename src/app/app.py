@@ -1286,7 +1286,7 @@ class App:
             dest = (_read_json(self.target_path) or {}).get("dest")
             if not dest:
                 raise Reply("그 물건으로 가는 길을 만들지 못했습니다. 놓을 칸이 하나도 없으면 「물건·칸 설정」에서 먼저 정하세요.")
-            p = self._plan({**dest, "gap_mm": job.RELEASE_GAP_MM, **self._own_grip()})
+            p = self._plan({**dest, "gap_mm": job.RELEASE_GAP_MM, **self._own_grip(), "standing": True})
         finally:
             path.unlink(missing_ok=True)
         if not p["ok"]:
