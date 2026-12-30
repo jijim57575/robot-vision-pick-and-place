@@ -252,6 +252,21 @@ def return_home(root: Path | None, real: bool) -> str:
     return ""
 
 
+JAW_SAID = [""]  # 장비 시험에서 마지막으로 여닫은 뒤 그리퍼가 보낸 신호를 글로
+
+
+def gripper_io_wait(root: Path | None) -> int:
+    return _load_gripper_io(root).WAIT_PRESET
+
+
+def say_grip(robot) -> str:
+    got = grip_signals(robot)
+    if got is None:
+        return "그리퍼가 보내는 신호를 읽지 못했습니다."
+    on = [name for name, v in zip(GRIP_DI, got) if v]
+    return f"그리퍼가 보낸 신호: {', '.join(on) if on else '없음'}"
+
+
 def jaw(root: Path | None, real: bool, preset: int | None = None, wait: int | None = None, off: bool = False) -> str:
     """그리퍼만 움직인 뒤 신호를 모두 끈다. preset이 있으면 그 파지 위치로 닫고, 없으면 대기 위치 wait번으로 벌린다. off면 여닫지 않고 신호만 끈다. 로봇은 움직이지 않는다. 못 하면 이유를 돌려준다.
 
@@ -267,6 +282,8 @@ def jaw(root: Path | None, real: bool, preset: int | None = None, wait: int | No
             else:
                 gripper.grip()
             time.sleep(gripper_wait_s(root))
+            if real:
+                JAW_SAID[0] = check_grip(root, robot, f"장비 시험 {f'파지 {preset}번' if preset else f'대기 {wait or gripper_io_wait(root)}번'}") or say_grip(robot)
         if hasattr(gripper, "_send"):
             gripper._send((0, 0, 0, 0))  # 켜 둔 신호가 있으면 JRT 프로그램의 조작이 먹지 않는다
     except (robot_io.SafetyError, SystemExit) as e:
@@ -1030,6 +1047,9 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
             free = n >= move_path.PLACE_FROM
             if n == 2 and real:  # 사진을 찍느라 다물었던 그리퍼가 다 벌어진 다음에 내려간다
                 time.sleep(max(0.0, gripper_io.JEGK_MOVE_S + TUCK_SPARE_S - (time.monotonic() - opened)))
+                bad = check_grip(p["root"], robot, "내려가기 전 벌린 뒤")
+                if bad:
+                    raise robot_io.SafetyError(bad)
             if n in steps and speed > SLOW_MM_S:  # 집기와 놓기 직전 SLOW_LAST_MM는 천천히 내려간다
                 robot_io.move_to(robot, limits, dataclasses.replace(pose, z_mm=pose.z_mm + SLOW_LAST_MM), speed, xy_free=free)
                 speed = SLOW_MM_S
@@ -1047,7 +1067,9 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
                 time.sleep(gripper_io.GRIP_WAIT_S)
                 run.wait_ok = gripper.settled(gripper_io.GRIP_WAIT_S) and run.wait_ok
                 if real:
-                    _note_status(p["root"], robot, "닫은 뒤" if after else "벌린 뒤")
+                    bad = check_grip(p["root"], robot, "닫은 뒤" if after else "놓은 뒤")
+                    if bad:
+                        raise robot_io.SafetyError(bad)
                 _lap(f"그리퍼 기다림 GRIP_WAIT_S={gripper_io.GRIP_WAIT_S}")
         _lap("경유점 끝")
         if stay:  # 같은 사진에 옮길 물건이 더 있다. 홈으로 가지 않고 놓은 자리 위에서 기다린다
@@ -1070,15 +1092,25 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
             robot.close()
 
 
-def _note_status(root: Path | None, robot, when: str) -> None:
-    """그리퍼를 여닫은 뒤 로봇이 상태 포트로 보내 준 값을 status_log.jsonl에 적는다. 그리퍼 완료 신호(DI 0~2)가 어떤 이름으로 오는지 찾는 데 쓴다. 받기만 하고, 못 적어도 작업은 그대로 한다."""
+GRIP_DI = ("대기 완료", "파지 완료", "오류")  # 그리퍼가 DI 0~2로 보내는 신호. 선 이름 IN-1~3과 그리퍼 앞면 불의 순서로 짝지었다. 12/30 14:06 테이프를 못 놓았을 때 DI 2가 켜진 것만 실제로 확인했다
+
+
+def grip_signals(robot) -> list[int] | None:
+    """그리퍼가 지금 보내는 신호 세 개(GRIP_DI 순서). 로봇 상태 포트에서 받기만 하므로 펜던트 스크립트를 고치지 않아도 된다. 못 읽으면 None."""
+    try:
+        return [int(v) for v in robot.status("monitor/io/digital")["input"][:3]]
+    except Exception:  # noqa: BLE001  상태 포트가 없거나 연습 로봇이면 모른다
+        return None
+
+
+def check_grip(root: Path | None, robot, when: str) -> str:
+    """여닫은 뒤 그리퍼 신호를 status_log.jsonl에 적고, 오류를 보내고 있으면 이유를 돌려준다."""
+    got = grip_signals(robot)
     with contextlib.suppress(Exception):
-        path = _dirs(root)[4] / "status_log.jsonl"
-        if path.exists() and path.stat().st_size > 2_000_000:
-            return
-        data = {k: v[1] for k, v in sorted(dict(robot._latest).items()) if not k.startswith("motion/")}
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps({"time": datetime.now().strftime("%H:%M:%S"), "when": when, "status": data}, ensure_ascii=False)[:20000] + "\n")
+        now = {"time": datetime.now().strftime("%m-%d %H:%M:%S"), "when": when, "DI": got, "DO": robot.status("monitor/io/digital")["output"][:4]}
+        with (_dirs(root)[4] / "status_log.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(now, ensure_ascii=False) + "\n")
+    return f"그리퍼가 오류를 보냈습니다({when}). 제대로 여닫히지 않았습니다." if got and got[2] and not got[0] else ""
 
 
 def _stop_message(run: _Run, why: str) -> str:

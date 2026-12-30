@@ -1239,7 +1239,7 @@ class App:
         why = pick_engine.jaw(self.root, self.real, n if shut else None, None if shut else n)
         if why:
             raise Reply(f"그리퍼를 {'닫지' if shut else '벌리지'} 못했습니다: {why}")
-        return {"ok": True, "reason": f"파지위치 {n}번 신호({pick_engine.preset_dos(n, self.root)})를 보내고 껐습니다. 닫혔는지 눈으로 확인하세요." if shut else "벌리는 신호를 보내고 껐습니다. 벌어졌는지 눈으로 확인하세요."}
+        return {"ok": True, "reason": f"파지위치 {n}번 신호({pick_engine.preset_dos(n, self.root)})를 보내고 껐습니다. {pick_engine.JAW_SAID[0]}" if shut else f"벌리는 신호를 보내고 껐습니다. {pick_engine.JAW_SAID[0]}"}
 
     def hold_state(self, _body: dict) -> dict:
         view = pick_engine.hold_view()
