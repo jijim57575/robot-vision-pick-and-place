@@ -407,11 +407,77 @@ def top_color(lab: np.ndarray, o: dict, depth: np.ndarray) -> list[float]:
     return band_color(lab, whole, min(o["rect"][1]), (0.03, 0.12))[0]
 
 
+def placed_list(root: Path = ROOT) -> list[dict]:
+    """로봇이 집기 신호를 받고 끝까지 옮겨 놓은 물건 [{"x_mm", "y_mm", "item"}]. 다시 집어 가면 그 줄이 빠지고, 새 주문을 시작하면 비운다."""
+    try:
+        return json.loads((root / "app" / "placed.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def keep_placed(root: Path, item: str | None, taken: list[float] | None, at: tuple[float, float] | None) -> None:
+    """taken(사진 좌표)에서 물건을 집어 at(로봇 좌표)에 놓았다고 적는다. 모두 None이면 비운다."""
+    eye = Eye(root)
+    rows = [p for p in placed_list(root) if taken and math.dist(eye.seen(p["x_mm"], p["y_mm"]), taken) > AT_SPOT_MM and (not at or math.dist((p["x_mm"], p["y_mm"]), at) > AT_SPOT_MM)]
+    if item and at:
+        rows.append({"x_mm": at[0], "y_mm": at[1], "item": item})
+    (root / "app" / "placed.json").write_text(json.dumps(rows), encoding="utf-8")
+
+
+TOLD_IN, TOLD_RAISED = 0.7, 0.3  # 로봇이 놓은 물건으로 볼 조건: 잡힌 영역의 이 비율이 놓은 자리 원 안에 있다. 아무것도 못 찾았으면 원의 이 비율이 솟아 있다
+
+
+def tell_placed(objects: list[dict], depth: np.ndarray, floor: np.ndarray, items: list[dict], eye: Eye, placed: list[dict], matched) -> None:
+    """로봇이 방금 놓은 자리에 무언가 있는데 무엇인지 못 알아봤으면, 로봇이 놓은 그 물건으로 본다(told). 사진 끝에서 잘린 타이어처럼 모양이 다 안 보일 때다(12/31 10:54).
+
+    등록한 다른 물건으로 알아봤거나, 자리에서 벗어났거나, 크기가 많이 다르면 고치지 않는다. 그때는 전처럼 멈추고 사람이 본다."""
+    known = {i["id"]: i for i in items}
+    h, w = depth.shape[:2]
+    for p in placed:
+        item = known.get(p["item"])
+        at = eye.spot_pixel(p, floor)
+        if not item or not item.get("size") or at is None:
+            continue
+        high = float(item.get("tall") or item["size"][2])
+        u, v = eye.to_pixel(*eye.seen(p["x_mm"], p["y_mm"]), at[2] + high / 2)
+        z_top = abs(eye.t[2, 3] - at[2]) - high
+        r = max(item["size"][:2]) / 2 * eye.k["fx"] / z_top
+        turn = np.radians(np.arange(0, 360, 5))
+        contour = np.round(np.column_stack([u + r * np.cos(turn), v + r * np.sin(turn)])).astype(np.int32).reshape(-1, 1, 2)
+        disk = cv2.fillPoly(np.zeros((h, w), np.uint8), [contour], 1)
+        near = [o for o in objects if math.hypot(o["u"] - u, o["v"] - v) < AT_SPOT_MM * eye.px_per_mm() or (o["region"] > 0)[disk > 0].mean() > 0.2]
+        if len(near) > 1 or near and matched(near[0]) is not None:
+            continue
+        if near:
+            region = near[0]["region"] > 0
+            if (region & (disk > 0)).sum() < TOLD_IN * region.sum() or max(near[0]["rect"][1]) < 0.6 * 2 * r:
+                continue
+        else:
+            with np.errstate(invalid="ignore"):
+                if float(((floor - depth) > RAISED_MM)[disk > 0].mean()) < TOLD_RAISED:
+                    continue
+        o = near[0] if near else {"score": 0.0, "label": item["class"], "angle": 0.0}
+        o.update(contour=contour, region=disk, u=u, v=v, z_top=z_top, rect=((u, v), (2 * r, 2 * r), 0.0), area=float(disk.sum()), grown=True, told=item["id"])
+        if not near:
+            objects.append(o)
+        print(f"「{item['name']}」: 로봇이 놓은 자리에 있고 크기가 맞아 그 물건으로 봅니다.", flush=True)
+
+
 def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.ndarray, names: dict, in_roi, how: str, root: Path = ROOT) -> tuple[dict, dict | None, dict | None]:
     """찾은 물체마다 무엇인지, 어디로 갈지 정한다. (화면용 기록, 이번에 집을 물체, 놓을 자리)를 돌려준다."""
     eye = Eye(root)
     lab = cv2.cvtColor(color.astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
     rows, job = [], load(root)
+
+    def matched(o: dict) -> dict | None:
+        size = [side * o["z_top"] / eye.k["fx"] for side in sorted(o["rect"][1])]
+        seen = floor[(o["region"] > 0) & (floor > 0)]
+        size.append(float(np.median(seen)) - o["z_top"] if seen.size else 0.0)
+        dark = bool(o.get("no_height") or o.get("filled"))
+        colors = [band_color(lab, o["region"], min(o["rect"][1]))[0], band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], top_color(lab, o, depth)]
+        return next((i for c in colors if c and (i := match(job, true_class(o["label"], size), c, size, dark))), None)
+
+    tell_placed(objects, depth, floor, job["items"], eye, placed_list(root), matched)
     for n, o in enumerate(objects):
         if o["label"] not in MODEL_CLASSES or o.get("no_height"):  # 높이를 손으로 적어 둔 물건이면 그 높이로 채운다
             size = [side * o["z_top"] / eye.k["fx"] for side in sorted(o["rect"][1])] + [0.0]
@@ -427,7 +493,7 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
         outline = cv2.approxPolyDP(o["contour"], 0.5 if o.get("grown") else 3, True).reshape(-1, 2)
         rows.append({
             "n": n, "class": kind, "class_name": "물건" if kind == NEW_CLASS else names.get(o["label"], str(o["label"])), "score": round(o["score"], 2), "u": round(o["u"], 1), "v": round(o["v"], 1),
-            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "top": top_color(lab, o, depth), "shown": shown, "size": size, "flat": bool(o.get("no_height")), "round": is_round(o), "near": bool(o["z_top"] < NEAR_MM), "filled": bool(o.get("filled")), "angle": round(float(o["angle"]), 1), "outline": outline.tolist(), "inside": bool(in_roi(o["contour"])) or bool(o.get("grown")) and near_whole(o, color.shape),
+            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "top": top_color(lab, o, depth), "shown": shown, "size": size, "flat": bool(o.get("no_height")), "round": is_round(o), "near": bool(o["z_top"] < NEAR_MM), "told": o.get("told"), "filled": bool(o.get("filled")), "angle": round(float(o["angle"]), 1), "outline": outline.tolist(), "inside": bool(o.get("told")) or bool(in_roi(o["contour"])) or bool(o.get("grown")) and near_whole(o, color.shape),
         })
     view, dest = assign(rows, depth, floor, how, root)
     return view, objects[view["chosen"]] if dest else None, dest
@@ -469,9 +535,11 @@ def spot_radius(item: dict | None) -> float:
 
 def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, root: Path = ROOT) -> tuple[dict, dict | None]:
     """잰 물체(rows)를 지금 설정과 맞춰 할 일과 자리를 정한다. 설정만 바꿨을 때는 사진을 다시 찍지 않고 이것만 다시 한다."""
-    job, eye = load(root), Eye(root)
+    job, eye, now = load(root), Eye(root), order_now(root)
+    if now.get("spots"):  # 담은 물건을 되돌려 놓는 중이면 되돌릴 자리를 칸으로 쓴다(repeat.py). 저장한 칸은 바꾸지 않는다
+        job["spots"] = now["spots"]
     items = {i["id"]: i for i in job["items"]}
-    want = order_now(root).get("want") or fixed_want(job, root)
+    want = now.get("want") or fixed_want(job, root)
     if want:  # 주문이 있으면 주문서의 칸 배정을 쓰고, 주문에 없는 물건은 건드리지 않는다
         items = {k: {**i, "on": True, "spots": [s for s, x in want.items() if x == k]} for k, i in items.items()}
     owner = {s: i for i in items.values() for s in i["spots"]}
@@ -480,6 +548,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
         item = match(job, o["class"], o["sample"], o.get("size"), dark) or match(job, o["class"], o.get("wide", o["sample"]), o.get("size"), dark)  # 예전에 등록한 색은 더 안쪽까지 본 색이다
         if item is None and o.get("top"):
             item = match(job, o["class"], o["top"], o.get("size"), dark)
+        item = next((i for i in job["items"] if i["id"] == o.get("told")), item)  # 로봇이 놓은 것을 아는 물건
         o.update(item=item and item["id"], name=item["name"] if item else f"모르는 {o['class_name']}", state="", spot=None)
     px = eye.px_per_mm()
     skipped = skip_list(root)
@@ -493,9 +562,9 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
             continue
         row.update(u=round(at[0], 1), v=round(at[1], 1), z_mm=round(at[2], 1))
         here = [o for o in rows if math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < AT_SPOT_MM]
-        if s["id"] in put and here:  # 이 사진으로 옮기기를 시작한 뒤 로봇이 놓은 물건. 사진에는 옮겨 그린 것이라 끝이 잘려 못 알아볼 수 있다
+        if s["id"] in put and here:  # 이 사진으로 옮기기를 시작한 뒤 로봇이 놓은 물건. 사진에는 옮겨 그린 것이라 끝이 잘려 못 알아보거나 다른 물건으로 볼 수 있다. 새로 찍기 전까지는 로봇이 놓은 물건이라고 본다
             o, item = min(here, key=lambda o: math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"]))), items.get(put[s["id"]])
-            if item and o["item"] is None:
+            if item and o["item"] != item["id"]:
                 o.update(item=item["id"], name=item["name"], size=item.get("size") or o["size"])
         for o in here:  # 제자리에 있는 물체만 「놓음」이다. 다른 물체는 자리를 막고 있을 뿐이라 아래에서 따로 판단한다
             if row["item"] and o["item"] == row["item"]:

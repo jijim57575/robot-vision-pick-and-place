@@ -186,11 +186,11 @@ async function gripChecked() {
 }
 
 /** ask: 확인 창에 보일 말. 「로봇 작업」 화면은 확인란 대신 이 창에서 안전을 확인한다. */
-async function continuous(ask) {
+async function continuous(ask, quiet = false) {  // 시작했으면 true
   if (state.cont || state.busy) return;  // 실행 중에 또 시작하지 않는다
   if (typeof ask !== "string" && !$("#estop").checked) { notice($("#notice"), "warn", "먼저 확인란을 체크하세요", "「비상정지 버튼 옆에 사람이 있고…」 칸에 체크하면 시작할 수 있습니다."); return; }
   if (!(await gripChecked())) return;
-  const ok = await confirmDialog("로봇이 움직입니다", ask && typeof ask === "string" ? ask : "옮길 물체가 없을 때까지 되풀이합니다.",
+  const ok = quiet || await confirmDialog("로봇이 움직입니다", ask && typeof ask === "string" ? ask : "옮길 물체가 없을 때까지 되풀이합니다.",
     ["비상정지 버튼 옆에 사람이 있습니다", "로봇 주변에 아무도 없습니다"], "네, 시작합니다");
   if (!ok) return;
   state.cont = true;
@@ -223,6 +223,7 @@ async function continuous(ask) {
     refreshButtons();
     opIdle();
   }
+  return true;
 }
 
 // ---------- 상태·점검 ----------

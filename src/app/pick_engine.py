@@ -1104,7 +1104,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             raise SystemExit("촬영 대기 자세가 없어 충돌 거리를 계산하지 못합니다.")
         if real:
             _check_around(root, limits, check_raw, depth)  # 바로 앞 _check_clearance가 지나 본 길을 쓴다
-            path, turn = _avoid(root, real, move_path, limits, check_raw, path, target.get("yaw_base_deg") is None, depth, bool((dest or {}).get("standing")))
+            path, turn = _avoid(root, real, move_path, limits, check_raw, path, target.get("yaw_base_deg") is None, depth, bool((dest or {}).get("standing") or (dest or {}).get("known")))  # known: 로봇이 놓은 자리를 알고 집는다. 사진 끝이라 물건 일부가 안 보여도 된다. 손가락이 내려갈 자리는 똑같이 본다
             if turn:
                 used["TURN_DEG"] = turn
             _lap("집기 전 검사(턱 자리)")
@@ -1167,6 +1167,7 @@ class _Run:
         self.wait_ok = True
         self.done = False
         self.legs: list[float] = []
+        self.home_s = 0.0  # 다 놓은 뒤 촬영 자세로 돌아오는 데 걸린 시간. 물건을 옮긴 시간과 따로 센다
         self.error: str | None = None
 
 
@@ -1245,11 +1246,12 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
         if stay:  # 같은 사진에 옮길 물건이 더 있다. 홈으로 가지 않고 놓은 자리 위에서 기다린다
             _AWAY["pose"] = path[-1][1]
         else:
-            run.where = "홈 포즈로 돌아오는 중"
+            run.where, began = "홈 포즈로 돌아오는 중", time.monotonic()
             if real:
                 _tuck(gripper, p["root"])
             robot_io.move_home(robot, limits, xy_free=True)  # 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
             _lap("홈 복귀")
+            run.home_s = time.monotonic() - began
         run.done = True
         if real:
             _ROBOT["r"], robot = robot, None  # 잘 끝나면 연결을 닫지 않고 다음 회에 쓴다
@@ -1387,7 +1389,7 @@ def execute(token: str, real: bool, root: Path | None = None, stay: bool = False
     if run.started:
         _write_log(p, real, run)
     obj = {"name": p["cls"], "x_mm": p["target"]["x_mm"], "y_mm": p["target"]["y_mm"]}  # 로봇이 가려던 물체 자리(오프셋을 더한 값)
-    return {"ok": run.done, "reason": run.error or "", "completed": run.done, "slot": p["slot"], "legs_s": [round(s, 2) for s in run.legs], "object": obj}
+    return {"ok": run.done, "reason": run.error or "", "completed": run.done, "slot": p["slot"], "legs_s": [round(s, 2) for s in run.legs], "home_s": round(run.home_s, 1), "object": obj}
 
 
 def erase_object(color: np.ndarray, depth: np.ndarray, floor_depth, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
