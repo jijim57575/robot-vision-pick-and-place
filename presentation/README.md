@@ -32,3 +32,5 @@
 | [place_turn.png](../images/place_turn.png) | 손목을 돌려 놓기 |
 | [tire_order.jpg](../images/tire_order.jpg) | 타이어 3개 담기 전과 뒤 |
 | [robot.jpg](../images/robot.jpg), [cell.jpg](../images/cell.jpg) | 실제 장비 |
+
+**비슷한 사례와 우리 위치, 장비가 좋아지면 줄어드는 시간**: [cases.md](cases.md)

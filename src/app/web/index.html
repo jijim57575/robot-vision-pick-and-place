@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>주문 담기 로봇</title>
+  <title>주문 담기 로봇 · 작업자</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="app.css">
   <link rel="stylesheet" href="shell.css">
@@ -19,10 +19,10 @@
   </svg>
 
   <header class="top">
-    <h1>주문 담기 로봇</h1>
+    <h1>주문 담기 로봇 · 작업자</h1>
     <span id="mode" class="mode">모드 확인 중</span>
     <nav class="tabs" role="tablist" aria-label="화면">
-      <button type="button" role="tab" id="tab-order" data-view="order" aria-controls="view-order">주문하기</button>
+      <button type="button" role="tab" id="tab-order" data-view="order" aria-controls="view-order">주문 관리</button>
       <button type="button" role="tab" id="tab-operator" data-view="operator" aria-controls="view-operator">로봇 작업</button>
       <button type="button" role="tab" id="tab-manager" data-view="manager" aria-controls="view-manager">작업 기록</button>
       <button type="button" role="tab" id="tab-engineer" data-view="engineer" aria-controls="view-engineer">설정</button>
@@ -33,23 +33,21 @@
     <button type="button" id="app-stop" class="btn btn-stop">정지</button>
   </header>
 
-  <!-- 주문: 고르면 주문서(orders.csv)에 적힌다. 로봇은 움직이지 않는다 -->
-  <main id="view-order" class="view od" role="tabpanel" aria-labelledby="tab-order" hidden>
-    <section class="pane od-shop">
-      <h2>무엇을 담을까요?</h2>
-      <div id="od-items" class="od-items"></div>
-    </section>
-    <form id="od-form" class="pane od-paper">
-      <header><h2>주문서</h2><span id="od-no">새 주문</span></header>
-      <label>주문하는 분<input id="od-who" maxlength="20" autocomplete="off" placeholder="이름"></label>
-      <ol id="od-lines" class="od-lines"></ol>
-      <p class="od-sum"><span>모두</span><strong id="od-count">0개</strong></p>
-      <button type="submit" id="od-send" class="op-btn start" disabled>주문하기</button>
-      <p id="od-say" class="od-say" role="status"></p>
-    </form>
+  <!-- 주문자 창에서 받은 주문을 관리한다. -->
+  <main id="view-order" class="view od queue" role="tabpanel" aria-labelledby="tab-order" hidden>
     <section class="pane od-side">
-      <header><h2>주문 현황</h2><button type="button" id="od-clear" class="btn btn-quiet" hidden>끝난 주문 지우기</button><span class="od-tools"><button type="button" id="od-load" class="btn btn-quiet">파일 불러오기</button><button type="button" id="od-save" class="btn btn-quiet">엑셀로 받기</button><button type="button" id="od-form-file" class="btn btn-quiet">빈 양식</button></span><input type="file" id="od-file" accept=".csv,text/csv" hidden></header>
-      <ul id="od-list" class="od-list"></ul>
+      <header>
+        <div class="order-tabs" role="tablist" aria-label="주문 상태">
+          <button type="button" role="tab" id="od-active" aria-selected="true" aria-controls="od-panel">주문 현황 <span>0</span></button>
+          <button type="button" role="tab" id="od-complete" aria-selected="false" tabindex="-1" aria-controls="od-panel">완료된 주문 <span>0</span></button>
+        </div>
+        <button type="button" id="od-clear" class="btn btn-quiet" hidden>끝난 주문 지우기</button><span class="od-tools"><button type="button" id="od-load" class="btn btn-quiet">파일 불러오기</button><button type="button" id="od-save" class="btn btn-quiet">엑셀로 받기</button><button type="button" id="od-form-file" class="btn btn-quiet">빈 양식</button></span><input type="file" id="od-file" accept=".csv,text/csv" hidden></header>
+      <div id="od-panel" role="tabpanel" aria-labelledby="od-active"><ul id="od-list" class="od-list"></ul></div>
+      <nav class="order-pages" aria-label="주문 목록 페이지">
+        <span id="od-range" aria-live="polite"></span>
+        <div id="od-pages"></div>
+        <span id="od-say" role="status"></span>
+      </nav>
     </section>
   </main>
 
@@ -111,7 +109,7 @@
     </div>
   </main>
 
-  <!-- 작업자: 물건 등록. 놓고 찍고 이름과 칸을 고르면 「주문하기」 화면에 바로 나온다 -->
+  <!-- 작업자: 물건 등록. 놓고 찍고 이름과 칸을 고르면 「주문 관리」 화면에 바로 나온다 -->
   <dialog id="reg" class="reg" aria-labelledby="reg-title">
     <header><h2 id="reg-title">물건 등록</h2><button type="button" id="reg-close" class="btn btn-quiet">닫기</button></header>
     <ol id="reg-steps" class="reg-steps"><li>놓고 찍기</li><li>이름과 칸</li><li>완료</li></ol>
@@ -130,7 +128,7 @@
     <div id="mg-cards" class="mg-cards"></div>
     <div class="mg-body">
     <section class="pane scroll">
-      <h2>옮긴 기록 <span class="hint">앱을 켠 뒤부터</span> <button type="button" id="mg-save" class="btn btn-quiet">엑셀로 내보내기</button><button type="button" id="tr-open" class="btn btn-quiet">시험 결과</button><button type="button" id="ph-open" class="btn btn-quiet">찍은 사진 보기</button><button type="button" id="er-open" class="btn btn-quiet">오류 모음</button></h2>
+      <h2>옮긴 기록 <span class="hint">앱을 켠 뒤부터</span> <button type="button" id="mg-save" class="btn btn-quiet">엑셀로 내보내기</button><button type="button" id="rec-files" class="btn btn-quiet">파일 열기</button><button type="button" id="tr-open" class="btn btn-quiet">시험 결과</button><button type="button" id="ph-open" class="btn btn-quiet">찍은 사진 보기</button><button type="button" id="er-open" class="btn btn-quiet">오류 모음</button></h2>
       <table class="mg-table"><thead><tr><th scope="col">시각</th><th scope="col">물체</th><th scope="col">놓은 자리</th><th scope="col">결과</th><th scope="col" class="num">걸린 시간</th><th scope="col">멈춘 이유</th></tr></thead><tbody id="mg-runs"></tbody></table>
     </section>
     <section class="pane"><h2>실패 이유</h2><ul id="mg-why" class="mg-why"></ul></section>
@@ -163,7 +161,7 @@
     <header><h2 id="er-title">오류 모음</h2><button type="button" id="er-close" class="btn btn-quiet">닫기</button></header>
     <p id="er-say" class="reg-say" role="status"></p>
     <div class="ph-body"><ol id="er-list"></ol><svg id="er-view" class="map" role="img" aria-label="오류가 났을 때 사진"></svg></div>
-    <footer class="er-foot"><label>수정한 점<input id="er-note" type="text" maxlength="300" placeholder="무엇을 고쳤는지 적으세요"></label><button type="button" id="er-fix" class="btn btn-primary">고쳤음으로 저장</button><button type="button" id="er-back" class="btn">안 고침으로 저장</button><a class="btn" href="/api/errors/file" download>엑셀로 내보내기</a></footer>
+    <footer class="er-foot"><label>수정한 점<input id="er-note" type="text" maxlength="300" placeholder="무엇을 고쳤는지 적으세요"></label><button type="button" id="er-fix" class="btn btn-primary">고쳤음으로 저장</button><button type="button" id="er-issue" class="btn btn-quiet">이슈로 올리기</button><button type="button" id="er-back" class="btn">안 고침으로 저장</button><a class="btn" href="/api/errors/file" download>엑셀로 내보내기</a></footer>
   </dialog>
   <dialog id="photos" class="reg photos" aria-labelledby="ph-title">
     <header><h2 id="ph-title">찍은 사진</h2><button type="button" id="ph-close" class="btn btn-quiet">닫기</button></header>
@@ -184,6 +182,7 @@
       <button type="button" data-sub="twin">3D 보기</button>
       <button type="button" data-sub="test">장비 시험</button>
       <button type="button" data-sub="time">시간 기록</button>
+      <button type="button" data-sub="files">기록 파일</button>
       <p id="busy" class="bar-busy" hidden><svg class="ic"><use href="#i-run"/></svg><span id="busy-text">실행 중</span></p>
       <p id="summary" class="hint" aria-live="polite"></p>
       <form id="speed" class="speed" aria-label="로봇 이동 속도">
@@ -351,6 +350,16 @@
           <p id="grip-say" role="status"></p>
         </form>
     </section>
+    <section id="sub-files" class="sub fl" hidden>
+      <nav id="fl-list" class="fl-list" aria-label="파일 목록"></nav>
+      <div class="fl-view">
+        <header><div><h2 id="fl-name">파일을 고르세요</h2><p id="fl-path"></p></div>
+          <input id="fl-find" type="search" placeholder="이 파일에서 찾기" aria-label="이 파일에서 찾기">
+          <button type="button" id="fl-again" class="btn btn-quiet">새로고침</button><a id="fl-new" class="btn btn-quiet" target="_blank" rel="noopener">새 창</a><a id="fl-save" class="btn btn-quiet" download>내려받기</a><button type="button" id="fl-folder" class="btn btn-quiet">폴더 열기</button></header>
+        <p id="fl-say" class="fl-say" role="status"></p>
+        <div id="fl-body" class="fl-body" tabindex="0"></div>
+      </div>
+    </section>
     <section id="sub-time" class="sub panel" hidden>
       <div class="checks-head"><h2>시간 기록</h2><div class="time-tools"><label>보기 <select id="timing-kind"><option value="작업">작업</option><option value="보정">위치 보정</option><option value="">모두</option></select></label><button type="button" id="timing-swap" class="btn">표로 보기</button><button type="button" id="timing-save" class="btn">엑셀로 저장</button><button type="button" id="timing-reset" class="btn btn-quiet">기록 비우기</button></div></div>
       <p id="timing-say" class="time-say"></p>
@@ -386,6 +395,7 @@
   <script src="errors.js"></script>
   <script src="hold.js"></script>
   <script src="trial.js"></script>
+  <script src="files.js"></script>
   <script src="around.js"></script>
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
   <script type="module" src="twin.js"></script>

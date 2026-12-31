@@ -1,5 +1,5 @@
 "use strict";
-// 물건 등록 창(「로봇 작업」 화면). 새 물건을 작업대에 놓고 찍은 뒤 이름과 칸만 고른다. AI를 다시 학습시키지 않고, 등록하면 「주문하기」 화면에 바로 나온다.
+// 물건 등록 창(「로봇 작업」 화면). 새 물건을 작업대에 놓고 찍은 뒤 이름과 칸만 고른다. AI를 다시 학습시키지 않고, 등록하면 주문자 화면에 바로 나온다.
 // 등록한 뒤 「자동 촬영하고 학습」을 누르면 로봇이 물건을 정한 자리와 각도로 옮기며 찍고 이어서 AI를 가르친다. 손으로 옮기며 찍어도 학습 사진이 모이고, 「AI 학습 시작」을 누르면 그 사진으로 AI 모델까지 가르친다.
 
 function regStep(n, say = "", kind = "") {
@@ -81,7 +81,7 @@ async function regAdd(one) {
   const made = work.job.items.find((i) => i.name === one.name.trim());
   if (left) regDraw();
   else $("#reg-list").replaceChildren(...(made ? [el("article", {}, el("img", { src: made.photo, alt: "" }), el("div", {}, el("strong", { textContent: made.name }), el("p", { textContent: made.spots.length ? `${spotName(made.spots[0])} 칸` : "칸은 나중에" })))] : []));
-  return regStep(left ? 1 : 3, `「${one.name.trim()}」을 등록했습니다. ${left ? `새 물건이 ${left}개 더 있습니다. 등록하지 않아도 됩니다` : "「주문하기」 화면에 바로 나옵니다"}`, "ok");
+  return regStep(left ? 1 : 3, `「${one.name.trim()}」을 등록했습니다. ${left ? `새 물건이 ${left}개 더 있습니다. 등록하지 않아도 됩니다` : "주문자 화면에 바로 나옵니다"}`, "ok");
 }
 
 /** 가르칠 물건마다 모인 사진 수와 학습 진행. 배우는 동안 2초마다 다시 읽는다. */
