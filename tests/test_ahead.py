@@ -30,6 +30,19 @@ class Ahead(unittest.TestCase):
         self.assertEqual(kept["token"], "a")
         pick_engine.discard()
 
+    def test_late_position_is_read_again(self):
+        """막 멈춘 로봇의 위치가 늦게 와도 기다렸다가 출발하고, 정말 벗어나 있으면 멈춘다."""
+        def start(seen):
+            place = lambda z: SimpleNamespace(x_mm=0.0, y_mm=0.0, z_mm=z)  # noqa: E731
+            pick_engine._AWAY["pose"] = place(64.0)
+            io = SimpleNamespace(to_tip=lambda _limits, pose: pose, SafetyError=RuntimeError)
+            bot = SimpleNamespace(tool_pose=lambda: place(seen.pop(0) if len(seen) > 1 else seen[0]))
+            pick_engine._require_start(io, bot, None, True)
+
+        start([57.0, 61.0, 64.0])
+        with self.assertRaises(RuntimeError):
+            start([50.0])
+
 
 if __name__ == "__main__":
     unittest.main()
