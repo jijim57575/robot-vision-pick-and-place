@@ -1,0 +1,28 @@
+name: 해결할 문제
+description: 로봇이 멈췄거나, 이상하거나, 불편한 것을 바로 적습니다. 아는 데까지만 적어도 됩니다.
+title: "[문제] "
+labels: ["해결 필요"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 무슨 일이 있었나요
+      description: 화면에 나온 말을 그대로 적고, 사진은 여기에 붙여 넣습니다(Ctrl+V).
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: 얼마나 자주 나나요
+      options: ["모름", "한 번 남", "가끔", "할 때마다"]
+      default: 0
+  - type: textarea
+    id: when
+    attributes:
+      label: 어떤 상황이었나요
+      description: 물건, 놓은 자리, 누른 버튼, 프로그램 버전
+  - type: textarea
+    id: tried
+    attributes:
+      label: 해 본 것과 생각나는 해결법
+      description: 안 된 방법도 적으면 같은 일을 되풀이하지 않습니다.
