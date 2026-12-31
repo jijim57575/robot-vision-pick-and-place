@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 VISION = HERE.parent / "vision"
-CASES = [("지금 설정", True, True), ("자동 고르기 끔", False, True), ("둘 다 끔", False, False), ("지금 설정 한 번 더", True, True)]
+CASES = [("지금 설정", False, True), ("자동 고르기 켬", True, True), ("FP16 끔", False, False), ("지금 설정 한 번 더", False, True)]
 
 
 def photo():
