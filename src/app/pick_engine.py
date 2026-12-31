@@ -908,6 +908,9 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
         return min([ROOM_SEEN_MM, *(float(np.partition(g, 4)[4]) for g in gaps if g.size > 4)])  # 튄 점 몇 개는 물건이 아니다
 
     rooms = {t: room(t) for t in ((0, *TURNS_DEG) if is_round else (0,))}
+    if is_round and max(rooms.values()) < ROOM_GOOD_MM:  # 넉넉한 방향이 없으면 가장 나은 두 방향 둘레를 2°씩 더 본다. 10°씩만 보면 빈틈을 지나친다(12/31 11:51 30°에서 4.5 mm)
+        for t in sorted(rooms, key=lambda t: -rooms[t])[:2]:
+            rooms.update({n: room(n) for n in range(t - 8, t + 9, 2) if n not in rooms})
     # 여유가 ROOM_GOOD_MM 넘는 방향 가운데 세 손가락 자리가 다 보이고 적게 돌리는 것부터. 그런 방향이 없으면 여유가 큰 것부터 본다
     order = sorted(rooms, key=lambda t: (0, unseen(t, open_d), abs(t)) if rooms[t] >= ROOM_GOOD_MM else (1, -rooms[t], abs(t)))
     for turn in order:
