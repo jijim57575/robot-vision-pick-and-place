@@ -19,7 +19,6 @@ frozen.keep()  # 다른 파일을 불러오기 전에 부른다
 import csv
 import re
 import importlib.util
-import io
 import os
 import subprocess
 import json
@@ -29,7 +28,6 @@ import threading
 import time
 import traceback
 import webbrowser
-import zipfile
 from datetime import datetime
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -41,6 +39,7 @@ import cv2
 import numpy as np
 
 import clearance
+import error_log
 import files
 import grasp_view
 import job
@@ -49,6 +48,9 @@ import lights
 import pick_engine
 import readiness
 import repeat
+import timing_report
+import transfer
+from reply import Reply, read_json
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent  # src/
@@ -61,13 +63,10 @@ TABLE_Z_MM = 7.6  # 작업대(타공판) 윗면의 로봇 좌표 높이. 카메�
 HOST = "127.0.0.1"
 PORT = 8765
 LEARN_MIN = 4  # 학습에 필요한 사진 수. vision/learn.py의 MIN_LESSONS와 같다
-PACK_MAX = 400 * 1024 * 1024  # 「가져오기」로 받는 파일의 크기 상한
 EDGE_MM = 7.0  # 물건 테두리 안쪽으로 이만큼의 띠가 매끈하면 물건이 타공판 밖으로 걸친다. 구멍 간격(6 mm)보다 넓어야 한다
 SMOOTH = 8.0  # 구멍 무늬의 세기(밝기 0~255의 표준편차)가 이보다 작으면 타공판이 아니다
-ERROR_KEY = re.compile(r"\d{8}/\d{6}_\d{1,2}")
 SHOT_KEEP_S = 6.0  # 반복 시험에서 확인 사진을 다음 일에 이어 쓰는 시간
 ODD_STATES = ("unknown", "edge", "tall", "size", "shape")  # 못 알아봤거나 이대로는 못 집는 물건
-PACK_NAME = re.compile(r"(lessons|photos/\d{8})/[0-9_a-z]{1,40}\.(jpg|png|json)")
 BODY_MAX = 64 * 1024
 OBJECT_MM = 3.0  # 연습 장면 지우기: 바닥보다 이만큼 높거나 depth가 빈 픽셀을 물체로 본다
 BORN = time.time_ns()  # 화면이 앱이 다시 켜졌는지 알아보는 번호
@@ -75,14 +74,6 @@ THIN_WAIT = 1  # BIG_MM보다 가는 물건(테이프)은 대기위치 1번(38 m
 BIG_MM, BIG_GRIP = 53, 2  # 이보다 굵은 물건은 파지위치 2번으로 잡는다. JRT 프로그램의 2번에 타이어용 폭을 저장해 두었다. 「장비 시험」에 파지위치 표를 적으면 그 표를 따른다
 BUSY = "실행 중입니다. 지금 실행이 끝난 뒤 다시 누르세요."
 NOT_CONFIRMED = "확인이 빠졌습니다. 비상정지 버튼 옆에 사람이 있는지 확인하고 다시 누르세요. 로봇은 움직이지 않았습니다."
-
-
-class Reply(Exception):
-    """요청을 여기서 끝내고 학생 말 한 줄로 답한다(로봇·파일은 그대로)."""
-
-    def __init__(self, reason: str, status: int = 200) -> None:
-        super().__init__(reason)
-        self.reason, self.status = reason, status
 
 
 def _load(path: Path, name: str) -> ModuleType:
@@ -166,13 +157,6 @@ def twin_objects(csv_path: Path, k: dict, t: np.ndarray, target_uv: tuple[float,
     return out
 
 
-def _read_json(path: Path) -> dict | None:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
 def _confirmed(body: dict) -> None:
     if body.get("estop_ok") is not True or body.get("confirm") is not True:
         raise Reply(NOT_CONFIRMED)
@@ -227,7 +211,7 @@ class App:
         }
 
     def _speed(self) -> float | None:
-        return (_read_json(self.root / "app" / "pick_settings.json") or {}).get("TRAVEL_MM_S")
+        return (read_json(self.root / "app" / "pick_settings.json") or {}).get("TRAVEL_MM_S")
 
     def set_speed(self, body: dict) -> dict:
         """이동 속도(mm/s)를 바꾼다. 다음에 만드는 경로부터 쓴다. 로봇 속도 상한(robot.json)도 같은 값으로 둬 이보다 빠른 이동은 막힌다."""
@@ -238,7 +222,7 @@ class App:
         if not SPEED_LOW_MM_S <= speed <= SPEED_TOP_MM_S:
             raise Reply(f"속도는 {SPEED_LOW_MM_S}~{SPEED_TOP_MM_S} mm/s로 정하세요.")
         for path, keys in ((self.root / "calibration" / "robot.json", ("speed_max_mm_s",)), (self.root / "app" / "pick_settings.json", ("TRAVEL_MM_S", "NEAR_MM_S"))):
-            data = _read_json(path)
+            data = read_json(path)
             if data is None:
                 raise Reply(f"{path.name}을 읽지 못해 속도를 바꾸지 않았습니다.")
             data.update(dict.fromkeys(keys, float(speed)))
@@ -280,7 +264,7 @@ class App:
     def set_carry(self, body: dict) -> dict:
         """옮길 때 높이 설정을 저장한다. 다음에 만드는 경로부터 쓴다."""
         path = self.root / "app" / "pick_settings.json"
-        cfg = _read_json(path)
+        cfg = read_json(path)
         if cfg is None:
             raise Reply("pick_settings.json을 읽지 못해 바꾸지 않았습니다.")
         for key, name, what, low, high in (("spare_mm", "CARRY_SPARE_MM", "여유", pick_engine.CARRY_LEAST_MM, 100), ("height_mm", "CARRY_MM", "옮길 때 높이", 40, CARRY_TOP_MM)):
@@ -631,7 +615,7 @@ class App:
         job.move_in_scene(folder, region, found["dest"], self.root)
         (folder / "skip_uv.json").unlink(missing_ok=True)  # 옆 물건에 막혀 미룬 것은, 하나 옮길 때마다 다시 해 본다. 막던 것이 치워졌을 수 있다(12/31 11:51 타이어 옆 회색)
         if self.real:
-            gone = _read_json(folder / "left_uv.json") or []
+            gone = read_json(folder / "left_uv.json") or []
             (folder / "left_uv.json").write_text(json.dumps([*gone, [found["u"], found["v"]]]), encoding="utf-8")
             if mine and mine.get("item"):
                 (folder / "put.json").write_text(json.dumps({**job.put_list(self.root), found["dest"]["id"]: mine["item"]}), encoding="utf-8")
@@ -641,15 +625,15 @@ class App:
         t0 = time.monotonic()
         if not pick_engine.thinking_ahead():
             self.stage = "경로"
-        dest = (_read_json(self.target_path) or {}).get("dest") if self.target_path else None
+        dest = (read_json(self.target_path) or {}).get("dest") if self.target_path else None
         dest = dest and {**dest, "gap_mm": job.RELEASE_GAP_MM, **self._own_grip()}
         p = self._plan(dest)
         for _ in range(3):  # 이미 놓은 물체를 골랐으면 그 물체를 빼고 같은 사진으로 다시 검출
             if p["ok"] or not p["reason"].startswith("@@PLACED") or not self.target_path:
                 break
-            found = _read_json(self.target_path) or {}
+            found = read_json(self.target_path) or {}
             ex_path = self.root / "vision" / "exclude_uv.json"
-            ex = (_read_json(ex_path) if ex_path.exists() else None) or []
+            ex = (read_json(ex_path) if ex_path.exists() else None) or []
             ex = ex if isinstance(ex, list) else []
             ex.append([found.get("u", 0), found.get("v", 0)])
             ex_path.write_text(json.dumps(ex), encoding="utf-8")
@@ -661,8 +645,8 @@ class App:
                 return {"ok": False, "done": finished, "moved": self.moved, "stage": stopped["name"], "reason": stopped["reason"], "stages": stages}
             p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset)
         stages.append({"name": "경로", "ok": p["ok"], "reason": p["reason"], "seconds": round(time.monotonic() - t0, 1)})  # 경로 시간도 화면에
-        base = _read_json(self.root / "calibration" / "base_target.json") or {}
-        found = _read_json(self.target_path) if self.target_path else None
+        base = read_json(self.root / "calibration" / "base_target.json") or {}
+        found = read_json(self.target_path) if self.target_path else None
         if not p["ok"] and not p["reason"].startswith("@@PLACED"):  # 이 물건은 못 집는다. 같은 사진에서 다른 물건을 찾아본다
             first, seen = self._explain(dict(p)), (base, found)
             view = self._view()
@@ -673,13 +657,13 @@ class App:
                 more, stopped = self._run_stages(skip_capture=True)
                 if stopped:
                     break
-                dest = (_read_json(self.target_path) or {}).get("dest")
+                dest = (read_json(self.target_path) or {}).get("dest")
                 p = self._plan(dest and {**dest, "gap_mm": job.RELEASE_GAP_MM, **self._own_grip()})
                 if p["ok"]:
                     print(f"못 집는 물건은 건너뜁니다: {first['reason'][:120]}", flush=True)
                     stages.append({"name": "경로", "ok": True, "reason": "", "seconds": 0.0})
-                    base = _read_json(self.root / "calibration" / "base_target.json") or {}
-                    found = _read_json(self.target_path) if self.target_path else None
+                    base = read_json(self.root / "calibration" / "base_target.json") or {}
+                    found = read_json(self.target_path) if self.target_path else None
                     break
             if not p["ok"]:  # 집을 수 있는 것이 더 없다. 처음 막힌 까닭을 알린다
                 p, (base, found) = first, seen
@@ -702,7 +686,7 @@ class App:
     def _use_known_spot(self) -> bool:
         """담은 물건을 되돌릴 때: 1번과 3번 칸은 사진 끝이라 물건이 잘려 가운데가 6 mm쯤 어긋나 보인다. 로봇이 놓은 자리를 이미 아니까 그 좌표로 집는다. 15 mm 넘게 다르면 누가 옮긴 것이므로 사진을 따른다."""
         path = self.root / "calibration" / "base_target.json"
-        base = _read_json(path)
+        base = read_json(path)
         if not base or not job.order_now(self.root).get("back"):
             return False
         eye = job.Eye(self.root)
@@ -735,20 +719,8 @@ class App:
         return ", ".join(f"{o['name']}: {job.STATES[o['state']]}" for o in view.get("objects", []) if o.get("state") in ODD_STATES)
 
     def keep_error(self, kind: str, reason: str, old: bool = False) -> str:
-        """오류 하나를 그때의 사진, 판단, 프로그램 버전과 함께 app/errors에 따로 남긴다. 사람이 보는 기록이고, 앱은 물건을 알아볼 때 읽지 않는다."""
-        scene, view, now = self.image_path("scene"), self._view(), datetime.now()
-        fresh = scene.exists() and (old or scene.stat().st_mtime > self.born)  # 이번에 찍은 사진만 붙인다
-        folder = self.root / "app" / "errors" / f"{now:%Y%m%d}"
-        folder.mkdir(parents=True, exist_ok=True)
-        stem = next(n for n in (f"{now:%H%M%S}_{k}" for k in range(100)) if not (folder / f"{n}.json").exists())
-        color = cv2.imread(str(scene)) if fresh else None
-        if color is not None:
-            cv2.imencode(".jpg", color, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tofile(str(folder / f"{stem}.jpg"))
-        rows = [{k: o.get(k) for k in ("name", "state", "size", "outline")} for o in view.get("objects", [])] if color is not None else []
-        shot = datetime.fromtimestamp(scene.stat().st_mtime) if color is not None else None
-        one = {"kind": kind, "reason": reason, "version": frozen.version(), "shot": shot and f"{shot:%m/%d %H:%M:%S}", "size": view.get("size") if rows else color is not None and [color.shape[1], color.shape[0]] or None, "objects": rows, "fixed": False, "note": ""}
-        (folder / f"{stem}.json").write_text(json.dumps(one, ensure_ascii=False), encoding="utf-8")
-        return f"{folder.name}/{stem}"
+        """old면 앱을 켜기 전에 찍은 사진도 붙인다."""
+        return error_log.keep(self.root, kind, reason, self.image_path("scene"), self._view(), 0.0 if old else self.born)
 
     def note_reply(self, name: str, reply: dict) -> None:
         """로봇 작업의 답을 보고, 실패했거나 못 알아본 물건이 있으면 오류 모음에 남긴다."""
@@ -765,34 +737,13 @@ class App:
             self.keep_error("못 알아봄", self._odd_text(self._view()))
 
     def errors(self, _body: dict) -> dict:
-        """오류 모음. 새 것부터 200개."""
-        made = []
-        for path in sorted((self.root / "app" / "errors").glob("*/*.json"), reverse=True)[:200]:
-            one = _read_json(path)
-            if one:
-                d, t = path.parent.name, path.stem
-                made.append({"key": f"{d}/{t}", "time": f"{d[4:6]}/{d[6:]} {t[:2]}:{t[2:4]}:{t[4:6]}", "image": path.with_suffix(".jpg").exists(), **one})
-        return {"ok": True, "errors": made, "states": job.STATES}
+        return error_log.recent(self.root)
 
     def fix_error(self, body: dict) -> dict:
-        """오류 하나에 무엇을 고쳤는지 적고, 고쳤음으로 표시한다."""
-        key = str(body.get("key") or "")
-        path = self.root / "app" / "errors" / f"{key}.json"
-        one = _read_json(path) if ERROR_KEY.fullmatch(key) else None
-        if not one:
-            raise Reply("오류 기록을 찾지 못했습니다. 화면을 새로 고치세요.")
-        one.update(fixed=bool(body.get("fixed")), note=str(body.get("note") or "").strip()[:300])
-        path.write_text(json.dumps(one, ensure_ascii=False), encoding="utf-8")
-        return {"ok": True}
+        return error_log.fix(self.root, body)
 
     def errors_file(self) -> bytes:
-        """오류와 수정점을 엑셀에서 여는 표(CSV)로."""
-        out = io.StringIO()
-        w = csv.writer(out)
-        w.writerow(["시각", "어디서", "오류", "프로그램 버전", "고쳤나", "수정한 점"])
-        safe = lambda v: "'" + v if v[:1] in ("=", "+", "-", "@") else v  # noqa: E731  엑셀이 계산식으로 읽지 않게 한다
-        w.writerows([e["time"], e["kind"], safe(e["reason"]), e["version"], "예" if e["fixed"] else "아니오", safe(e["note"])] for e in self.errors({})["errors"])
-        return out.getvalue().encode("utf-8-sig")
+        return error_log.table(self.root)
 
     def _table_age(self) -> str:
         """빈 작업대를 오늘 찍지 않았으면 찍은 때(예: 12월 28일 17:39). 오늘 찍었거나 연습 모드면 빈 글."""
@@ -890,7 +841,7 @@ class App:
         seen = self._view()  # 놓은 뒤 확인에서 「그대로 있는지, 굴러갔는지」를 가리려고 집기 전 자리를 적어 둔다
         mine = next((o for o in seen.get("objects", []) if o["n"] == seen.get("chosen")), None)
         others = [[o["x_mm"], o["y_mm"]] for o in seen.get("objects", []) if mine and o is not mine and o["name"] == mine["name"]]
-        found = _read_json(self.target_path) if self.target_path else None
+        found = read_json(self.target_path) if self.target_path else None
         region = cv2.imread(str(self.image_path("mask")), cv2.IMREAD_GRAYSCALE)
         ahead, before = {}, {}
         if self.real and stay and found and found.get("dest") and region is not None and self.ahead_on():
@@ -1126,66 +1077,11 @@ class App:
         return {"ok": True, "target": n, "reason": f"목표를 {self.TARGET_NAMES[n]}({n})로 바꿨습니다. 「촬영」을 누르세요."}
 
     # ---------- 회별 시간 기록 표 ----------
-    TIMING_COLS: ClassVar[list[str]] = ["카메라 연결", "촬영", "저장", "검출", "좌표", "경로", "동작 전 점검", "로봇 연결", "이동", "그리퍼", "합계"]
-    PLAN_LAPS: ClassVar[tuple[str, ...]] = ("오프셋 적용", "색 판정·놓을 곳·경로 계산", "집는 깊이 검사", "경로 안전 검사", "팔 도달 검사", "집기 전 검사(턱 자리)")
-
-    TIMING_PARTS: ClassVar[list[str]] = ["찍고 찾기", "계산과 점검", "집기", "옮겨 놓기", "그리퍼 여닫기", "홈 복귀"]
-
     def timing(self, _body: dict) -> dict:
-        """app/timing_log.csv를 물건 하나 옮길 때마다 한 줄로 묶는다. 초기화한 뒤의 기록만 있다.
-
-        cols는 표에 쓰는 세부 항목, parts는 그래프에 쓰는 여섯 구간이다. 회 번호가 없는 줄은 위치 보정이라, 경로를 새로 만들 때마다 나눈다."""
-        runs: list[dict] = []
-        now: dict[str, dict] = {}  # 회 번호 → 지금 채우는 줄
-        path = pick_engine.TIMING_LOG
-        lines = list(csv.DictReader(path.open(encoding="utf-8-sig"))) if path.exists() else []
-        for row in lines:
-            rid, label = row.get("회") or "", row.get("항목") or ""
-            try:
-                sec = float(row.get("초") or "0")
-            except ValueError:
-                continue
-            r = now.get(rid)
-            if r is None or (not rid and label == "경로 만들기 시작" and r["이동"]):
-                r = now[rid] = {"종류": "작업" if rid else "보정", "날짜": row.get("시각", "")[:10], "시각": row.get("시각", "")[11:19], "속도": None, **{c: 0.0 for c in self.TIMING_COLS}, "parts": dict.fromkeys(self.TIMING_PARTS, 0.0)}
-                runs.append(r)
-            if label == "속도(mm/s)":
-                r["속도"] = sec
-                continue
-            if label == "단계 촬영":  # 상주 프로그램이 없을 때(예전 방식)만 쓴다. 아래에서 처리
-                r["_shot"] = r.get("_shot", 0.0) + sec
-                continue
-            col = next((c for start, c in (("촬영 카메라 연결", "카메라 연결"), ("촬영 촬영(", "촬영"), ("촬영 사진 저장", "저장")) if label.startswith(start)), None)
-            col = col or {"단계 검출": "검출", "단계 좌표변환": "좌표", "동작 전 준비 점검": "동작 전 점검", "로봇 연결": "로봇 연결"}.get(label)
-            part = "찍고 찾기" if col in ("카메라 연결", "촬영", "저장", "검출", "좌표") else "계산과 점검"
-            stop = re.match(r"경유점 (\d)\(", label)
-            if label in self.PLAN_LAPS or label == "충돌 거리 검사":
-                col = "경로"
-            elif stop:
-                col, part = "이동", "집기" if int(stop[1]) <= 3 else "옮겨 놓기"
-            elif label == "홈 복귀":
-                col, part = "이동", "홈 복귀"
-            elif label.startswith("그리퍼") and label != "그리퍼 연결":
-                col, part = "그리퍼", "그리퍼 여닫기"
-            if col:
-                r[col] += sec
-                r["합계"] += sec
-                r["parts"][part] += sec
-        for r in runs:  # 세부 시간이 없는 회(예전 방식)는 촬영 단계 전체를 촬영 칸에
-            shot = r.pop("_shot", 0.0)
-            if not (r["카메라 연결"] or r["촬영"] or r["저장"]):
-                r["촬영"] += shot
-                r["합계"] += shot
-                r["parts"]["찍고 찾기"] += shot
-        rows = [{k: ({p: round(s, 1) for p, s in v.items()} if k == "parts" else round(v, 1) if isinstance(v, float) else v) for k, v in r.items()} for r in runs]
-        return {"ok": True, "cols": self.TIMING_COLS, "parts": self.TIMING_PARTS, "rows": rows}
+        return timing_report.table(pick_engine.TIMING_LOG)
 
     def timing_reset(self, _body: dict) -> dict:
-        """시간 기록을 비운다. 지운 기록은 timing_log_시각.csv로 이름을 바꿔 남긴다."""
-        path = pick_engine.TIMING_LOG
-        if path.exists():
-            path.rename(path.with_name(f"timing_log_{datetime.now():%Y%m%d_%H%M%S}.csv"))
-        return {"ok": True, "reason": "시간 기록을 비웠습니다. 이전 기록은 app/timing_log_날짜.csv로 남겼습니다."}
+        return timing_report.reset(pick_engine.TIMING_LOG)
 
     def reset_slots(self, _body: dict) -> dict:
         self._clear_stop()  # 연속 옮기기를 새로 시작할 때 지난 「정지」가 남아 있지 않게
@@ -1254,7 +1150,7 @@ class App:
 
     def _view(self) -> dict:
         """마지막 사진의 판단(job_view.json). 없으면 빈 dict."""
-        return _read_json(job.view_path(self.root, self.real)) or {}
+        return read_json(job.view_path(self.root, self.real)) or {}
 
     def _floor(self) -> np.ndarray:
         floor = cv2.imread(str(self.root / "vision" / "captures" / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED)
@@ -1368,7 +1264,7 @@ class App:
 
     def _grip_table(self) -> dict[int, float]:
         """JRT 파지위치 1~4번에 저장한 위치(mm). 화면에서 적은 것만 있다."""
-        data = _read_json(self.root / "app" / "grip_table.json") or {}
+        data = read_json(self.root / "app" / "grip_table.json") or {}
         return {int(n): float(v) for n, v in data.items() if n in ("1", "2", "3", "4") and job._num(v) and 0 <= v <= 76}
 
     def _width(self, item: dict) -> float | None:
@@ -1386,7 +1282,7 @@ class App:
     def grip_table(self, _body: dict) -> dict:
         table = self._grip_table()
         rows = [{"name": i["name"], "width": self._width(i), "grip": i.get("grip") or self._auto_grip(i), "own": bool(i.get("grip"))} for i in job.load(self.root)["items"]]
-        return {"ok": True, "table": {**{str(n): v for n, v in table.items()}, "w2": (_read_json(self.root / "app" / "grip_table.json") or {}).get("w2")}, "items": rows}
+        return {"ok": True, "table": {**{str(n): v for n, v in table.items()}, "w2": (read_json(self.root / "app" / "grip_table.json") or {}).get("w2")}, "items": rows}
 
     def set_grip_table(self, body: dict) -> dict:
         made = {}
@@ -1468,7 +1364,7 @@ class App:
             _, stopped = self._run_stages(skip_capture=True)
             if stopped:
                 raise Reply(stopped["reason"])
-            dest = (_read_json(self.target_path) or {}).get("dest")
+            dest = (read_json(self.target_path) or {}).get("dest")
             if not dest:
                 raise Reply("그 물건으로 가는 길을 만들지 못했습니다. 놓을 칸이 하나도 없으면 「물건·칸 설정」에서 먼저 정하세요.")
             p = self._plan({**dest, "gap_mm": job.RELEASE_GAP_MM, **self._own_grip(), "standing": True})
@@ -1548,7 +1444,7 @@ class App:
             if reason:
                 a["points"] = None
                 raise Reply(reason)
-        raw, found = _read_json(self.root / "calibration" / "base_target.json"), _read_json(self.target_path)
+        raw, found = read_json(self.root / "calibration" / "base_target.json"), read_json(self.target_path)
         a["tall"] = raw["height_mm"]
         if body.get("first"):
             self._auto_choose((raw["x_mm"], raw["y_mm"]))
@@ -1560,7 +1456,7 @@ class App:
 
     def _auto_choose(self, at: tuple[float, float]) -> None:
         """물건이 사진에 다 들어오고 팔이 안전하게 닿는 자리를 고르게 고르고, 지금 물건 자리에서부터 순서를 정한다."""
-        old, good, a = _read_json(self.root / "calibration" / "offset.json") or {}, [], self.auto
+        old, good, a = read_json(self.root / "calibration" / "offset.json") or {}, [], self.auto
         for p in job.calib_points(self._floor(), self.root, len(job.TEACH_TURNS), max(job.CALIB_EDGE_MM, a["size"] / 2 + 12)):
             try:
                 self._check_spots_reach([{**job.calib_target(p, [], old), "name": "촬영"}])
@@ -1594,7 +1490,7 @@ class App:
         a = self.auto
         if not a.get("points") or a["next"] >= len(a["points"]):
             raise Reply("자동 촬영을 처음부터 시작하세요.")
-        to = job.calib_target(a["points"][a["next"]], [], _read_json(self.root / "calibration" / "offset.json") or {})
+        to = job.calib_target(a["points"][a["next"]], [], read_json(self.root / "calibration" / "offset.json") or {})
         self._check_spots_reach([{**to, "name": f"촬영 {a['next'] + 1}번"}])
         dest = {"id": f"t{a['next']}", "name": f"촬영 {a['next'] + 1}", **to, "gap_mm": 2.0, "turn_deg": job.TEACH_TURNS[a["next"]], **self._own_grip(a["item"])}
         if a["at"]:
@@ -1681,102 +1577,16 @@ class App:
     # ---------- 사진 모음, 노트북끼리 옮기기 ----------
 
     def photos(self, _body: dict) -> dict:
-        """최근에 찍은 사진과 그때의 판단. 새 것부터 100장."""
-        made = []
-        for path in sorted((self.root / "app" / "photos").glob("*/*.json"), reverse=True)[:100]:
-            one = _read_json(path)
-            if one:
-                made.append({"key": f"{path.parent.name}/{path.stem}", "time": f"{path.parent.name[4:6]}/{path.parent.name[6:]} {path.stem[:2]}:{path.stem[2:4]}:{path.stem[4:6]}", "states": job.STATES, **one})
-        return {"ok": True, "photos": made}
+        return transfer.photos(self.root)
 
     def pack(self) -> bytes:
-        """등록한 물건, 학습 사진, 최근 사진 200장을 압축 파일 하나로. 모델과 로봇 보정값은 노트북마다 달라 넣지 않는다."""
-        out = io.BytesIO()
-        with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
-            z.writestr("items.json", json.dumps(job.load(self.root)["items"], ensure_ascii=False))
-            for path in sorted((self.root / "app" / "lessons").glob("*.*")):
-                z.write(path, f"lessons/{path.name}")
-            for shot in sorted((self.root / "app" / "photos").glob("*/*.json"))[-200:]:
-                for path in shot.parent.glob(f"{shot.stem}*"):
-                    z.write(path, f"photos/{path.parent.name}/{path.name}")
-        return out.getvalue()
+        return transfer.pack(self.root)
 
     def upload(self, _body: dict) -> dict:
-        """최근 사진과 학습 사진을 깃허브의 photos 가지에 올린다. 지금 작업 중인 가지와 파일은 건드리지 않는다(색인을 따로 쓴다)."""
-        repo, app_dir, cap = self.root.parent, self.root / "app", self.root / "vision" / "captures"
-        index = app_dir / "photos.index"
-        env = {**os.environ, "GIT_INDEX_FILE": str(index), "GIT_TERMINAL_PROMPT": "0", **{f"GIT_{who}_{k}": v for who in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "robot-app"), ("EMAIL", "robot-app@users.noreply.github.com"))}}
-
-        def git(*args: str, data: bytes | None = None) -> str:
-            out = subprocess.run(["git", *args], cwd=repo, env=env, input=data, capture_output=True, timeout=300, check=False)
-            if out.returncode:
-                raise Reply(f"깃에 올리지 못했습니다: {out.stderr.decode('utf-8', 'replace').strip()[-300:]}")
-            return out.stdout.decode("utf-8", "replace").strip()
-
-        files: dict[str, bytes] = {"items.json": json.dumps(job.load(self.root)["items"], ensure_ascii=False).encode()}
-        for path in sorted((app_dir / "lessons").glob("*.*")):
-            files[f"lessons/{path.name}"] = path.read_bytes()
-        for shot in sorted((app_dir / "photos").glob("*/*.json"))[-40:]:
-            for path in shot.parent.glob(f"{shot.stem}*"):
-                files[f"photos/{path.parent.name}/{path.name}"] = path.read_bytes()
-        for name in ("table.png", "scene_color.png"):
-            image = cv2.imread(str(cap / name))
-            if image is not None:
-                files[f"now/{name[:-4]}.jpg"] = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()
-        for name in ("floor_depth.tiff", "scene_depth.tiff"):
-            image = cv2.imread(str(cap / name), cv2.IMREAD_UNCHANGED)
-            if image is not None:
-                files[f"now/{name[:-5]}.png"] = cv2.imencode(".png", (np.nan_to_num(image, nan=0.0, posinf=0.0, neginf=0.0).clip(0, 6500) * 10).astype(np.uint16))[1].tobytes()
-        try:
-            index.unlink(missing_ok=True)
-            here = _read_json(app_dir / "laptop.json") or {"id": f"{time.time_ns() // 1_000_000 % 100000:05d}"}  # 노트북 이름 대신 아무 뜻 없는 번호로 나눈다
-            (app_dir / "laptop.json").write_text(json.dumps(here), encoding="utf-8")
-            old = git("ls-remote", "origin", "refs/heads/photos").split()
-            if old:
-                git("fetch", "origin", "photos")
-                git("read-tree", old[0])
-            lines = [f"100644 {git('hash-object', '-w', '--stdin', data=data)}\t{here['id']}/{name}" for name, data in files.items()]
-            git("update-index", "--add", "--index-info", data=("\n".join(lines) + "\n").encode())
-            made = git("commit-tree", git("write-tree"), *(["-p", old[0]] if old else []), "-m", f"사진 {datetime.now():%m-%d %H:%M}")
-            git("push", "origin", f"{made}:refs/heads/photos")
-        except FileNotFoundError:
-            raise Reply("이 노트북에 git이 없거나 저장소가 압축 파일로 받은 것이라 올릴 수 없습니다. 「내보내기」를 쓰세요.") from None
-        except subprocess.TimeoutExpired:
-            raise Reply("5분 안에 올리지 못했습니다. 인터넷을 확인하세요.") from None
-        finally:
-            index.unlink(missing_ok=True)
-        return {"ok": True, "reason": f"사진을 깃에 올렸습니다(photos 가지, {here['id']} 폴더)"}
+        return transfer.upload(self.root)
 
     def unpack(self, data: bytes) -> dict:
-        """pack으로 만든 파일을 더한다. 이미 있는 물건과 사진은 그대로 둔다. 정한 이름과 모양의 파일만 받는다."""
-        try:
-            with zipfile.ZipFile(io.BytesIO(data)) as z:
-                if sum(i.file_size for i in z.infolist()) > 4 * PACK_MAX:
-                    raise Reply("파일이 너무 큽니다.")
-                items, files = json.loads(z.read("items.json")), {i.filename: z.read(i) for i in z.infolist() if PACK_NAME.fullmatch(i.filename)}
-        except (zipfile.BadZipFile, KeyError, ValueError):
-            raise Reply("이 앱에서 「내보내기」로 만든 파일이 아닙니다.") from None
-        work = job.load(self.root)
-        ids, names, added = {i["id"] for i in work["items"]}, {i["name"] for i in work["items"]}, []
-        for i in items if isinstance(items, list) else []:
-            if not isinstance(i, dict) or i.get("id") in ids or i.get("name") in names:
-                continue
-            if i.get("class") not in job.MODEL_CLASSES:  # 저쪽 모델이 배운 번호는 이쪽 모델에 없다
-                i["class"] = i.get("seen") or job.NEW_CLASS
-            added.append({**i, "spots": []})
-        try:
-            work = job.clean({**work, "items": [*work["items"], *added]}, self.root)
-        except (ValueError, KeyError, TypeError, AttributeError):
-            raise Reply("파일 안의 물건 정보가 맞지 않습니다.") from None
-        count = 0
-        for name, raw in files.items():
-            path = self.root / "app" / name
-            if not path.exists():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(raw)
-                count += name.endswith(".jpg")
-        job.save(work, self.root)
-        return {"ok": True, "reason": f"물건 {len(added)}개와 사진 {count}장을 가져왔습니다. 놓을 칸은 「설정」에서 정하세요"}
+        return transfer.unpack(self.root, data)
 
     def column(self, _body: dict) -> dict:
         """사진 오른쪽에 세로 세 칸을 만들고, 지금 사진에 보이는 물건부터 한 칸씩 배정한다. 앞 설정은 날짜를 붙여 남긴다."""
@@ -1840,7 +1650,7 @@ class App:
 
     def close_cells(self, eye) -> list[list[int]]:
         """화면에 빨갛게 칠할 칸(사진 픽셀): 로봇 몸에 너무 가까운 곳."""
-        cells = (_read_json(self.root / "app" / "captures" / "clear_map.json") or {}).get("cells", [])
+        cells = (read_json(self.root / "app" / "captures" / "clear_map.json") or {}).get("cells", [])
         return [[round(p) for p in eye.to_pixel(*eye.seen(x, y), 8.0)] for x, y, gap in cells if gap < job.CLOSE_MM]
 
     def reset_job(self, _body: dict) -> dict:
@@ -2232,7 +2042,7 @@ class App:
         if straight and before is None:
             raise Reply("사진에서 타공판 구멍 줄을 찾지 못해 각도를 맞출 수 없습니다. 작업대를 비우고 다시 하세요. 로봇은 움직이지 않았습니다.")
         old, cal = limits.home_pose, self.root / "calibration"
-        view, camera = pick_engine._load_robot_view(self.root), _read_json(cal / "T_base_cam.json")
+        view, camera = pick_engine._load_robot_view(self.root), read_json(cal / "T_base_cam.json")
         eye = np.array(camera["T_base_cam"], dtype=float)
         if straight and abs(before) < 0.5 and not (dx or dy):
             raise Reply(f"이미 똑바릅니다(기울기 {abs(before):.1f}°). 로봇은 움직이지 않았습니다.")
@@ -2263,7 +2073,7 @@ class App:
         if math.dist((now.x_mm, now.y_mm, now.z_mm), (want.x_mm, want.y_mm, want.z_mm)) > 1.5 or abs((now.rotation_deg[2] - want.rotation_deg[2] + 180) % 360 - 180) > 0.5:
             raise Reply("로봇이 말한 자리와 다른 곳에 섰습니다. 값은 바꾸지 않았습니다. 「촬영 대기 자세로 보내기」로 돌아가세요.")
         moved = view.link_frames(dh, np.array(joints, dtype=float))[5] @ on_link
-        data = _read_json(cal / "robot.json")
+        data = read_json(cal / "robot.json")
         data["home_joints_deg"] = [round(float(q), 3) for q in joints]
         data["home_tool_pose"] = [round(v, 2) for v in (now.x_mm, now.y_mm, now.z_mm, *now.rotation_deg)]
         if straight:  # 집고 놓는 손목 방향도 촬영 자세와 같게 둔다
@@ -2287,7 +2097,7 @@ class App:
 
         카메라 자리는 그대로 두고 방향만 돌린 뒤 작업대 높이를 TABLE_Z_MM에 맞춘다. 0.3°보다 작으면 두고, 4°보다 크면 고정이 풀린 것으로 보고 멈춘다."""
         cal = self.root / "calibration"
-        data, k = _read_json(cal / "T_base_cam.json"), _read_json(cal / "intrinsics.json")
+        data, k = read_json(cal / "T_base_cam.json"), read_json(cal / "intrinsics.json")
         depth = cv2.imread(str(self.root / "vision" / "captures" / "floor_depth.tiff"), cv2.IMREAD_UNCHANGED)[::4, ::4].astype(float)
         t = np.array(data["T_base_cam"], dtype=float)
         v, u = np.mgrid[0 : depth.shape[0], 0 : depth.shape[1]] * 4
@@ -2347,12 +2157,12 @@ class App:
         self.image_path("table").write_bytes(self.image_path("scene").read_bytes())
         self.cal = {}
         level = self._level_camera()
-        return {**self.get_job({}), "level": level, "home": _read_json(self.root / "calibration" / "robot.json")["home_tool_pose"], "tilt": self._plate_tilt(), "off": self._spots_off_plate()}
+        return {**self.get_job({}), "level": level, "home": read_json(self.root / "calibration" / "robot.json")["home_tool_pose"], "tilt": self._plate_tilt(), "off": self._spots_off_plate()}
 
     # ---------- 위치 보정 ----------
 
     def calib_state(self, _body: dict) -> dict:
-        now = _read_json(self.root / "calibration" / "offset.json") or {}
+        now = read_json(self.root / "calibration" / "offset.json") or {}
         return {"ok": True, "now": now, **{k: self.cal.get(k) for k in ("points", "pairs", "result", "before", "saved", "check")}}
 
     def calib_measure(self, body: dict) -> dict:
@@ -2363,7 +2173,7 @@ class App:
             if not (self.root / "app" / "captures" / "clear_map.json").exists():
                 raise Reply("충돌 지도를 만드는 중입니다. 20초쯤 뒤에 다시 누르세요.")
             new, before = self.cal.get("result"), self.cal.get("before") or [0]
-            old = _read_json(self.root / "calibration" / "offset.json") or {}
+            old = read_json(self.root / "calibration" / "offset.json") or {}
             if body.get("check") and new and not self.cal.get("check") and not self.cal.get("saved") and self.real and (old.get("center") != "top" or np.mean(new["error_mm"]) < np.mean(before)):
                 raise Reply("방금 잰 보정을 아직 저장하지 않았습니다. 확인을 시작하면 지워지니 3번에서 먼저 저장하세요.")
             self.cal = {"points": job.calib_points(self._floor(), self.root, 3 if body.get("check") else 9), "check": bool(body.get("check")), "pairs": [], "at": None, "next": 0}
@@ -2386,8 +2196,8 @@ class App:
                 reason = self.run_all.run_stage(folder, args, outs)
             if reason:
                 raise Reply(reason)
-        raw = _read_json(self.root / "calibration" / "base_target.json")
-        old = _read_json(self.root / "calibration" / "offset.json") or {}
+        raw = read_json(self.root / "calibration" / "base_target.json")
+        old = read_json(self.root / "calibration" / "offset.json") or {}
         was, cal["from"] = cal.get("from"), [raw["x_mm"], raw["y_mm"]]
         if first:
             self._calib_choose((raw["x_mm"], raw["y_mm"]), old)
@@ -2428,10 +2238,10 @@ class App:
     def calib_move(self, body: dict) -> dict:
         """테이프를 다음 자리로 옮긴다. 경로마다 도달·충돌 거리 검사를 통과해야 움직인다."""
         _confirmed(body)
-        cal, raw = self.cal, _read_json(self.root / "calibration" / "base_target.json")
+        cal, raw = self.cal, read_json(self.root / "calibration" / "base_target.json")
         if not cal.get("points") or cal["next"] >= len(cal["points"]):
             raise Reply("위치 보정을 처음부터 시작하세요.")
-        to = job.calib_target(cal["points"][cal["next"]], cal["pairs"], _read_json(self.root / "calibration" / "offset.json") or {})
+        to = job.calib_target(cal["points"][cal["next"]], cal["pairs"], read_json(self.root / "calibration" / "offset.json") or {})
         self._check_spots_reach([{**to, "name": f"보정 {cal['next'] + 1}번"}])
         dest = {"id": f"c{cal['next']}", "name": f"보정 {cal['next'] + 1}", **to, "gap_mm": 2.0}
         if cal["at"]:
@@ -2481,7 +2291,7 @@ class App:
         _, limits = self._robot()
         notes, camera, objects, box = [], None, [], None
         d5 = self.root / "vision" if self.real else self.root / "vision" / "captures" / "sample"
-        target = _read_json(self.target_path or d5 / "target.json")
+        target = read_json(self.target_path or d5 / "target.json")
         try:
             t, _ = to_base.load_extrinsic(self.root / "calibration" / "T_base_cam.json")
             k = to_base.load_intrinsics(self.root / "calibration" / "intrinsics.json")
@@ -2489,7 +2299,7 @@ class App:
                 "position": [round(float(a), 1) + 0.0 for a in t[:3, 3]], "look": [round(float(a), 4) + 0.0 for a in t[:3, 2]],
                 "up": [round(float(-a), 4) + 0.0 for a in t[:3, 1]], "fov_deg": round(math.degrees(2 * math.atan(k["cy"] / k["fy"])), 1),
                 "aspect": round(k["cx"] / k["cy"], 3),
-                "on_wrist": (_read_json(self.root / "calibration" / "T_base_cam.json") or {}).get("setup") == "eye_in_hand",  # 손목 카메라는 로봇과 함께 움직인다
+                "on_wrist": (read_json(self.root / "calibration" / "T_base_cam.json") or {}).get("setup") == "eye_in_hand",  # 손목 카메라는 로봇과 함께 움직인다
             }
             objects = twin_objects(d5 / "objects.csv", k, t, (target["u"], target["v"]) if target else None)
             box = self._target_box(objects, target, k, t)
@@ -2522,7 +2332,7 @@ class App:
         return {
             "ok": True, "real": self.real, "box": [list(axis) for axis in limits.workspace_mm],
             "home": None if h is None else [h.x_mm, h.y_mm, h.z_mm, *h.rotation_deg], "home_joints": home_joints, "path_joints": path_joints,
-            "camera": camera, "photo": photo, "gripper": gripper, "objects": objects, "base_target": _read_json(self.root / "calibration" / "base_target.json"),
+            "camera": camera, "photo": photo, "gripper": gripper, "objects": objects, "base_target": read_json(self.root / "calibration" / "base_target.json"),
             "photo_fill": photo_fill(self.image_path(photo), self.image_path("mask")) if photo else None,
             "path": path, "obstacles": self._twin_boxes(notes), "grasp": grasp, "slot": pick_engine._latest.get("slot"), "places": self.places({})["classes"], "notes": notes,
             "grip_at": pick_engine.GRIP_AT, "release_at": pick_engine.RELEASE_AT,  # 경로 재생 때 집고 놓는 경유점 번호
@@ -2533,7 +2343,7 @@ class App:
         found = next((o for o in objects if o["target"]), None)
         if found is None or target is None:
             return None
-        base = _read_json(self.root / "calibration" / "base_target.json") or {}
+        base = read_json(self.root / "calibration" / "base_target.json") or {}
         is_round = "yaw_base_deg" in base and base["yaw_base_deg"] is None  # calibration가 둥근 물체로 봤다
         view = self._view()
         size = next((o.get("size") for o in view.get("objects", []) if o["n"] == view.get("chosen")), None)
@@ -2732,7 +2542,7 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 kind = {".jpg": "image/jpeg", ".png": "image/png"}.get(found.suffix, "text/plain; charset=utf-8")
                 self._file(found.read_bytes(), kind, found.name if "save" in query else "")
-        elif path.startswith("/api/error/") and ERROR_KEY.fullmatch(path[11:]):
+        elif path.startswith("/api/error/") and error_log.ERROR_KEY.fullmatch(path[11:]):
             shot = self.app.root / "app" / "errors" / f"{path[11:]}.jpg"
             self._file(shot.read_bytes(), "image/jpeg") if shot.exists() else self._send(404, {"ok": False, "reason": "사진이 없습니다."})
         elif re.fullmatch(r"/api/photo/\d{8}/\d{6}", path):
@@ -2787,7 +2597,7 @@ class Handler(SimpleHTTPRequestHandler):
         json_type, path = kind == "application/json", urlparse(self.path).path
         if path == "/api/unpack" and kind == "application/zip" and self._local_host() and self._same_origin():
             length = int(self.headers.get("Content-Length") or 0)
-            if not 0 < length <= PACK_MAX:
+            if not 0 < length <= transfer.PACK_MAX:
                 self._send(400, {"ok": False, "reason": "파일이 비었거나 너무 큽니다."})
                 return
             data = self.rfile.read(length)
