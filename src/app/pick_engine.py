@@ -224,7 +224,7 @@ def clearance_checker(root: Path | None, limits):
 
 
 _AWAY: dict = {}  # 「한 번 찍고 연달아 옮기기」에서 홈으로 돌아가지 않고 서 있는 자세. 비어 있으면 홈에서 시작한다
-AWAY_TOL_MM = 5.0
+AWAY_TOL_MM, AWAY_WAIT_S = 5.0, 2.0  # 앞 물건을 놓고 선 자리에서 이보다 벗어나 있으면 출발하지 않는다. 위치 값이 늦게 올 수 있어 이만큼(s) 다시 읽는다
 
 
 def away() -> bool:
@@ -348,8 +348,16 @@ def _require_start(robot_io: ModuleType, robot, limits, real: bool) -> None:
         return
     if not real:  # 연습 로봇은 접속할 때마다 홈에서 시작한다
         return
-    now = robot_io.to_tip(limits, robot.tool_pose())
-    off = math.dist((now.x_mm, now.y_mm, now.z_mm), (pose.x_mm, pose.y_mm, pose.z_mm))
+    began, first = time.monotonic(), None
+    while True:  # 놓고 올라오자마자 출발하면 로봇이 보내는 위치가 아직 이동 중일 때의 값이다(12/30 17:42 다 와서 「5 mm 벗어남」으로 멈춤). 새 값이 올 때까지 다시 읽는다
+        now = robot_io.to_tip(limits, robot.tool_pose())
+        off = math.dist((now.x_mm, now.y_mm, now.z_mm), (pose.x_mm, pose.y_mm, pose.z_mm))
+        first = off if first is None else first
+        if off <= AWAY_TOL_MM or time.monotonic() - began > AWAY_WAIT_S:
+            break
+        time.sleep(0.1)
+    if first > AWAY_TOL_MM:
+        timing_log(f"위치 값 기다림: 처음 {first:.1f} mm → {off:.1f} mm", time.monotonic() - began)
     if off > AWAY_TOL_MM:
         raise robot_io.SafetyError(f"로봇이 앞 물건을 놓고 멈춘 자리에서 {off:.0f} mm 벗어나 있습니다. 「촬영 대기 자세로 보내기」를 누르세요.")
 
