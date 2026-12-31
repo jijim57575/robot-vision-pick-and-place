@@ -156,6 +156,27 @@ def remove(root: Path, numbers: list[str]) -> int:
     return len({r["주문번호"] for r in out})
 
 
+def fixed(root: Path) -> dict:
+    """고정 주문 {"on": 쓰는 중인가, "names": 칸 순서대로 물건 이름(빈 글자면 비워 둠)}. 한 번 정하면 앱을 다시 켜도 남는다."""
+    try:
+        data = json.loads(_path(root).with_name("fixed.json").read_text(encoding="utf-8"))
+        return {"on": data["on"] is True, "names": [str(n) for n in data["names"]]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"on": False, "names": []}
+
+
+@_one_at_a_time
+def set_fixed(root: Path, on: bool, names: list[str], known: list[str]) -> None:
+    strange = sorted({n for n in names if n and n not in known})
+    if strange:
+        raise OrderError(f"등록하지 않은 물건입니다: {', '.join(strange)}.")
+    if on and not any(names):
+        raise OrderError("고정 주문에 물건을 하나 넘게 고르세요.")
+    path = _path(root).with_name("fixed.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"on": on, "names": names}, ensure_ascii=False), encoding="utf-8")
+
+
 def set_now(root: Path, order: dict | None, job: dict, fresh: bool = True) -> None:
     """로봇이 지금 할 주문을 order_now.json에 적는다. None이면 지운다. fresh면 첫 사진에서 칸이 모두 비었는지부터 본다."""
     path = root / "app" / "order_now.json"

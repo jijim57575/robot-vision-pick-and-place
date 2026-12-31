@@ -136,3 +136,7 @@ th { background: none; color: var(--ink-2); font-weight: 400; } th, td { border-
 .fingers polygon { fill: rgba(255, 255, 255, 0.55); stroke: #fff; stroke-width: 5; } .fingers line { stroke: #fff; stroke-width: 4; stroke-dasharray: 12 10; } .fingers.place polygon { fill: rgba(255, 208, 0, 0.45); stroke: #ffd000; } .fingers.place line { stroke: #ffd000; }
 .fingers text { font-size: 34px; font-weight: 700; fill: #111; text-anchor: middle; dominant-baseline: central; } .fingers polygon, .fingers line, .fingers text { pointer-events: none; }
 .reg-list article .btn { justify-self: start; margin-top: 0.3rem; }
+/* 받은 주문과 고정 주문을 오가는 탭 */
+.ol-tabs { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); } .ol-tabs button { min-height: 2.5rem; border: 0; background: none; font: inherit; color: var(--ink-2); cursor: pointer; } .ol-tabs button + button { border-left: 1px solid var(--line); } .ol-tabs button[aria-pressed="true"] { background: var(--ink); color: #fff; font-weight: 600; }
+.op > .op-list { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+.op-list li.fix { display: flex; align-items: center; gap: 0.6rem; } .op-list li.fix b { white-space: nowrap; font-weight: 600; } .op-list li.fix select { flex: 1; min-width: 0; min-height: 2.4rem; font: inherit; } .op-list li.fix .st { width: 3.4rem; text-align: right; font-size: 0.92rem; white-space: nowrap; }

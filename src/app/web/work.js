@@ -319,6 +319,7 @@ function opIdle() {
   const bad = state.lights.filter((l) => l.kind === "fail");
   if (state.readyFailed) opShow("fail", "아직 시작할 수 없습니다", ["담당자를 불러 주세요"], `준비 점검 실패 ${state.readyFailed}개. 「설정」의 「준비 점검」에 고치는 법이 있습니다.`);
   else if (bad.length) opShow("fail", bad.map((l) => `${l.name} ${l.text}`).join(", "), [bad[0].tip]);
+  else if (!ordersNow() && fixedPlan()) opShow("ok", "고정 주문 준비", [`${fixedNames().join(", ")}를 왼쪽에 9 cm 넘게 띄워 놓고 시작하세요`]);
   else if (ordersNow() || ordersWait().length) {
     const o = ordersNow() || ordersWait()[0];
     opShow("ok", `주문 ${o.id} 준비`, [`${o.lines.map((l) => l.item).join(", ")}를 왼쪽에 9 cm 넘게 띄워 놓고 시작하세요`]);

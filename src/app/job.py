@@ -17,6 +17,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import orders
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 JOB_PATH = HERE / "job.json"
@@ -173,6 +175,12 @@ def order_now(root: Path = ROOT) -> dict:
         return json.loads((root / "app" / "order_now.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+def fixed_want(job: dict, root: Path = ROOT) -> dict:
+    """고정 주문을 쓰는 중이면 {자리 id: 물건 id}. 주문을 시작하기 전에도 칸이 정해진 것으로 보이게 한다."""
+    plan, ids = orders.fixed(root), {i["name"]: i["id"] for i in job["items"]}
+    return {s["id"]: ids[n] for s, n in zip(job["spots"], plan["names"]) if n in ids} if plan["on"] else {}
 
 
 def jaw_first(root: Path = ROOT) -> float | None:
@@ -463,7 +471,7 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
     """잰 물체(rows)를 지금 설정과 맞춰 할 일과 자리를 정한다. 설정만 바꿨을 때는 사진을 다시 찍지 않고 이것만 다시 한다."""
     job, eye = load(root), Eye(root)
     items = {i["id"]: i for i in job["items"]}
-    want = order_now(root).get("want")
+    want = order_now(root).get("want") or fixed_want(job, root)
     if want:  # 주문이 있으면 주문서의 칸 배정을 쓰고, 주문에 없는 물건은 건드리지 않는다
         items = {k: {**i, "on": True, "spots": [s for s, x in want.items() if x == k]} for k, i in items.items()}
     owner = {s: i for i in items.values() for s in i["spots"]}

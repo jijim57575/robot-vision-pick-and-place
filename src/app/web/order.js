@@ -7,6 +7,35 @@ const ordersNow = () => work.orders && work.orders.orders.find((o) => o.id === w
 const ordersWait = () => (work.orders ? work.orders.orders.filter((o) => ["대기", "작업 중"].includes(o.state) && o.id !== work.orders.now) : []);
 const colorBy = (name) => ((work.job && work.job.items.find((i) => i.name === name)) || {}).color || "#9aa7af";
 
+const fixedPlan = () => (work.orders && work.orders.fixed && work.orders.fixed.on ? work.orders.fixed : null);
+const fixedNames = () => (fixedPlan() ? fixedPlan().names.filter(Boolean) : []);
+
+/** 고정 주문을 켜고 끄거나 바꾼다. */
+async function saveFixed(change) {
+  if (state.busy || state.cont) return showAlarm("로봇이 움직이는 중에는 바꿀 수 없습니다. 정지한 뒤 바꾸세요.");
+  const d = await api("/api/orders/fixed", change);
+  if (!d.ok) return drawList();
+  if (!ordersNow()) { state.opResult = false; work.finished = null; work.startText = ""; }
+  await gotOrders(d);
+  drawList();
+  return opIdle();
+}
+
+/** 고정 주문을 고르는 줄: 칸마다 물건 하나. */
+function fixedRows() {
+  const plan = fixedPlan(), objects = work.view.objects || [], used = [];
+  return work.orders.spots.map((s, k) => {
+    const name = plan.names[k], dot = el("span", { className: "dot" }), pick = el("select", {}, el("option", { value: "", textContent: "비워 둠" }), ...work.orders.items.map((i) => el("option", { value: i.name, textContent: i.name })));
+    dot.style.background = name ? colorBy(name) : "transparent";
+    pick.value = name;
+    pick.setAttribute("aria-label", `${s} 칸에 담을 물건`);
+    pick.addEventListener("change", () => saveFixed({ names: plan.names.map((n, i) => (i === k ? pick.value : n)) }));
+    const seen = objects.find((o) => o.name === name && !used.includes(o) && ["todo", "placed", "full"].includes(o.state));
+    if (seen) used.push(seen);
+    return el("li", { className: "fix" }, dot, el("b", { textContent: `${s} 칸` }), pick, el("span", { className: "st", textContent: !name || !objects.length ? "" : seen ? "보임" : "안 보임" }));
+  });
+}
+
 /** 테이프 그림. 위에서 본 모양을 물건 색으로 그린다. */
 function tapeIcon(color) {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -107,7 +136,9 @@ setInterval(async () => {
 /** 「시작」 버튼에 다음에 할 일을 적는다. */
 function startLabel(text = "") {
   if (text) work.startText = text;
-  const now = ordersNow(), wait = ordersWait();
+  const now = ordersNow(), wait = ordersWait(), plan = fixedPlan();
+  document.querySelectorAll("[data-fixed]").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.fixed === "1") === Boolean(plan))));
+  if (plan && !now) { $("#op-start").textContent = work.startText || "고정 주문 시작"; if (!(work.finished && state.opResult)) $("#op-list-title").textContent = "고정 주문"; return; }
   if (!now && work.finished && state.opResult) { $("#op-start").textContent = work.startText || "시작"; return; }
   $("#op-start").textContent = work.startText && (now || text) ? work.startText : now ? "계속하기" : wait.length ? "주문 시작" : "시작";
   $("#op-list-title").textContent = now ? `주문 ${now.id}  ${now.who}` : wait.length ? `기다리는 주문 ${wait.length}건` : "작업 목록";
@@ -125,6 +156,12 @@ function drawOrderList() {
       return el("li", { className: "placed" }, dot, el("strong", { textContent: l.item }), el("span", { className: "where", textContent: `${l.spot} 칸` }), el("span", { className: "st", textContent: "담음" }));
     }), ...(wait.length ? [el("li", { className: "none", textContent: `다음 주문 ${wait.length}건` })] : []));
     work.done = work.all = last.lines.length;
+    return true;
+  }
+  if (!now && fixedPlan()) {
+    $("#op-items").replaceChildren(...fixedRows(), ...(wait.length ? [el("li", { className: "none", textContent: `기다리는 주문 ${wait.length}건은 「받은 주문」에 있습니다` })] : []));
+    work.done = 0;
+    work.all = fixedNames().length;
     return true;
   }
   if (!now && (!wait.length || (work.view.objects || []).some((o) => o.state === "todo") && work.began && !work.ended)) return false;
@@ -156,6 +193,7 @@ async function closeOrder() {
     work.startText = "";
     await gotOrders(data);
     const next = ordersWait().length;
+    if (fixedPlan()) return opResult("ok", `주문 ${now.id} 완료`, ["칸에 있는 물건을 왼쪽으로 옮기고 「고정 주문 시작」을 누르면 같은 주문을 다시 합니다"]);
     if (next) startLabel("다음 주문");
     return opResult("ok", `주문 ${now.id} 완료`, [next ? "칸에 있는 물건을 꺼내고 「다음 주문」을 누르세요" : "칸에 있는 물건을 꺼내 주세요"]);
   }
@@ -191,8 +229,8 @@ async function restartWork() {
 async function startWork() {
   state.opResult = false;
   work.finished = null;
-  if (!ordersNow() && ordersWait().length) {
-    const data = await api("/api/orders/start", {});
+  if (!ordersNow() && (fixedPlan() || ordersWait().length)) {
+    const data = await api("/api/orders/start", fixedPlan() ? { fixed: true } : {});
     if (!data.ok) return opResult("warn", "주문을 시작하지 못했습니다", [data.reason]);
     await gotOrders(data);
   }
@@ -208,6 +246,7 @@ function saveText(name, text) {
 }
 
 function wireOrder() {
+  document.querySelectorAll("[data-fixed]").forEach((b) => b.addEventListener("click", () => saveFixed({ on: b.dataset.fixed === "1" })));
   $("#od-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const data = await api("/api/orders/add", { who: $("#od-who").value, names: picked() });
