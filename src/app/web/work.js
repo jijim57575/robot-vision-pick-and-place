@@ -123,7 +123,7 @@ function drawFingers(svg) {
   }
 }
 
-/** 「손가락 자리 보기」를 켜 두면 움직이기 전에 멈춰 사진에서 확인받는다. 집어도 되면 true. */
+/** 「집기 전 확인」를 켜 두면 움직이기 전에 멈춰 사진에서 확인받는다. 집어도 되면 true. */
 function lookFirst() {
   if (!$("#see-jaws").checked || !work.fingers) return Promise.resolve(true);
   const f = work.fingers, o = (work.view.objects || []).find((x) => x.n === work.view.chosen);
@@ -349,16 +349,16 @@ function opPrepared(data) {
   work.fingers = (data.ok && data.fingers) || null;
   paint();
   if (data.stage === "놓은 뒤 확인") {
-    startLabel("계속하기");
-    return opResult("fail", "담기지 않아 멈췄습니다", [data.reason, "칸과 그리퍼를 눈으로 확인한 뒤 「계속하기」를 누르세요"]);
+    startLabel("이어서");
+    return opResult("fail", "담기지 않아 멈췄습니다", [data.reason, "칸과 그리퍼를 눈으로 확인한 뒤 「이어서」를 누르세요"]);
   }
   if (data.stage === "그리퍼") {
-    startLabel("계속하기");
-    return opResult("fail", "그리퍼를 확인하세요", [data.reason, "「그리퍼 힘 빼기」로 물건을 빼고, 벌어진 것을 본 뒤 「계속하기」를 누르세요"]);
+    startLabel("이어서");
+    return opResult("fail", "그리퍼를 확인하세요", [data.reason, "「그리퍼 힘 빼기」로 물건을 빼고, 벌어진 것을 본 뒤 「이어서」를 누르세요"]);
   }
   if (data.stage === "칸") {
-    startLabel("계속하기");
-    return opResult("warn", `${data.left.join(", ")} 칸에 물건이 남아 있어요`, ["꺼내고 「계속하기」를 누르세요"]);
+    startLabel("이어서");
+    return opResult("warn", `${data.left.join(", ")} 칸에 물건이 남아 있어요`, ["꺼내고 「이어서」를 누르세요"]);
   }
   if (data.done && ordersNow()) {
     setStep(work.done ? 6 : -1);
@@ -370,14 +370,14 @@ function opPrepared(data) {
     setStep(work.done ? 6 : -1);
     if (left.length) {
       const kind = left.find((o) => o.state === "unknown") || left[0];
-      const say = { tall: ["높이를 모르는 물건이 있어요", "「물건 등록」에서 다시 등록하며 높이를 적어 주세요"], unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하세요. 이미 등록한 물건이면 그 이름을 고르세요"], nospot: ["놓을 칸을 정하지 않은 물건이 있어요", "주문하면 칸이 저절로 정해집니다. 주문 없이 옮기려면 「설정」에서 칸을 고르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「계속하기」를 누르세요"], shape: ["둥글지 않은 물건이 있어요", "3지 그리퍼는 둥근 물건만 잡습니다. 빼고 「계속하기」를 누르세요"], blocked: ["옆 물건 때문에 못 집은 물건이 있어요", "물건 사이를 띄우고 「계속하기」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「계속하기」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「계속하기」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「계속하기」를 누르세요"] }[kind.state];
-      startLabel("계속하기");
-      if (kind.state === "full" && kind.block) return opResult("warn", `${kind.name}: ${kind.block[0]} 칸 옆에 ${kind.block[1]}가 있어요`, [`${kind.block[1]}를 칸에서 멀리 옮기고 「계속하기」를 누르세요`]);
+      const say = { tall: ["높이를 모르는 물건이 있어요", "「물건 등록」에서 다시 등록하며 높이를 적어 주세요"], unknown: ["처음 보는 물건이 있어요", "「물건 등록」에서 추가하세요. 이미 등록한 물건이면 그 이름을 고르세요"], nospot: ["놓을 칸을 정하지 않은 물건이 있어요", "주문하면 칸이 저절로 정해집니다. 주문 없이 옮기려면 「설정」에서 칸을 고르세요"], full: ["놓을 자리가 다 찼어요", "놓인 물건을 치우고 「이어서」를 누르세요"], shape: ["둥글지 않은 물건이 있어요", "3지 그리퍼는 둥근 물건만 잡습니다. 빼고 「이어서」를 누르세요"], blocked: ["옆 물건 때문에 못 집은 물건이 있어요", "물건 사이를 띄우고 「이어서」를 누르세요"], size: ["그리퍼로 잡을 수 없는 물건이 있어요", "그 물건을 빼고 「이어서」를 누르세요"], close: ["로봇에 너무 가까운 물건이 있어요", "로봇에서 먼 쪽으로 옮기고 「이어서」를 누르세요"], edge: ["사진 끝에 걸린 물건이 있어요", "가운데로 옮기고 「이어서」를 누르세요"] }[kind.state];
+      startLabel("이어서");
+      if (kind.state === "full" && kind.block) return opResult("warn", `${kind.name}: ${kind.block[0]} 칸 옆에 ${kind.block[1]}가 있어요`, [`${kind.block[1]}를 칸에서 멀리 옮기고 「이어서」를 누르세요`]);
       return opResult("warn", say[0], [say[1]]);
     }
     const lost = lostRuns()[0];
     if (lost) {
-      startLabel("계속하기");
+      startLabel("이어서");
       return opResult("warn", `${lost.item}: 칸에 담지 못했어요`, [lost.why], lost.all);
     }
     return work.done ? opResult("ok", `${work.done}개 모두 옮겼습니다`, ["놓은 물체를 치우고 새 물체를 놓으세요"]) : opResult("warn", "옮길 물체가 없습니다", ["작업대에 물체를 놓고 다시 시작하세요"]);

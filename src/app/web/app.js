@@ -210,7 +210,7 @@ async function continuous(ask, quiet = false) {  // 시작했으면 true
         opResult("fail", `${twice.item}: 두 번 해도 못 담았어요`, [twice.why], twice.all);
         break;
       }
-      if (!(await lookFirst())) { opResult("warn", "집지 않고 멈췄어요", ["물건을 옮기고 「계속하기」를 누르세요"]); break; }
+      if (!(await lookFirst())) { opResult("warn", "집지 않고 멈췄어요", ["물건을 옮기고 「이어서」를 누르세요"]); break; }
       $("#estop").checked = true;
       state.lastOk = false;
       await go(true);  // 연속 모드는 회마다 묻지 않는다
@@ -511,7 +511,7 @@ function wire() {
   $("#recheck").addEventListener("click", loadReadiness);
   $("#prepare").addEventListener("click", async () => { if (await gripChecked()) prepare(); });
   loadPick();
-  try { $("#one-photo").checked = localStorage.getItem("one-photo-2") === "1"; } catch { /* 저장소를 못 쓰면 꺼진 채로 시작한다 */ }
+  try { $("#one-photo").checked = localStorage.getItem("one-photo-2") !== "0"; } catch { $("#one-photo").checked = true; }
   $("#one-photo").addEventListener("change", (e) => { try { localStorage.setItem("one-photo-2", e.target.checked ? "1" : "0"); } catch { /* 이번에만 쓴다 */ } });
   $("#continuous").addEventListener("click", continuous);  // 연속 모드
   loadTiming();

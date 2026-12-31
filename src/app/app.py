@@ -1969,7 +1969,7 @@ class App:
             self._reassign()
             return self.get_orders({})
         if now.get("id"):
-            raise Reply("하던 일이 남아 있습니다. 먼저 「계속하기」를 누르세요.")
+            raise Reply("하던 일이 남아 있습니다. 「이어서」나 「새로 시작」을 누르세요.")
         plan, ids = self._fixed(work), {i["name"]: i["id"] for i in work["items"]}
         want = [(s["id"], ids[n]) for s, n in zip(work["spots"], plan["names"]) if n]
         mode = body.get("mode") or plan["back"]

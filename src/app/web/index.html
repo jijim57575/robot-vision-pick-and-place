@@ -70,7 +70,7 @@
       <p class="op-clock"><span>걸린 시간</span><strong id="op-clock">0:00</strong></p>
     </section>
     <figure class="pane op-cam">
-      <figcaption>카메라가 본 작업대 <span id="op-cam-note"></span><span class="cam-opts"><label title="켜면 사진 한 장으로 연달아 옮겨 빠르지만, 그리퍼가 물건을 놓지 못해도 마지막에야 압니다"><input id="one-photo" type="checkbox"> 한 번 찍고 연달아</label><label title="집기 전마다 멈춰서 손가락 자리를 보여 줍니다"><input type="checkbox" id="see-jaws"> 손가락 자리 보기</label></span></figcaption>
+      <figcaption>카메라가 본 작업대 <span id="op-cam-note"></span><span class="cam-opts"><label title="집기 전마다 멈춰서 손가락 자리를 보여 줍니다"><input type="checkbox" id="see-jaws"> 집기 전 확인</label></span></figcaption>
       <svg id="op-map" class="map" role="img" aria-label="카메라 사진과 물체, 놓을 자리"></svg>
     </figure>
     <figure class="pane op-twin">
@@ -87,9 +87,9 @@
         <div data-ws-page="fast" hidden>
           <div class="speed ws-speed"><span>이동 속도</span><button type="button" data-add="-10">−10</button><button type="button" data-add="-1">−1</button><input id="ws-speed" type="number" min="10" max="100" step="1" inputmode="numeric" aria-label="속도 mm/s"><button type="button" data-add="1">+1</button><button type="button" data-add="10">+10</button><span>mm/s</span></div>
           <p class="ws-note">10~100 mm/s. 집고 놓기 직전 20 mm는 속도를 올려도 늘 20 mm/s로 천천히 갑니다.</p>
+          <label class="ws-line" title="끄면 물건 하나마다 홈으로 돌아가 다시 찍습니다. 느리지만 하나씩 확인합니다"><input type="checkbox" id="one-photo"> <b>사진 한 장으로 여러 개 옮기기</b></label>
           <label class="ws-line"><input type="checkbox" id="ws-open-go"> <b>벌어진 신호가 오면 바로 출발</b></label>
           <label class="ws-line"><input type="checkbox" id="ws-ahead"> <b>나르는 동안 다음 물건 계산</b></label>
-          <p class="ws-note">「한 번 찍고 연달아」를 켰을 때 씁니다.</p>
         </div>
       </section>
     </figure>
@@ -103,7 +103,7 @@
     <div class="op-act">
       <button type="button" id="op-start" class="op-btn start" disabled>시작</button>
       <button type="button" id="op-stop" class="op-btn stop" hidden>정지</button>
-      <span class="op-more"><button type="button" class="btn" data-home title="촬영 대기 자세로 보내기">촬영 자세로</button><button type="button" class="btn" data-loosen>그리퍼 열기</button><button type="button" class="btn" id="op-restart">처음부터 다시</button></span>
+      <span class="op-more"><button type="button" class="btn" data-home title="촬영 대기 자세로 보내기">홈으로</button><button type="button" class="btn" data-loosen>그리퍼 열기</button><button type="button" class="btn" id="op-restart">새로 시작</button></span>
     </div>
   </main>
 
