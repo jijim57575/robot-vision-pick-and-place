@@ -64,6 +64,7 @@ PACK_MAX = 400 * 1024 * 1024  # 「가져오기」로 받는 파일의 크기 �
 EDGE_MM = 7.0  # 물건 테두리 안쪽으로 이만큼의 띠가 매끈하면 물건이 타공판 밖으로 걸친다. 구멍 간격(6 mm)보다 넓어야 한다
 SMOOTH = 8.0  # 구멍 무늬의 세기(밝기 0~255의 표준편차)가 이보다 작으면 타공판이 아니다
 ERROR_KEY = re.compile(r"\d{8}/\d{6}_\d{1,2}")
+SHOT_KEEP_S = 6.0  # 반복 시험에서 확인 사진을 다음 일에 이어 쓰는 시간
 ODD_STATES = ("unknown", "edge", "tall", "size", "shape")  # 못 알아봤거나 이대로는 못 집는 물건
 PACK_NAME = re.compile(r"(lessons|photos/\d{8})/[0-9_a-z]{1,40}\.(jpg|png|json)")
 BODY_MAX = 64 * 1024
@@ -183,6 +184,7 @@ class App:
         self.root, self.real, self.nooffset = Path(root), real, nooffset
         self.lock = threading.Lock()
         self.placed_at = 0.0
+        self.shot_at = 0.0  # 옮길 것이 없다고 확인한 사진을 찍은 때
         self.ahead: dict | None = None  # 로봇이 나르는 동안 미리 계산한 다음 물건
         self.moved = 0
         self.reuse_scene = False  # 연습: 옮긴 물체를 지운 장면을 다시 검출한다(새로 만들면 물체가 되살아난다)
@@ -552,9 +554,13 @@ class App:
         if problem:
             return {"ok": False, "stage": "촬영 대기 자세", "reason": problem, "need_home": True, "stages": []}
         print(f"[시간] 촬영 대기 자세 확인: {time.monotonic() - t0:.2f} s", flush=True)
+        shot = bool(body.get("follow")) and self.real and time.monotonic() - self.shot_at < SHOT_KEEP_S  # 반복 시험에서 방금 확인하려고 찍은 사진 그대로 다음 일을 시작한다. 그 사이 로봇은 움직이지 않았다
         if not same:
             self._new_scene()
-        stages, stopped = self._run_stages(skip_capture=same)
+        if shot:
+            pick_engine.timing_log("방금 찍은 사진 다시 씀", 0.0)
+        stages, stopped = self._run_stages(skip_capture=same or shot)
+        self.shot_at = 0.0
         self.stage_s = {s["name"]: s["seconds"] for s in stages}
         if not same or not self.real:
             if self._learn_placed():  # 방금 놓은 물건의 색을 새로 기억했으면 같은 사진으로 다시 판단한다
@@ -582,6 +588,8 @@ class App:
         if stopped:
             finished = stopped["name"] == "검출" and "목표 물체(" in stopped["reason"] and "없습니다" in stopped["reason"]
             moved = self.moved
+            if finished and not same:
+                self.shot_at = time.monotonic()
             if finished and not self.real:  # 다음 「촬영」은 다음 연습 장면으로 처음부터 센다
                 self.scene, self.reuse_scene, self.moved = self.scene + 1, False, 0
                 pick_engine.reset_slots(self.root)
