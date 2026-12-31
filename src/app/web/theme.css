@@ -156,3 +156,25 @@ th { background: none; color: var(--ink-2); font-weight: 400; } th, td { border-
 .fl-say { min-height: 1.3em; padding: 0 1.1rem 0.4rem; color: #5b615c; font-size: 0.85rem; } .fl-body { flex: 1; min-height: 0; overflow: auto; border-top: 1px solid var(--line); }
 .fl-body table { border-collapse: collapse; font-size: 0.86rem; } .fl-body th { position: sticky; top: 0; background: var(--ground); font-weight: 600; } .fl-body th, .fl-body td { max-width: 26rem; padding: 0.35rem 0.7rem; border-bottom: 1px solid var(--line); overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .fl-body pre { margin: 0; padding: 0.9rem 1.1rem; font-size: 0.86rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; } .fl-body img { display: block; max-width: 100%; max-height: calc(100vh - 11.5rem); margin: auto; object-fit: contain; }
+
+#od-panel { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
+.order-tabs { display: flex; gap: .35rem; }
+.order-tabs button { background: transparent; border: 0; border-bottom: 3px solid transparent; padding: .55rem .8rem; color: var(--ink-2); font: inherit; font-weight: 600; cursor: pointer; }
+.order-tabs button[aria-selected="true"] { border-color: var(--green); color: var(--ink); }
+.order-tabs span { margin-left: .25rem; color: var(--green); font-variant-numeric: tabular-nums; }
+.od.queue > .od-side { grid-template-rows: auto minmax(0, 1fr) auto; }
+.order-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 0.75rem; padding: 0.65rem 1.2rem; border-top: 1px solid var(--line); font-size: 0.9rem; }
+#od-pages { display: flex; gap: 0.3rem; margin-left: auto; }
+#od-pages .btn { min-width: 2.4rem; min-height: 2.4rem; padding: 0 0.65rem; }
+#od-pages [aria-current="page"] { background: var(--ink); color: white; }
+.order-pages #od-say:empty { display: none; }
+.od.queue { grid-template-columns: minmax(0, 1fr); max-width: 70rem; width: 100%; margin-inline: auto; }
+.customer #connection { margin-left: auto; }
+.customer .od-say { min-height: 3rem; }
+.customer .error { color: #b42318; }
+@media (max-width: 920px) {
+  body.customer { display: block; height: auto; min-width: 0; overflow: auto; }
+  .customer .od { grid-template-columns: minmax(0, 1fr); }
+  .customer .od-items { max-height: 42vh; }
+  .customer .top { flex-wrap: wrap; }
+}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>주문 담기 로봇 · 주문자</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="shell.css">
+  <link rel="stylesheet" href="theme.css">
+  <script defer src="customer.js"></script>
+</head>
+<body class="customer">
+  <header class="top">
+    <h1>주문 담기 로봇 · 주문자</h1>
+    <span id="connection" role="status">작업자 연결 중</span>
+  </header>
+  <main class="view od">
+    <section class="pane od-shop">
+      <h2>무엇을 담을까요?</h2>
+      <div id="od-items" class="od-items"></div>
+    </section>
+    <form id="od-form" class="pane od-paper">
+      <header><h2>주문서</h2><span id="od-no">새 주문</span></header>
+      <label>주문하는 분<input id="od-who" maxlength="20" autocomplete="off" placeholder="이름"></label>
+      <ol id="od-lines" class="od-lines"></ol>
+      <p class="od-sum"><span>모두</span><strong id="od-count">0개</strong></p>
+      <button type="submit" id="od-send" class="op-btn start" disabled>주문하기</button>
+      <p id="od-say" class="od-say" role="status"></p>
+    </form>
+    <section class="pane od-side">
+      <header><h2>내 주문 현황</h2></header>
+      <ul id="od-list"></ul>
+    </section>
+  </main>
+</body>
+</html>

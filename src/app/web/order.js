@@ -1,7 +1,6 @@
 "use strict";
-// 「주문하기」 화면과 주문 진행. 고른 물건은 서버가 주문서(orders/orders.csv)에 적고, 「로봇 작업」 화면의 「시작」이 그 주문서를 읽어 로봇을 움직인다.
+// 작업자의 주문 관리와 주문 진행. 고른 물건은 서버가 주문서(orders/orders.csv)에 적고, 「로봇 작업」 화면의 「시작」이 그 주문서를 읽어 로봇을 움직인다.
 
-const cart = {};  // 물건 이름 → 개수
 
 const ordersNow = () => work.orders && (work.orders.back || work.orders.orders.find((o) => o.id === work.orders.now));  // back: 담은 물건을 되돌려 놓는 일
 const ordersWait = () => (work.orders ? work.orders.orders.filter((o) => ["대기", "작업 중"].includes(o.state) && o.id !== work.orders.now) : []);
@@ -51,53 +50,85 @@ function repeatRow(now) {
     ...(now ? [] : [el("div", { className: "rep-more" }, el("span", { textContent: "칸에 담긴 물건" }), button("되돌려 놓기", backOnly))]));
 }
 
-/** 테이프 그림. 위에서 본 모양을 물건 색으로 그린다. */
-function tapeIcon(color) {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 100 100");
-  svg.setAttribute("aria-hidden", "true");
-  svgAdd(svg, "circle", { cx: 50, cy: 50, r: 46, fill: color });
-  svgAdd(svg, "circle", { cx: 50, cy: 50, r: 46, fill: "none", stroke: "rgba(0,0,0,0.25)", "stroke-width": 2 });
-  svgAdd(svg, "path", { d: "M18 34A36 36 0 0 1 44 13", fill: "none", stroke: "rgba(255,255,255,0.55)", "stroke-width": 5, "stroke-linecap": "round" });
-  svgAdd(svg, "circle", { cx: 50, cy: 50, r: 28, fill: "#c89a5b" });
-  svgAdd(svg, "circle", { cx: 50, cy: 50, r: 23, fill: "#fff" });
-  return svg;
+const ORDER_PAGE_SIZE = 10, ORDER_DISPLAY_LIMIT = 40;
+let orderTab = "od-active";
+const orderPages = { "od-active": 1, "od-complete": 1 };
+
+function wireOrderTabs() {
+  const tabs = [...document.querySelectorAll(".order-tabs button")];
+  function select(tab) {
+    orderTab = tab.id;
+    for (const button of tabs) {
+      button.setAttribute("aria-selected", String(button === tab));
+      button.tabIndex = button === tab ? 0 : -1;
+    }
+    $("#od-panel").setAttribute("aria-labelledby", orderTab);
+    drawOrders();
+    $("#od-list").scrollTop = 0;
+    tab.focus();
+  }
+  for (const tab of tabs) {
+    tab.addEventListener("click", () => select(tab));
+    tab.addEventListener("keydown", e => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      e.preventDefault();
+      select(e.key === "Home" ? tabs[0] : e.key === "End" ? tabs[1] : tabs.find(b => b !== tab));
+    });
+  }
 }
 
-const picked = () => Object.entries(cart).flatMap(([name, n]) => Array(n).fill(name));
-
-function drawShop() {
-  if (!work.orders) return;
-  const { items, spots } = work.orders, names = picked();
-  Object.keys(cart).forEach((n) => { if (!items.some((i) => i.name === n)) delete cart[n]; });
-  $("#od-items").replaceChildren(...(items.length ? items.map((i) => {
-    const n = cart[i.name] || 0, full = names.length >= spots.length;
-    const step = (d, label, off) => {
-      const b = el("button", { type: "button", textContent: d > 0 ? "+" : "−", disabled: off });
-      b.setAttribute("aria-label", `${i.name} ${label}`);
-      b.addEventListener("click", (e) => { e.stopPropagation(); cart[i.name] = n + d; drawShop(); });
-      return b;
-    };
-    const card = el("article", { className: n ? "chosen" : "" }, i.photo ? el("img", { src: i.photo, alt: "" }) : tapeIcon(i.color), el("h3", { textContent: i.name }), el("div", { className: "step" }, step(-1, "빼기", !n), el("strong", { textContent: n }), step(1, "더하기", full)));
-    card.addEventListener("click", () => { if (!full) { cart[i.name] = n + 1; drawShop(); } });
-    return card;
-  }) : [el("p", { className: "none", textContent: "등록한 물건이 없습니다. 「로봇 작업」의 「물건 등록」에서 추가하세요." })]));
-  $("#od-lines").replaceChildren(...spots.map((s, k) => {
-    const dot = el("span", { className: "dot" });
-    dot.style.background = names[k] ? colorBy(names[k]) : "transparent";
-    return el("li", { className: names[k] ? "" : "none" }, el("b", { textContent: `${s} 칸` }), dot, el("span", { textContent: names[k] || "비어 있음" }));
-  }));
-  $("#od-count").textContent = `${names.length}개 / ${spots.length}칸`;
-  $("#od-send").disabled = !names.length;
+function orderPageRows(list) {
+  const count = Math.min(list.length, ORDER_DISPLAY_LIMIT);
+  const pages = Math.max(1, Math.ceil(count / ORDER_PAGE_SIZE));
+  let orderPage = orderPages[orderTab];
+  if (orderPage > pages) {
+    orderPages[orderTab] = pages;
+    orderPage = pages;
+    $("#od-list").scrollTop = 0;
+  }
+  const start = (orderPage - 1) * ORDER_PAGE_SIZE;
+  const end = Math.min(start + ORDER_PAGE_SIZE, count);
+  $("#od-range").textContent = count ? `전체 ${list.length}건 중 ${start + 1}–${end}건` +
+    (list.length > count ? ` (최대 ${count}건 표시)` : "") : "전체 0건";
+  const button = (label, target, disabled) => {
+    const b = el("button", { type: "button", className: "btn btn-quiet", textContent: label, disabled });
+    if (typeof label === "number") {
+      b.setAttribute("aria-label", label + "페이지");
+      if (target === orderPage) b.setAttribute("aria-current", "page");
+    }
+    b.addEventListener("click", () => {
+      orderPages[orderTab] = target;
+      drawOrders();
+      $("#od-list").scrollTop = 0;
+      $('#od-pages [aria-current="page"]').focus({ preventScroll: true });
+    });
+    return b;
+  };
+  $("#od-pages").replaceChildren(
+    button("이전", orderPage - 1, orderPage === 1),
+    ...Array.from({ length: pages }, (_, i) => button(i + 1, i + 1, false)),
+    button("다음", orderPage + 1, orderPage === pages)
+  );
+  return list.slice(start, end);
 }
 
 function drawOrders() {
   if (!work.orders) return;
-  const rank = { "작업 중": 0, 대기: 1, 완료: 2, 취소: 3 }, list = [...work.orders.orders].sort((a, b) => rank[a.state] - rank[b.state] || (a.state === "완료" ? b.id.localeCompare(a.id) : a.id.localeCompare(b.id)));
-  const ended = list.filter((o) => ["완료", "취소"].includes(o.state)).length;
-  $("#od-clear").hidden = !ended;
-  $("#od-clear").textContent = `끝난 주문 ${ended}건 지우기`;
-  $("#od-list").replaceChildren(...(list.length ? list.slice(0, 40).map((o) => {
+  const all = work.orders.orders;
+  const active = all.filter(o => o.state === "작업 중" || o.state === "대기");
+  const complete = all.filter(o => o.state === "완료");
+  $("#od-active span").textContent = active.length;
+  $("#od-complete span").textContent = complete.length;
+  const finished = orderTab === "od-complete";
+  const rank = { "작업 중": 0, 대기: 1, 완료: 2 };
+  const list = finished
+    ? complete.sort((a, b) => b.done.localeCompare(a.done) || b.id.localeCompare(a.id))
+    : active.sort((a, b) => rank[a.state] - rank[b.state] || a.id.localeCompare(b.id));
+  const ended = complete.length + all.filter(o => o.state === "취소").length;
+  $("#od-clear").hidden = !finished || !ended;
+  $("#od-clear").textContent = `완료·취소 전체 ${ended}건 지우기`;
+  const rows = orderPageRows(list);
+  $("#od-list").replaceChildren(...(rows.length ? rows.map((o) => {
     const act = el("span", { className: "act" });
     if (["대기", "작업 중"].includes(o.state)) {
       const first = el("button", { type: "button", className: "btn btn-quiet", textContent: "먼저 하기", hidden: o.id === work.orders.now });
@@ -122,14 +153,14 @@ function drawOrders() {
     return el("li", { className: `s${rank[o.state]}` }, el("header", {}, el("strong", { textContent: o.id }), el("span", { textContent: o.who }), el("em", { textContent: o.state })),
       el("p", {}, ...o.lines.map((l) => { const d = el("span", { className: "dot", title: `${l.spot} ${l.item}` }); d.style.background = colorBy(l.item); return el("span", { className: "line" }, d, `${l.spot} ${l.item}`); })),
       el("footer", {}, el("time", { textContent: o.state === "완료" ? `${o.done.slice(11, 16)} 완료${o.seconds ? `, ${o.seconds}초` : ""}` : `${o.time.slice(5, 16)} 주문` }), act));
-  }) : [el("li", { className: "none", textContent: "아직 주문이 없습니다." })]));
+  }) : [el("li", { className: "none", textContent: finished ? "완료된 주문이 없습니다." : "작업 중이거나 대기 중인 주문이 없습니다." })]));
 }
 
 async function gotOrders(data) {
   work.orders = data;
-  drawShop();
   drawOrders();
   await loadJob();
+  if (!work.job) drawList();
   startLabel();
 }
 
@@ -138,15 +169,26 @@ async function loadOrders() {
   if (data.ok) await gotOrders(data);
 }
 
-/** 「주문하기」 화면을 보고 있으면 3초마다 새로 읽어, 작업자가 방금 등록한 물건과 로봇의 진행을 바로 보여 준다. */
-let shopShown = "";
-setInterval(async () => {
-  if ($("#view-order").hidden || document.hidden) return;
-  const data = await fetch("/api/orders").then((r) => r.json()).catch(() => null), now = JSON.stringify(data);
-  if (!data || !data.ok || now === shopShown) return;
-  shopShown = now;
-  await gotOrders(data);
-}, 3000);
+// 주문자 창에서 들어온 변경을 표시한다. 현재 작업을 시작하거나 초기화하지 않는다.
+let readingQueue = false;
+async function refreshQueue() {
+  if (readingQueue) return;
+  readingQueue = true;
+  const previous = work.orders;
+  try {
+    const data = await fetch("/api/orders", {cache:"no-store", signal:AbortSignal.timeout(6000)})
+      .then(r => r.json()).catch(() => null);
+    if (!data?.ok || previous !== work.orders || JSON.stringify(previous?.orders) === JSON.stringify(data.orders)) return;
+    work.orders = data;
+    drawOrders();
+    if (!state.busy && !state.cont) {
+      drawList();
+      startLabel();
+    }
+  } finally { readingQueue = false; }
+}
+setInterval(refreshQueue, 2000);
+window.addEventListener("focus", refreshQueue);
 
 /** 「시작」 버튼에 다음에 할 일을 적는다. */
 function startLabel(text = "") {
@@ -311,18 +353,8 @@ function saveText(name, text) {
 }
 
 function wireOrder() {
+  wireOrderTabs();
   document.querySelectorAll("[data-fixed]").forEach((b) => b.addEventListener("click", () => saveFixed({ on: b.dataset.fixed === "1" })));
-  $("#od-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const data = await api("/api/orders/add", { who: $("#od-who").value, names: picked() });
-    if (!data.ok) return;
-    Object.keys(cart).forEach((k) => delete cart[k]);
-    $("#od-say").textContent = `주문 ${data.made.id}을 받았습니다`;
-    $("#od-no").textContent = `방금 ${data.made.id}`;
-    if (!work.finished) state.opResult = false;
-    await gotOrders(data);
-    opIdle();
-  });
   $("#od-load").addEventListener("click", () => $("#od-file").click());
   $("#od-file").addEventListener("change", async (e) => {
     const file = e.target.files[0];

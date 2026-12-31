@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>주문 담기 로봇</title>
+  <title>주문 담기 로봇 · 작업자</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="app.css">
   <link rel="stylesheet" href="shell.css">
@@ -19,10 +19,10 @@
   </svg>
 
   <header class="top">
-    <h1>주문 담기 로봇</h1>
+    <h1>주문 담기 로봇 · 작업자</h1>
     <span id="mode" class="mode">모드 확인 중</span>
     <nav class="tabs" role="tablist" aria-label="화면">
-      <button type="button" role="tab" id="tab-order" data-view="order" aria-controls="view-order">주문하기</button>
+      <button type="button" role="tab" id="tab-order" data-view="order" aria-controls="view-order">주문 관리</button>
       <button type="button" role="tab" id="tab-operator" data-view="operator" aria-controls="view-operator">로봇 작업</button>
       <button type="button" role="tab" id="tab-manager" data-view="manager" aria-controls="view-manager">작업 기록</button>
       <button type="button" role="tab" id="tab-engineer" data-view="engineer" aria-controls="view-engineer">설정</button>
@@ -33,23 +33,21 @@
     <button type="button" id="app-stop" class="btn btn-stop">정지</button>
   </header>
 
-  <!-- 주문: 고르면 주문서(orders.csv)에 적힌다. 로봇은 움직이지 않는다 -->
-  <main id="view-order" class="view od" role="tabpanel" aria-labelledby="tab-order" hidden>
-    <section class="pane od-shop">
-      <h2>무엇을 담을까요?</h2>
-      <div id="od-items" class="od-items"></div>
-    </section>
-    <form id="od-form" class="pane od-paper">
-      <header><h2>주문서</h2><span id="od-no">새 주문</span></header>
-      <label>주문하는 분<input id="od-who" maxlength="20" autocomplete="off" placeholder="이름"></label>
-      <ol id="od-lines" class="od-lines"></ol>
-      <p class="od-sum"><span>모두</span><strong id="od-count">0개</strong></p>
-      <button type="submit" id="od-send" class="op-btn start" disabled>주문하기</button>
-      <p id="od-say" class="od-say" role="status"></p>
-    </form>
+  <!-- 주문자 창에서 받은 주문을 관리한다. -->
+  <main id="view-order" class="view od queue" role="tabpanel" aria-labelledby="tab-order" hidden>
     <section class="pane od-side">
-      <header><h2>주문 현황</h2><button type="button" id="od-clear" class="btn btn-quiet" hidden>끝난 주문 지우기</button><span class="od-tools"><button type="button" id="od-load" class="btn btn-quiet">파일 불러오기</button><button type="button" id="od-save" class="btn btn-quiet">엑셀로 받기</button><button type="button" id="od-form-file" class="btn btn-quiet">빈 양식</button></span><input type="file" id="od-file" accept=".csv,text/csv" hidden></header>
-      <ul id="od-list" class="od-list"></ul>
+      <header>
+        <div class="order-tabs" role="tablist" aria-label="주문 상태">
+          <button type="button" role="tab" id="od-active" aria-selected="true" aria-controls="od-panel">주문 현황 <span>0</span></button>
+          <button type="button" role="tab" id="od-complete" aria-selected="false" tabindex="-1" aria-controls="od-panel">완료된 주문 <span>0</span></button>
+        </div>
+        <button type="button" id="od-clear" class="btn btn-quiet" hidden>끝난 주문 지우기</button><span class="od-tools"><button type="button" id="od-load" class="btn btn-quiet">파일 불러오기</button><button type="button" id="od-save" class="btn btn-quiet">엑셀로 받기</button><button type="button" id="od-form-file" class="btn btn-quiet">빈 양식</button></span><input type="file" id="od-file" accept=".csv,text/csv" hidden></header>
+      <div id="od-panel" role="tabpanel" aria-labelledby="od-active"><ul id="od-list" class="od-list"></ul></div>
+      <nav class="order-pages" aria-label="주문 목록 페이지">
+        <span id="od-range" aria-live="polite"></span>
+        <div id="od-pages"></div>
+        <span id="od-say" role="status"></span>
+      </nav>
     </section>
   </main>
 
@@ -111,7 +109,7 @@
     </div>
   </main>
 
-  <!-- 작업자: 물건 등록. 놓고 찍고 이름과 칸을 고르면 「주문하기」 화면에 바로 나온다 -->
+  <!-- 작업자: 물건 등록. 놓고 찍고 이름과 칸을 고르면 「주문 관리」 화면에 바로 나온다 -->
   <dialog id="reg" class="reg" aria-labelledby="reg-title">
     <header><h2 id="reg-title">물건 등록</h2><button type="button" id="reg-close" class="btn btn-quiet">닫기</button></header>
     <ol id="reg-steps" class="reg-steps"><li>놓고 찍기</li><li>이름과 칸</li><li>완료</li></ol>
