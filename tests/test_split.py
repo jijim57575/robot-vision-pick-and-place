@@ -55,6 +55,7 @@ class Split(unittest.TestCase):
     def test_unpack_refuses_other_files(self):
         with self.assertRaises(Reply):
             transfer.unpack(self.root, b"not a zip")
+        (self.root / "app/job.json").write_text(json.dumps({"spots": [], "items": [{"id": "purple", "name": "보라 테이프", "class": 2, "samples": [[24, 14, -6]]}]}), encoding="utf-8")
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w") as z:
             z.writestr("items.json", json.dumps([]))
