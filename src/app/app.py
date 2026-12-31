@@ -628,6 +628,7 @@ class App:
         """실제 장비에서 사진 한 장으로 이어서 옮길 때: 옮긴 물건을 사진에서도 놓은 자리로 옮긴다."""
         folder = self.image_path("scene").parent
         job.move_in_scene(folder, region, found["dest"], self.root)
+        (folder / "skip_uv.json").unlink(missing_ok=True)  # 옆 물건에 막혀 미룬 것은, 하나 옮길 때마다 다시 해 본다. 막던 것이 치워졌을 수 있다(12/31 11:51 타이어 옆 회색)
         if self.real:
             gone = _read_json(folder / "left_uv.json") or []
             (folder / "left_uv.json").write_text(json.dumps([*gone, [found["u"], found["v"]]]), encoding="utf-8")

@@ -412,7 +412,7 @@ async function go(skipConfirm = false) {
   if (!yes) return;
   state.plan = null;
   $("#estop").checked = false;
-  const more = (work.view.objects || []).filter((o) => ["todo", "aside", "full"].includes(o.state)).length > 1;
+  const more = (work.view.objects || []).filter((o) => ["todo", "aside", "full", "blocked"].includes(o.state)).length > 1;
   const stay = skipConfirm === true && $("#one-photo").checked && more;  // 같은 사진에 옮길 물건이 더 있으면 홈으로 돌아가지 않는다
   state.stay = false;
   opMoving(p);
