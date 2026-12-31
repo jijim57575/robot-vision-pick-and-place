@@ -35,12 +35,13 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
 from typing import ClassVar
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import cv2
 import numpy as np
 
 import clearance
+import files
 import grasp_view
 import job
 import orders
@@ -2608,6 +2609,19 @@ class App:
         links = [{"v": data[f"v{i}"].round(1).ravel().tolist(), "f": data[f"f{i}"].ravel().tolist()} for i in range(7)]
         return {"ok": True, "dh": data["dh"].tolist(), "links": links}
 
+    # ---------- 기록 파일 ----------
+
+    def get_files(self, _body: dict) -> dict:
+        return {"ok": True, "groups": files.listing(self.root.parent)}
+
+    def open_folder(self, body: dict) -> dict:
+        """이 컴퓨터의 탐색기에서 그 파일이 있는 폴더를 연다(Windows)."""
+        found = files.find(self.root.parent, str(body.get("path", "")))
+        if found is None or os.name != "nt":
+            raise Reply("폴더를 열 수 없습니다. 「내려받기」를 쓰세요.")
+        subprocess.Popen(f'explorer /select,"{found}"')
+        return {"ok": True}
+
     # ---------- 그림 ----------
 
     def image_path(self, name: str) -> Path | None:
@@ -2618,11 +2632,11 @@ class App:
 
 
 GET_ROUTES = {
-    "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
+    "/api/files": App.get_files, "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
     "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/carry": App.get_carry, "/api/trials": App.trials, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state, "/api/learn": App.learn_state, "/api/auto": App.auto_state, "/api/hold": App.hold_state, "/api/grip/table": App.grip_table, "/api/around": App.around, "/api/photos": App.photos, "/api/errors": App.errors,
 }
 POST_ROUTES = {
-    "/api/errors/fix": App.fix_error, "/api/orders/fixed": App.set_fixed, "/api/orders/back": App.start_back, "/api/orders/back/save": App.save_back, "/api/trials/stop": App.trial_stop,
+    "/api/files/folder": App.open_folder, "/api/errors/fix": App.fix_error, "/api/orders/fixed": App.set_fixed, "/api/orders/back": App.start_back, "/api/orders/back/save": App.save_back, "/api/trials/stop": App.trial_stop,
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home, "/api/job/restart": App.start_over,
     "/api/restart": App.restart, "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
@@ -2708,6 +2722,16 @@ class Handler(SimpleHTTPRequestHandler):
             self._file(self.app.pack(), "application/zip", f"robot_items_{datetime.now():%Y%m%d_%H%M}.zip")
         elif path == "/api/errors/file":
             self._file(self.app.errors_file(), "text/csv", f"errors_{datetime.now():%Y%m%d_%H%M}.csv")
+        elif path in ("/api/files/read", "/api/files/raw"):
+            query = parse_qs(urlparse(self.path).query)
+            found = files.find(self.app.root.parent, query.get("path", [""])[0])
+            if found is None:
+                self._send(404, {"ok": False, "reason": "그 파일이 없습니다. 「새로고침」을 누르세요."})
+            elif path.endswith("read"):
+                self._call(lambda _app, _body: {"ok": True, **files.read(found)}, {}, locked=False)
+            else:
+                kind = {".jpg": "image/jpeg", ".png": "image/png"}.get(found.suffix, "text/plain; charset=utf-8")
+                self._file(found.read_bytes(), kind, found.name if "save" in query else "")
         elif path.startswith("/api/error/") and ERROR_KEY.fullmatch(path[11:]):
             shot = self.app.root / "app" / "errors" / f"{path[11:]}.jpg"
             self._file(shot.read_bytes(), "image/jpeg") if shot.exists() else self._send(404, {"ok": False, "reason": "사진이 없습니다."})
@@ -2783,7 +2807,7 @@ class Handler(SimpleHTTPRequestHandler):
         if body is None:
             self._send(400, {"ok": False, "reason": "요청 내용이 JSON 객체가 아닙니다."})
             return
-        self._call(func, body, locked=func not in (App.add_order, App.import_orders, App.learn_stop))  # 주문은 로봇이 움직이는 동안에도 받는다
+        self._call(func, body, locked=func not in (App.add_order, App.import_orders, App.learn_stop, App.open_folder))  # 주문은 로봇이 움직이는 동안에도 받는다
 
 
 def make_server(app: App, port: int = PORT) -> ThreadingHTTPServer:
