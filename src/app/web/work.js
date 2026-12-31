@@ -253,6 +253,7 @@ const shortWhy = (text) => text.replace(/^[^:.]{2,14}: /, "");
 
 /** 멈춘 이유를 큰 제목과 한 줄 설명으로 나눈다. 모르는 이유는 짐작하지 않고 원문을 보인다. */
 const CAUSES = [
+  [/사진 밖 검사/, "손가락이 사진 밖으로 나가요"],
   [/그리퍼가 오류를 보냈|벌어졌다는 신호를/, "그리퍼가 벌어지지 않았어요"],
   [/비상정지가 눌/, "비상정지가 눌려 있어요"],
   [/「정지」를 눌러|정지를 요청/, "「정지」를 눌러 멈췄어요"],
@@ -280,7 +281,7 @@ const CAUSES = [
 
 function cause(reason, fallback) {
   const text = (reason || "").trim(), found = CAUSES.find(([rule]) => rule.test(text));
-  const clean = text.replace(/^(안전|충돌|도달|둘레|집기 전) 검사: /, "").replace(/(아무 경유점으로도 움직이지|로봇은 움직이지) 않았습니다\.?/g, "").split("\n")[0].trim();
+  const clean = text.replace(/^(안전|충돌|도달|둘레|집기 전|사진 밖) 검사: /, "").replace(/(아무 경유점으로도 움직이지|로봇은 움직이지) 않았습니다\.?/g, "").split("\n")[0].trim();
   const parts = clean.match(/.+?(?:다|요|오)\.(?=\s|$)|.+$/g) || [];
   let line = "";
   for (const part of parts) { if (line && line.length + part.length > 110) break; line += part; }
@@ -876,6 +877,7 @@ function showCarry(c) {
   $("#ws-hand").classList.toggle("off", c.auto);
   $("#ws-open-go").checked = c.open_go;
   $("#ws-ahead").checked = c.ahead;
+  $("#ws-flat").checked = c.flat;
   const low = !c.auto && c.top_mm !== null && c.now_mm > c.height_mm;
   $("#ws-now").textContent = c.top_mm === null ? `사진이 없거나 높이를 모르는 물건이 있으면 원래 높이(${c.normal_mm} mm)로 옮깁니다.`
     : `가장 높은 곳 ${c.top_mm} mm → 작업대에서 ${c.now_mm} mm로 이동.${low ? " 물건에 닿지 않게 올렸습니다." : ""}${c.saved_s >= 0.5 ? ` 한 개에 약 ${Math.round(c.saved_s)}초 줄어듭니다.` : ""}`;
@@ -906,6 +908,11 @@ function wireCarry() {
   $("#ws-spare").addEventListener("change", (e) => saveCarry({ spare_mm: Number(e.target.value) }));
   $("#ws-height").addEventListener("change", (e) => saveCarry({ height_mm: Number(e.target.value) }));
   $("#ws-open-go").addEventListener("change", (e) => saveCarry({ open_go: e.target.checked }));
+  $("#ws-flat").addEventListener("change", async (e) => {  // 켤 때마다 한 번 둘레를 확인받는다
+    const on = e.target.checked;
+    if (on && !(await confirmDialog("사진 밖을 평지로 봅니다", "사진에 안 보이는 곳은 앱이 검사하지 않습니다. 물건이 있으면 그리퍼가 부딪힙니다.", ["사진에 보이는 작업대 둘레 10 cm 안에 아무것도 없습니다", "둘레 바닥이 작업대와 같은 높이입니다"], "평지로 보기"))) { e.target.checked = false; return; }
+    saveCarry({ flat: on });
+  });
   $("#ws-ahead").addEventListener("change", (e) => saveCarry({ ahead: e.target.checked }));
   $("#ws-speed").addEventListener("change", (e) => setSpeed(e.target.value));
   loadCarry();

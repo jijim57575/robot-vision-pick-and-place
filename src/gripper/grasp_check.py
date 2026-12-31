@@ -138,6 +138,18 @@ def blind_area(code_dir: Path) -> np.ndarray | None:
     return cv2.morphologyEx(blank, cv2.MORPH_OPEN, np.ones((pad, pad), np.uint8))[pad:-pad, pad:-pad] > 0
 
 
+OUTSIDE_Z = 999.0  # 「사진 밖은 평지」를 끄면 사진 밖을 이 높이로 채운다. 무엇이 있는지 모르므로 손가락이 못 내려간다
+OUTSIDE = "사진 밖이라 무엇이 있는지 모릅니다"
+
+
+def outside_flat(code_dir: Path) -> bool:
+    """작업자가 「사진 밖은 평지」를 켰는가. 켤 때 화면이 둘레에 물건이 없는지 확인받는다. 켠 적이 없으면 False."""
+    try:
+        return json.loads((code_dir / "app" / "pick_settings.json").read_text(encoding="utf-8")).get("OUTSIDE_FLAT") is True
+    except (OSError, ValueError):
+        return False
+
+
 def flat_points(code_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     """원래 높이를 못 재는 가장자리와 사진 밖을 채우는 점(3×N)과, 목표 물체인가(N개). 작업대는 평지이므로 작업대 높이로, 목표 물체가 보이는 곳은 물체 높이로 채운다.
 
@@ -164,7 +176,10 @@ def flat_points(code_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     down = lambda up: (plane[0] * eye[0] + plane[1] * eye[1] + plane[2] + up - eye[2]) / (ray[2] - plane[0] * ray[0] - plane[1] * ray[1])  # noqa: E731
     top = lift(np.array([target["u"]]), np.array([target["v"]]), np.array([float(target["z_top_mm"])]))[:, 0]
     tall = max(0.0, float(top[2] - plane @ [top[0], top[1], 1.0]))
-    return eye[:, None] + ray * np.where(own, down(tall), down(0.0)), own
+    points = eye[:, None] + ray * np.where(own, down(tall), down(0.0))
+    if not outside_flat(code_dir):  # 사진 안의 가장자리는 색 사진으로 보이므로 그대로 평지다
+        points[2][(u < 0) | (v < 0) | (u >= mask.shape[1]) | (v >= mask.shape[0])] = OUTSIDE_Z
+    return points, own
 
 
 def _jaw_views(points: np.ndarray, x_mm: float, y_mm: float, jaw0_deg: float):
@@ -189,6 +204,9 @@ def blocked_jaws(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: f
             print(f"참고: {name} 자리에 잰 depth가 없어 빈 작업대로 보고 통과합니다(사진 밖이거나 그림자). 작업대 위에 다른 물건이 없는지 눈으로 보세요.")
             continue
         high = spot & (points[2] > grip_z_mm)
+        if high.any() and points[2][high].max() >= OUTSIDE_Z:
+            found.append(f"{name} 자리가 {OUTSIDE}")
+            continue
         if high.any():
             wide = in_target[high].mean() > 0.5  # 걸린 점의 반 넘게가 목표 물체 마스크 안이면 물체 자신이 걸린 것
             what = f"물체가 그리퍼가 벌어지는 폭 {open_d:g} mm보다 넓습니다" if wide else "옆에 다른 것이 있습니다"
@@ -215,6 +233,9 @@ def blocked_paths(points: np.ndarray, in_target: np.ndarray, x_mm: float, y_mm: 
                 found.append(f"{name}은 다 닫아도(가운데에서 {closed_d / 2:g} mm) 닿는 것이 없습니다. 물체가 지름 {closed_d:g} mm보다 가늘거나, 가운데에서 벗어났거나, 그 길의 depth가 비었습니다")
             continue
         first = lane[np.argmax(along[lane])]
+        if points[2][first] >= OUTSIDE_Z:
+            found.append(f"{name}이 닫히는 길이 {OUTSIDE}")
+            continue
         if not in_target[first]:
             own = lane[in_target[lane]]
             if own.size and along[first] - along[own].max() <= EDGE_TOL_MM:  # 물체 가장자리 바로 바깥(번진 테두리)은 물체로 본다

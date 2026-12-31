@@ -70,14 +70,14 @@
       <p class="op-clock"><span>걸린 시간</span><strong id="op-clock">0:00</strong></p>
     </section>
     <figure class="pane op-cam">
-      <figcaption>카메라가 본 작업대 <span id="op-cam-note"></span><span class="cam-opts"><label title="집기 전마다 멈춰서 손가락 자리를 보여 줍니다"><input type="checkbox" id="see-jaws"> 집기 전 확인</label></span></figcaption>
+      <figcaption>카메라가 본 작업대 <span id="op-cam-note"></span></figcaption>
       <svg id="op-map" class="map" role="img" aria-label="카메라 사진과 물체, 놓을 자리"></svg>
     </figure>
     <figure class="pane op-twin">
       <figcaption>로봇 움직임 <button type="button" id="ws-open" class="ws-open" aria-expanded="false" aria-controls="ws">작업자 설정 <span id="ws-sum"></span></button></figcaption>
       <div id="twin-home-operator" class="twin-home"></div>
       <section id="ws" class="ws" aria-label="작업자 설정" hidden>
-        <div class="ws-tabs"><button type="button" data-ws="high" aria-pressed="true">높이</button><button type="button" data-ws="fast" aria-pressed="false">속도</button><button type="button" id="ws-shut" class="ws-shut">접기</button></div>
+        <div class="ws-tabs"><button type="button" data-ws="high" aria-pressed="true">높이</button><button type="button" data-ws="fast" aria-pressed="false">속도</button><button type="button" data-ws="way" aria-pressed="false">방식</button><button type="button" id="ws-shut" class="ws-shut">접기</button></div>
         <div data-ws-page="high">
           <table class="ws-table"><thead><tr><th>물건</th><th class="num">사진에서 잰 높이</th><th class="num">등록한 높이</th></tr></thead><tbody id="ws-items"></tbody></table>
           <label class="ws-line"><input type="checkbox" id="ws-auto"> <b>높이 자동</b> 가장 높은 물건 위로 <span class="ws-num"><input type="number" id="ws-spare" min="10" max="100" step="1" inputmode="numeric" aria-label="여유 mm"> mm</span></label>
@@ -87,6 +87,10 @@
         <div data-ws-page="fast" hidden>
           <div class="speed ws-speed"><span>이동 속도</span><button type="button" data-add="-10">−10</button><button type="button" data-add="-1">−1</button><input id="ws-speed" type="number" min="10" max="100" step="1" inputmode="numeric" aria-label="속도 mm/s"><button type="button" data-add="1">+1</button><button type="button" data-add="10">+10</button><span>mm/s</span></div>
           <p class="ws-note">10~100 mm/s. 집고 놓기 직전 20 mm는 속도를 올려도 늘 20 mm/s로 천천히 갑니다.</p>
+        </div>
+        <div data-ws-page="way" hidden>
+          <label class="ws-line" title="끄면 손가락이 사진 밖으로 나가는 물건은 집지 않습니다"><input type="checkbox" id="ws-flat"> <b>사진 밖은 평지</b> 가장자리 물건도 집기</label>
+          <label class="ws-line" title="집기 전마다 멈춰서 손가락 자리를 보여 줍니다"><input type="checkbox" id="see-jaws"> <b>집기 전 확인</b> 손가락 자리 보여 주고 묻기</label>
           <label class="ws-line" title="끄면 물건 하나마다 홈으로 돌아가 다시 찍습니다. 느리지만 하나씩 확인합니다"><input type="checkbox" id="one-photo"> <b>사진 한 장으로 여러 개 옮기기</b></label>
           <label class="ws-line"><input type="checkbox" id="ws-open-go"> <b>벌어진 신호가 오면 바로 출발</b></label>
           <label class="ws-line"><input type="checkbox" id="ws-ahead"> <b>나르는 동안 다음 물건 계산</b></label>

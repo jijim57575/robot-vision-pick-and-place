@@ -928,6 +928,8 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
     if why is None:
         why = SystemExit(f"집기 전 검사: 손가락이 옆 물건에 너무 가깝습니다(가장 넓은 방향도 {max(rooms.values()):.0f} mm). 물건 사이를 더 띄우세요.")
     best = min((0, *TURNS_DEG), key=lambda t: len(look(t, 0.0))) if is_round else 0  # 가장 덜 걸리는 방향을 그려 준다
+    if any(checks.OUTSIDE in line for line in look(best, 0.0)):  # 다른 물건에 닿는 것이 아니라 사진 밖이라 모르는 것이다
+        raise SystemExit("사진 밖 검사: 손가락이 내려갈 자리가 사진 밖입니다. 둘레가 평지면 「작업자 설정 → 방식」에서 「사진 밖은 평지」를 켜세요. 로봇은 움직이지 않았습니다.")
     first = grip.rotation_deg[2] + best + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
     high, rows = points[2] > grip.z_mm, []
     for n, (deg, (_, along, across)) in enumerate(zip(checks.jaw_directions(first), checks._jaw_views(points, raw["x_mm"], raw["y_mm"], first)), 1):

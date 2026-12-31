@@ -270,7 +270,7 @@ class App:
         speed = float(cfg.get("TRAVEL_MM_S") or 20)
         return {
             "ok": True, "items": sorted(rows, key=lambda r: not r["here"]), "auto": bool(cfg.get("CARRY_AUTO")), "spare_mm": cfg.get("CARRY_SPARE_MM") or pick_engine.CARRY_SPARE_MM, "height_mm": cfg.get("CARRY_MM") or normal,
-            "open_go": bool(cfg.get("OPEN_GO")), "ahead": self.ahead_on(), "top_mm": top, "now_mm": round(now), "normal_mm": normal, "saved_s": round(4 * (normal - now) / speed, 1), "speed": speed,
+            "flat": cfg.get("OUTSIDE_FLAT") is True, "open_go": bool(cfg.get("OPEN_GO")), "ahead": self.ahead_on(), "top_mm": top, "now_mm": round(now), "normal_mm": normal, "saved_s": round(4 * (normal - now) / speed, 1), "speed": speed,
         }
 
     def ahead_on(self) -> bool:
@@ -287,7 +287,7 @@ class App:
                 if not job._num(body[key]) or not low <= body[key] <= high:
                     raise Reply(f"{what}은(는) {low:g}~{high:g} mm로 정하세요.".replace("여유은(는)", "여유는").replace("높이은(는)", "높이는"))
                 cfg[name] = float(body[key])
-        for key, name in (("auto", "CARRY_AUTO"), ("open_go", "OPEN_GO"), ("ahead", "AHEAD")):
+        for key, name in (("auto", "CARRY_AUTO"), ("open_go", "OPEN_GO"), ("ahead", "AHEAD"), ("flat", "OUTSIDE_FLAT")):
             if key in body:
                 cfg[name] = body[key] is True
         path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
