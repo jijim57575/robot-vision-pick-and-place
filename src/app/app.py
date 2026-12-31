@@ -1872,7 +1872,27 @@ class App:
         work, now = job.load(self.root), job.order_now(self.root)
         held = {s["id"]: s.get("holds") is not None for s in self._view().get("spots", [])}
         filled = [s["name"] for s in work["spots"] if s["id"] in (now.get("want") or {}) and held.get(s["id"])]
-        return {"ok": True, "orders": self._orders(lambda: orders.listing(self.root)), "now": now.get("id"), "filled": filled, "spots": [s["name"] for s in work["spots"]], "items": [{"name": i["name"], "color": i["color"], "photo": i.get("photo", "")} for i in work["items"] if i["on"]]}
+        return {"ok": True, "orders": self._orders(lambda: orders.listing(self.root)), "now": now.get("id"), "filled": filled, "fixed": self._fixed(work), "spots": [s["name"] for s in work["spots"]], "items": [{"name": i["name"], "color": i["color"], "photo": i.get("photo", "")} for i in work["items"] if i["on"]]}
+
+    def _fixed(self, work: dict) -> dict:
+        """고정 주문을 지금 칸 수와 등록한 물건에 맞춰 돌려준다. 정한 적이 없으면 마지막 주문(없으면 등록한 순서)을 넣어 둔다."""
+        plan, spots, known = orders.fixed(self.root), [s["name"] for s in work["spots"]], [i["name"] for i in work["items"] if i["on"]]
+        if not any(plan["names"]):
+            rows = self._orders(lambda: orders.listing(self.root))
+            last = {x["spot"]: x["item"] for x in rows[-1]["lines"]} if rows else {}
+            plan["names"] = [last.get(s, "") for s in spots] if last else known[:len(spots)]
+        names = [n if n in known else "" for n in [*plan["names"], *[""] * len(spots)][:len(spots)]]
+        return {"on": plan["on"] and any(names), "names": names}
+
+    def set_fixed(self, body: dict) -> dict:
+        """고정 주문을 켜고 끄거나 칸마다 담을 물건을 바꾼다. 로봇은 움직이지 않는다."""
+        work = job.load(self.root)
+        now = self._fixed(work)
+        names = [str(n or "") for n in body["names"]] if isinstance(body.get("names"), list) else now["names"]
+        self._orders(lambda: orders.set_fixed(self.root, body.get("on", now["on"]) is True, names[:len(work["spots"])], [i["name"] for i in work["items"] if i["on"]]))
+        if not job.order_now(self.root):
+            self._reassign()
+        return self.get_orders({})
 
     def add_order(self, body: dict) -> dict:
         work = job.load(self.root)
@@ -1886,6 +1906,11 @@ class App:
 
     def start_order(self, body: dict) -> dict:
         """주문 하나를 로봇이 할 일로 건다. 번호가 없으면 가장 오래된 대기 주문. 로봇은 움직이지 않는다."""
+        if body.get("fixed") and not job.order_now(self.root):  # 고정 주문: 「시작」을 누를 때마다 같은 주문을 새로 적는다
+            work = job.load(self.root)
+            pairs = [(s["name"], n) for s, n in zip(work["spots"], self._fixed(work)["names"]) if n]
+            made = self._orders(lambda: orders.add(self.root, "고정 주문", [n for _, n in pairs], [s for s, _ in pairs], [i["name"] for i in work["items"] if i["on"]]))
+            body = {"id": made["id"]}
         rows = self._orders(lambda: orders.listing(self.root))
         number = body.get("id") or next((o["id"] for o in rows if o["state"] == orders.DOING), None) or next((o["id"] for o in rows if o["state"] == orders.WAIT), None)
         order = next((o for o in rows if o["id"] == number), None)
@@ -2452,7 +2477,7 @@ GET_ROUTES = {
     "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/carry": App.get_carry, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state, "/api/learn": App.learn_state, "/api/auto": App.auto_state, "/api/hold": App.hold_state, "/api/grip/table": App.grip_table, "/api/around": App.around, "/api/photos": App.photos, "/api/errors": App.errors,
 }
 POST_ROUTES = {
-    "/api/errors/fix": App.fix_error,
+    "/api/errors/fix": App.fix_error, "/api/orders/fixed": App.set_fixed,
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home, "/api/job/restart": App.start_over,
     "/api/restart": App.restart, "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,
