@@ -222,6 +222,7 @@ async function continuous(ask, quiet = false) {  // 시작했으면 true
     runEnd();
     refreshButtons();
     opIdle();
+    drawList();  // 멈췄으면 반복 줄과 「그만두고 새로」를 다시 보인다
   }
   return true;
 }

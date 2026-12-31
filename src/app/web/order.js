@@ -36,8 +36,8 @@ function fixedRows() {
   });
 }
 
-/** 반복 횟수와 되돌려 놓는 방법. */
-function repeatRow() {
+/** 반복 횟수와 되돌려 놓는 방법. 하다 만 주문(now)이 있으면 그만두는 버튼을 같이 보인다. */
+function repeatRow(now) {
   const plan = fixedPlan(), times = el("input", { type: "number", min: 1, max: 50, step: 1, value: plan.times }), how = el("select", {}, ...Object.entries(work.orders.modes).map(([k, v]) => el("option", { value: k, textContent: v })));
   times.setAttribute("aria-label", "반복 횟수");
   how.setAttribute("aria-label", "되돌려 놓을 자리");
@@ -48,7 +48,15 @@ function repeatRow() {
   const keep = async (way, said) => { const d = await api("/api/orders/back/save", { how: way }); if (d.ok) { await gotOrders(d); opShow("ok", "되돌릴 자리를 저장했습니다", [said]); } };
   const more = plan.back === "saved" ? el("div", { className: "rep-more" }, el("span", { textContent: work.orders.saved ? "저장한 자리 있음" : "저장한 자리 없음" }), button("자동으로 정하기", () => keep("auto", "겹치지 않게 나눈 자리입니다")), button("지금 자리 저장", () => keep("now", "마지막 사진에서 물건이 있던 자리입니다"))) : null;
   return el("li", { className: "rep" }, el("div", {}, el("b", { textContent: "반복" }), times, el("span", { textContent: "번" }), how), ...(more ? [more] : []),
-    el("div", { className: "rep-more" }, el("span", { textContent: "칸에 담긴 물건" }), button("되돌려 놓기", backOnly)));
+    now ? el("div", { className: "rep-more" }, el("span", { textContent: "하다 만 주문" }), button("그만두고 새로", async () => {
+      const d = now.back ? await api("/api/orders/back", { stop: true }) : await api("/api/orders/cancel", { id: now.id });
+      if (!d.ok) return;
+      Object.assign(work, { repeat: null, startText: "", finished: null });
+      state.opResult = false;
+      await gotOrders(d);
+      drawList();
+      opIdle();
+    })) : el("div", { className: "rep-more" }, el("span", { textContent: "칸에 담긴 물건" }), button("되돌려 놓기", backOnly)));
 }
 
 /** 테이프 그림. 위에서 본 모양을 물건 색으로 그린다. */
@@ -194,6 +202,7 @@ function drawOrderList() {
       el("span", { className: "st", textContent: moving ? "옮기는 중" : put ? "담음" : now && work.view.objects && !here ? "안 보임" : "대기" }));
   });
   if (wait.length - (now ? 0 : 1) > 0) rows.push(el("li", { className: "none", textContent: `다음 주문 ${wait.length - (now ? 0 : 1)}건` }));
+  if (now && fixedPlan() && !state.cont && !state.busy) rows.push(repeatRow(now));
   $("#op-items").replaceChildren(...rows);
   work.done = now ? done : 0;
   work.all = order.lines.length;

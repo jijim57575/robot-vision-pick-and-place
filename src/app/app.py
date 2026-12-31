@@ -1964,6 +1964,10 @@ class App:
     def start_back(self, body: dict) -> dict:
         """칸에 담긴 물건을 되돌려 놓는 일을 건다. 로봇은 「시작」할 때 움직인다."""
         now, work = job.order_now(self.root), job.load(self.root)
+        if body.get("stop") and now.get("back"):  # 하다 만 되돌리기를 그만둔다
+            orders.set_now(self.root, None, {})
+            self._reassign()
+            return self.get_orders({})
         if now.get("id"):
             raise Reply("하던 일이 남아 있습니다. 먼저 「계속하기」를 누르세요.")
         plan, ids = self._fixed(work), {i["name"]: i["id"] for i in work["items"]}
