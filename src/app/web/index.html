@@ -88,12 +88,14 @@
           <div class="speed ws-speed"><span>이동 속도</span><button type="button" data-add="-10">−10</button><button type="button" data-add="-1">−1</button><input id="ws-speed" type="number" min="10" max="100" step="1" inputmode="numeric" aria-label="속도 mm/s"><button type="button" data-add="1">+1</button><button type="button" data-add="10">+10</button><span>mm/s</span></div>
           <p class="ws-note">10~100 mm/s. 집고 놓기 직전 20 mm는 속도를 올려도 늘 20 mm/s로 천천히 갑니다.</p>
           <label class="ws-line"><input type="checkbox" id="ws-open-go"> <b>벌어진 신호가 오면 바로 출발</b></label>
-          <p class="ws-note">끄면 물건을 놓고 신호가 와도 정해진 시간을 다 기다립니다.</p>
+          <label class="ws-line"><input type="checkbox" id="ws-ahead"> <b>나르는 동안 다음 물건 계산</b></label>
+          <p class="ws-note">「한 번 찍고 연달아」를 켰을 때 씁니다.</p>
         </div>
       </section>
     </figure>
     <section class="pane op-list">
       <header><h2 id="op-list-title">작업 목록</h2><button type="button" id="reg-open" class="btn">물건 등록</button></header>
+      <div class="ol-tabs" role="group" aria-label="주문 방식"><button type="button" data-fixed="0" aria-pressed="true">받은 주문</button><button type="button" data-fixed="1" aria-pressed="false">고정 주문</button></div>
       <ol id="op-items"></ol>
       <div id="op-counts" class="op-counts"></div>
     </section>

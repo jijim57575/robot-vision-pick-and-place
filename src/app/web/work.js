@@ -319,6 +319,7 @@ function opIdle() {
   const bad = state.lights.filter((l) => l.kind === "fail");
   if (state.readyFailed) opShow("fail", "아직 시작할 수 없습니다", ["담당자를 불러 주세요"], `준비 점검 실패 ${state.readyFailed}개. 「설정」의 「준비 점검」에 고치는 법이 있습니다.`);
   else if (bad.length) opShow("fail", bad.map((l) => `${l.name} ${l.text}`).join(", "), [bad[0].tip]);
+  else if (!ordersNow() && fixedPlan()) opShow("ok", "고정 주문 준비", [`${fixedNames().join(", ")}를 왼쪽에 9 cm 넘게 띄워 놓고 시작하세요`]);
   else if (ordersNow() || ordersWait().length) {
     const o = ordersNow() || ordersWait()[0];
     opShow("ok", `주문 ${o.id} 준비`, [`${o.lines.map((l) => l.item).join(", ")}를 왼쪽에 9 cm 넘게 띄워 놓고 시작하세요`]);
@@ -873,6 +874,7 @@ function showCarry(c) {
   $("#ws-height").disabled = c.auto;
   $("#ws-hand").classList.toggle("off", c.auto);
   $("#ws-open-go").checked = c.open_go;
+  $("#ws-ahead").checked = c.ahead;
   const low = !c.auto && c.top_mm !== null && c.now_mm > c.height_mm;
   $("#ws-now").textContent = c.top_mm === null ? `사진이 없거나 높이를 모르는 물건이 있으면 원래 높이(${c.normal_mm} mm)로 옮깁니다.`
     : `가장 높은 곳 ${c.top_mm} mm → 작업대에서 ${c.now_mm} mm로 이동.${low ? " 물건에 닿지 않게 올렸습니다." : ""}${c.saved_s >= 0.5 ? ` 한 개에 약 ${Math.round(c.saved_s)}초 줄어듭니다.` : ""}`;
@@ -903,6 +905,7 @@ function wireCarry() {
   $("#ws-spare").addEventListener("change", (e) => saveCarry({ spare_mm: Number(e.target.value) }));
   $("#ws-height").addEventListener("change", (e) => saveCarry({ height_mm: Number(e.target.value) }));
   $("#ws-open-go").addEventListener("change", (e) => saveCarry({ open_go: e.target.checked }));
+  $("#ws-ahead").addEventListener("change", (e) => saveCarry({ ahead: e.target.checked }));
   $("#ws-speed").addEventListener("change", (e) => setSpeed(e.target.value));
   loadCarry();
 }
