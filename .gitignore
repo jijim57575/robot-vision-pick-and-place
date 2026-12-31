@@ -28,6 +28,7 @@ src/vision/captures/scene_*
 src/vision/captures/target*
 src/app/orders/
 src/app/order_now.json
+src/app/placed.json
 src/app/lessons/
 src/vision/captures/left_uv.json
 src/vision/captures/put.json

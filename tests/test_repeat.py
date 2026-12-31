@@ -56,5 +56,39 @@ class Repeat(unittest.TestCase):
             self.assertEqual((got["time"], got["items"], got["right"]), (60, 9, 7))  # 멈췄다 끝낸 회의 시간은 평균에 넣지 않는다
 
 
+class Told(unittest.TestCase):
+    """로봇이 놓은 자리의 물건을 못 알아봤을 때만, 자리와 크기가 맞으면 놓은 물건으로 본다."""
+
+    ITEM = {"id": "tire", "name": "타이어", "class": 2, "size": [60.0, 60.0, 20.0]}
+
+    def look(self, side, u=250.0, other=None, item=None):
+        import cv2
+
+        class Cam(Eye):
+            k, t = {"fx": 500.0}, np.array([[0, 0, 0, 0]] * 2 + [[0, 0, 0, 120.0]] + [[0, 0, 0, 1]])
+
+            def seen(self, x, y):
+                return x, y
+
+            def spot_pixel(self, s, _floor):
+                return s["x_mm"] * 5, s["y_mm"] * 5, 0.0
+
+            def to_pixel(self, x, y, _z):
+                return x * 5, y * 5
+
+        r = round(side * 2.5)
+        region = cv2.circle(np.zeros((500, 500), np.uint8), (round(u), 250), r, 1, -1)
+        o = {"region": region, "u": u, "v": 250.0, "rect": ((u, 250), (2 * r, 2 * r), 0.0)}
+        floor = np.full((500, 500), 120.0)
+        repeat.job.tell_placed([o], floor - 20 * region, floor, [item or self.ITEM], Cam(None), [{"x_mm": 50.0, "y_mm": 50.0, "item": "tire"}], lambda _o: other)
+        return o.get("told")
+
+    def test_trust_only_when_place_and_size_fit(self):
+        self.assertEqual(self.look(60), "tire")
+        self.assertIsNone(self.look(20))  # 너무 작다
+        self.assertIsNone(self.look(60, u=350.0))  # 자리에서 벗어났다
+        self.assertIsNone(self.look(60, other={"id": "gray"}))  # 등록한 다른 물건으로 알아봤다
+
+
 if __name__ == "__main__":
     unittest.main()

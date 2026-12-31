@@ -908,6 +908,8 @@ class App:
         self.placed_at = time.monotonic() - out.get("home_s", 0.0)  # 마지막 물건을 놓은 때. 돌아와 확인하는 시간을 뺀 「담은 시간」을 낸다
         if out["ok"]:
             self.moved += 1
+            if mine and out.get("slot"):
+                job.keep_placed(self.root, mine.get("item"), [mine["x_mm"], mine["y_mm"]], (out["slot"]["x_mm"], out["slot"]["y_mm"]))
             if not self.real or stay:  # 연습이거나 다음 물건을 이어서 옮길 때: 사진 속 물건도 놓은 자리로 옮긴다
                 if ahead:
                     ahead["thread"].join()  # 거의 늘 이미 끝나 있다
@@ -1063,6 +1065,7 @@ class App:
         self.go_home(body)
         pick_engine.discard()
         self._new_scene()
+        job.keep_placed(self.root, None, None, None)
         for r in self.runs:  # 「작업 기록」에는 남기고, 놓은 뒤 확인과 실패 횟수에서는 뺀다
             r["spot"] = None
         path, now = self.root / "app" / "order_now.json", job.order_now(self.root)
@@ -2036,6 +2039,8 @@ class App:
         if now.get("id") not in (None, number) and any(o["id"] == now["id"] and o["state"] == orders.DOING for o in rows):
             self._orders(lambda: orders.mark(self.root, now["id"], orders.WAIT))
         self._orders(lambda: orders.mark(self.root, number, orders.DOING))
+        if now.get("id") != number:
+            job.keep_placed(self.root, None, None, None)
         self._reassign()
         return self.get_orders({})
 

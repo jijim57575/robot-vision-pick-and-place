@@ -117,7 +117,7 @@ def off_by(root: Path, view: dict, want: dict) -> list[float]:
     out = []
     for s in view.get("spots", []):
         o = next((o for o in view["objects"] if o["n"] == s["holds"]), None) if s["id"] in want and s["holds"] is not None else None
-        if o:
+        if o and not o.get("told"):  # 로봇이 놓은 자리로 채워 넣은 물건은 사진으로 잰 것이 아니다
             out.append(round(math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])), 1))
     return out
 
