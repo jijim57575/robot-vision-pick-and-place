@@ -47,10 +47,12 @@ import orders
 import lights
 import pick_engine
 import readiness
+import repeat
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent  # src/
 APP_DIR = HERE / "web"
+FIXED_WHO = "고정 주문"  # 고정 주문으로 만든 주문의 주문자 칸. 시험 결과는 이 주문만 센다
 CARRY_TOP_MM = 192  # 옮길 때 원래 높이(작업대에서 mm). motion/move_path.py의 SAFE_Z_MM 200에서 작업대 높이 약 8을 뺀 값
 SPEED_LOW_MM_S, SPEED_TOP_MM_S = 10, 100  # 화면에서 고를 수 있는 이동 속도
 HOME_RZ_DEG = -95.16  # 촬영 자세의 손목 각도. 사진 각도와는 상관없고, 집기 시험을 통과한 턱 방향을 그대로 쓴다
@@ -180,6 +182,7 @@ class App:
     def __init__(self, root: Path, real: bool, nooffset: bool = False) -> None:
         self.root, self.real, self.nooffset = Path(root), real, nooffset
         self.lock = threading.Lock()
+        self.placed_at = 0.0
         self.ahead: dict | None = None  # 로봇이 나르는 동안 미리 계산한 다음 물건
         self.moved = 0
         self.reuse_scene = False  # 연습: 옮긴 물체를 지운 장면을 다시 검출한다(새로 만들면 물체가 되살아난다)
@@ -672,15 +675,30 @@ class App:
         return {**p, "stage": "" if p["ok"] else "경로", "stages": stages, "target": found, "base": base, "moved": self.moved}
 
     def _plan(self, dest: dict | None) -> dict:
-        """경로를 만든다. 옆 물건에 안 닿게 손목을 돌려 놓다가 놓는 자리에서 팔이 걸리면, 다음으로 여유가 큰 각도로 다시 만든다."""
+        """경로를 만든다. 되돌리는 중이면 로봇이 놓았던 칸 자리에서 집는다. 옆 물건에 안 닿게 손목을 돌려 놓다가 놓는 자리에서 팔이 걸리면, 다음으로 여유가 큰 각도로 다시 만든다."""
+        known = self._use_known_spot()
         turns, top = ((dest or {}).get("turns_deg") or [0])[:4], self._tallest() if dest and self.real else None
         for turn in turns:
-            p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest and {**dest, "turn_deg": turn, "top_mm": top})
+            p = pick_engine.plan(self.real, root=self.root, nooffset=self.nooffset, dest=dest and {**dest, "turn_deg": turn, "top_mm": top, "known": known})
             if p["ok"] or not re.search(r"경유점 [456]|놓을 자리|놓을 곳", p["reason"]):
                 break
         if p["ok"] and turn:
             print(f"옆 물건에 닿지 않게 손목을 {turn:+d}° 돌려 놓습니다.", flush=True)
         return p
+
+    def _use_known_spot(self) -> bool:
+        """담은 물건을 되돌릴 때: 1번과 3번 칸은 사진 끝이라 물건이 잘려 가운데가 6 mm쯤 어긋나 보인다. 로봇이 놓은 자리를 이미 아니까 그 좌표로 집는다. 15 mm 넘게 다르면 누가 옮긴 것이므로 사진을 따른다."""
+        path = self.root / "calibration" / "base_target.json"
+        base = _read_json(path)
+        if not base or not job.order_now(self.root).get("back"):
+            return False
+        eye = job.Eye(self.root)
+        near = min((eye.seen(s["x_mm"], s["y_mm"]) for s in job.load(self.root)["spots"]), key=lambda p: math.dist(p, (base["x_mm"], base["y_mm"])))
+        if math.dist(near, (base["x_mm"], base["y_mm"])) >= repeat.KNOWN_MM:
+            return False
+        if (round(near[0], 1), round(near[1], 1)) != (base["x_mm"], base["y_mm"]):
+            path.write_text(json.dumps({**base, "x_mm": round(near[0], 1), "y_mm": round(near[1], 1)}, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
 
     def _new_scene(self) -> None:
         """새로 찍기 전에, 앞 사진에만 맞는 기록을 지운다."""
@@ -883,10 +901,11 @@ class App:
             self.runs.append({
                 "n": len(self.runs) + 1, "from": mine and [mine["x_mm"], mine["y_mm"]], "others": others,
                 "time": datetime.now().strftime("%H:%M:%S"), "ok": bool(out["ok"]), "slot": (out.get("slot") or {}).get("name", ""),
-                "item": (mine or {}).get("name", ""), "spot": (out.get("slot") or {}).get("key"), "seen": None, "seconds": round(sum(self.stage_s.values()) + time.monotonic() - t0, 1), "reason": "" if out["ok"] else out["reason"],
+                "item": (mine or {}).get("name", ""), "spot": (out.get("slot") or {}).get("key"), "seen": None, "seconds": round(sum(self.stage_s.values()) + time.monotonic() - t0 - out.get("home_s", 0.0), 1), "home_s": out.get("home_s", 0.0), "reason": "" if out["ok"] else out["reason"],
             })
         if self.real and not out["ok"] and "멈췄습니다" in out["reason"] and "첫 이동 전" not in out["reason"]:
             self._doubt_path().write_text("옮기다가 멈췄습니다. 그리퍼가 물건을 물고 있거나 닫혀 있을 수 있습니다.", encoding="utf-8")
+        self.placed_at = time.monotonic() - out.get("home_s", 0.0)  # 마지막 물건을 놓은 때. 돌아와 확인하는 시간을 뺀 「담은 시간」을 낸다
         if out["ok"]:
             self.moved += 1
             if not self.real or stay:  # 연습이거나 다음 물건을 이어서 옮길 때: 사진 속 물건도 놓은 자리로 옮긴다
@@ -990,10 +1009,11 @@ class App:
     def get_runs(self, _body: dict) -> dict:
         """앱을 켠 뒤의 결과. done은 로봇이 끝까지 움직인 횟수, right는 다음 사진에서 제자리에 있는 것을 확인한 횟수다."""
         names = [i["name"] for i in job.load(self.root)["items"] if i["on"]]
-        done = [r for r in self.runs if r["ok"]]
+        work = [r for r in self.runs if not r["slot"].startswith("되돌릴 곳")]  # 되돌려 놓은 것은 담은 개수, 시간, 정확도에 넣지 않는다
+        done = [r for r in work if r["ok"]]
         counts = {n: sum(r["item"] == n and r["seen"] is not False for r in done) for n in [*names, *(r["item"] for r in done)]}
         average = round(sum(r["seconds"] for r in done) / len(done), 1) if done else None
-        return {"ok": True, "runs": self.runs[-50:], "counts": counts, "done": len(done), "right": sum(r["seen"] is True for r in self.runs), "checked": sum(r["seen"] is not None or not r["ok"] for r in self.runs), "stopped": len(self.runs) - len(done), "average_s": average}
+        return {"ok": True, "runs": self.runs[-50:], "counts": counts, "done": len(done), "right": sum(r["seen"] is True for r in work), "checked": sum(r["seen"] is not None or not r["ok"] for r in work), "stopped": len(work) - len(done), "average_s": average}
 
     def _log_demo(self, out: dict) -> None:
         """「동작」 한 번을 demo_log.csv 한 줄로 남긴다. 열은 2_summarize_log.py, 5_failure_cases.py가 그대로 읽는 모양이다."""
@@ -1046,7 +1066,9 @@ class App:
         for r in self.runs:  # 「작업 기록」에는 남기고, 놓은 뒤 확인과 실패 횟수에서는 뺀다
             r["spot"] = None
         path, now = self.root / "app" / "order_now.json", job.order_now(self.root)
-        if now.get("id"):
+        if now.get("back"):  # 되돌리던 중이면 그만둔다
+            orders.set_now(self.root, None, {})
+        elif now.get("id"):
             path.write_text(json.dumps({**now, "fresh": True}, ensure_ascii=False), encoding="utf-8")
         self._reassign()
         return {**self.get_orders({}), "reason": "촬영 대기 자세에 도착했습니다. 칸을 비우고 「시작」을 누르세요."}
@@ -1872,7 +1894,7 @@ class App:
         work, now = job.load(self.root), job.order_now(self.root)
         held = {s["id"]: s.get("holds") is not None for s in self._view().get("spots", [])}
         filled = [s["name"] for s in work["spots"] if s["id"] in (now.get("want") or {}) and held.get(s["id"])]
-        return {"ok": True, "orders": self._orders(lambda: orders.listing(self.root)), "now": now.get("id"), "filled": filled, "fixed": self._fixed(work), "spots": [s["name"] for s in work["spots"]], "items": [{"name": i["name"], "color": i["color"], "photo": i.get("photo", "")} for i in work["items"] if i["on"]]}
+        return {"ok": True, "orders": self._orders(lambda: orders.listing(self.root)), "now": now.get("id"), "filled": filled, "fixed": self._fixed(work), "back": {k: now[k] for k in ("id", "lines")} | {"who": "", "back": True, "state": orders.DOING} if now.get("back") else None, "modes": repeat.MODES, "saved": self._saved(work), "spots": [s["name"] for s in work["spots"]], "items": [{"name": i["name"], "color": i["color"], "photo": i.get("photo", "")} for i in work["items"] if i["on"]]}
 
     def _fixed(self, work: dict) -> dict:
         """고정 주문을 지금 칸 수와 등록한 물건에 맞춰 돌려준다. 정한 적이 없으면 마지막 주문(없으면 등록한 순서)을 넣어 둔다."""
@@ -1882,14 +1904,107 @@ class App:
             last = {x["spot"]: x["item"] for x in rows[-1]["lines"]} if rows else {}
             plan["names"] = [last.get(s, "") for s in spots] if last else known[:len(spots)]
         names = [n if n in known else "" for n in [*plan["names"], *[""] * len(spots)][:len(spots)]]
-        return {"on": plan["on"] and any(names), "names": names}
+        return {"on": plan["on"] and any(names), "names": names, "times": plan["times"], "back": plan["back"]}
+
+    def _saved(self, work: dict) -> bool:
+        """지금 고정 주문의 물건을 되돌릴 자리가 모두 저장돼 있는가."""
+        ids, places = {i["name"]: i["id"] for i in work["items"]}, repeat.saved(self.root)
+        need = [ids[n] for n in self._fixed(work)["names"] if n]
+        return bool(need) and all(len(places.get(i, [])) >= need.count(i) for i in need)
+
+    def _fits(self, x: float, y: float) -> bool:
+        """로봇이 이 자리에 놓을 수 있는가."""
+        try:
+            self._check_spots_reach([{"name": "되돌릴 곳", "x_mm": x, "y_mm": y}])
+        except Reply:
+            return False
+        return job.gap_at(self.root, x, y) >= repeat.BODY_MM
+
+    def _scatter(self, work: dict, ids: list[str], seed: int | None = None) -> list[tuple[float, float]]:
+        items = {i["id"]: i for i in work["items"]}
+        plan = self._fixed(work)["names"]
+        names = {i["name"]: i for i in work["items"]}
+        used = [(s, job.spot_radius(names.get(n))) for s, n in zip(work["spots"], plan)]
+        places = repeat.scatter(self.root, self._floor(), [job.spot_radius(items[i]) for i in ids], [s for s, _ in used], [r for _, r in used], self._fits, seed)
+        if places is None:
+            raise Reply("물건을 겹치지 않게 놓을 자리를 찾지 못했습니다. 고정 주문의 물건 수를 줄이거나 「처음 자리로」를 고르세요.")
+        return places
+
+    def save_back(self, body: dict) -> dict:
+        """되돌릴 자리를 저장한다. how가 now면 지금 사진에서 물건이 있는 자리, auto면 겹치지 않게 나눈 자리."""
+        work = job.load(self.root)
+        ids, places = {i["name"]: i["id"] for i in work["items"]}, {}
+        need = [ids[n] for n in self._fixed(work)["names"] if n]
+        if not need:
+            raise Reply("먼저 고정 주문에 물건을 고르세요.")
+        if body.get("how") == "auto":
+            for item, at in zip(need, self._scatter(work, need)):
+                places.setdefault(item, []).append(list(at))
+        else:
+            eye = job.Eye(self.root)
+            for o in self._view().get("objects", []):
+                if o.get("item") in need and o.get("inside") and o.get("state") != "placed" and len(places.get(o["item"], [])) < need.count(o["item"]):
+                    places.setdefault(o["item"], []).append([round(a, 1) for a in eye.unseen(o["x_mm"], o["y_mm"])])
+            if any(len(places.get(i, [])) < need.count(i) for i in need):
+                raise Reply("사진에서 고정 주문의 물건을 모두 찾지 못했습니다. 물건을 왼쪽에 놓고 사진을 찍은 뒤 다시 누르세요.")
+        repeat.save_places(self.root, places)
+        return self.get_orders({})
+
+    def start_back(self, body: dict) -> dict:
+        """칸에 담긴 물건을 되돌려 놓는 일을 건다. 로봇은 「시작」할 때 움직인다."""
+        now, work = job.order_now(self.root), job.load(self.root)
+        if now.get("id"):
+            raise Reply("하던 일이 남아 있습니다. 먼저 「계속하기」를 누르세요.")
+        plan, ids = self._fixed(work), {i["name"]: i["id"] for i in work["items"]}
+        want = [(s["id"], ids[n]) for s, n in zip(work["spots"], plan["names"]) if n]
+        mode = body.get("mode") or plan["back"]
+        if mode == "random":
+            places = self._scatter(work, [i for _, i in want])
+        else:
+            left = {k: [tuple(p) for p in v] for k, v in (repeat.saved(self.root) if mode == "saved" else repeat.first(self.root)).items()}
+            if any(len(left.get(i, [])) < sum(x == i for _, x in want) for _, i in want):
+                raise Reply("저장한 자리가 없습니다. 「자동으로 정하기」나 「지금 자리 저장」을 누르세요." if mode == "saved" else "처음에 물건이 어디 있었는지 기록이 없습니다. 고정 주문을 한 번 한 뒤에 쓰거나 「매번 무작위」를 고르세요.")
+            places = [left[i].pop(0) for _, i in want]
+        (self.root / "app" / "order_now.json").write_text(json.dumps(repeat.back_order(want, places, {i["id"]: i["name"] for i in work["items"]}), ensure_ascii=False), encoding="utf-8")
+        self._reassign()
+        return self.get_orders({})
+
+    # ---------- 시험 결과 ----------
+
+    def _trial_info(self) -> dict:
+        cfg = pick_engine.read_settings(self.root)
+        now = job.order_now(self.root)
+        return {"방법": repeat.MODES.get(orders.fixed(self.root)["back"], ""), "물건 수": len(now.get("want") or {}), "속도(mm/s)": f"{cfg.get('TRAVEL_MM_S', 0):g}", "처음 자리": json.dumps(repeat.first(self.root), separators=(",", ":"))}
+
+    def _is_fixed(self, number: str | None) -> bool:
+        return any(o["id"] == number and o["who"] == FIXED_WHO for o in self._orders(lambda: orders.listing(self.root)))
+
+    def trial_stop(self, body: dict) -> dict:
+        """고정 주문을 하다 멈췄다. 맞게 담은 수는 마지막 사진에서 확인한 것만 센다."""
+        now = job.order_now(self.root)
+        if self._is_fixed(now.get("id")):
+            held = sum(s["id"] in now["want"] and s.get("holds") is not None for s in self._view().get("spots", []))
+            repeat.stopped(self.root, now["id"], str(body.get("reason") or ""), body.get("human") is True, **{**self._trial_info(), "맞게 담은 수": held})
+        return {"ok": True}
+
+    def trials(self, _body: dict) -> dict:
+        found = repeat.rows(self.root)
+        today = f"{datetime.now():%Y-%m-%d}"
+        pack = lambda rows: {"rows": rows, "sum": repeat.summary(rows)}  # noqa: E731
+        some = lambda rows: {"all": pack(rows), "random": pack([r for r in rows if r["방법"] == repeat.MODES["random"]])}  # noqa: E731
+        return {"ok": True, "today": some([r for r in found if r["시각"].startswith(today)]), "every": some(found), "cols": repeat.COLS}
 
     def set_fixed(self, body: dict) -> dict:
         """고정 주문을 켜고 끄거나 칸마다 담을 물건을 바꾼다. 로봇은 움직이지 않는다."""
         work = job.load(self.root)
         now = self._fixed(work)
         names = [str(n or "") for n in body["names"]] if isinstance(body.get("names"), list) else now["names"]
-        self._orders(lambda: orders.set_fixed(self.root, body.get("on", now["on"]) is True, names[:len(work["spots"])], [i["name"] for i in work["items"] if i["on"]]))
+        times, back = body.get("times", now["times"]), body.get("back", now["back"])
+        if not isinstance(times, int) or not 1 <= times <= 50 or back not in repeat.MODES:
+            raise Reply("반복은 1~50번으로 정하세요.")
+        self._orders(lambda: orders.set_fixed(self.root, body.get("on", now["on"]) is True, names[:len(work["spots"])], [i["name"] for i in work["items"] if i["on"]], times, back))
+        if job.order_now(self.root).get("back") and "on" in body:  # 탭을 바꾸면 되돌리던 일은 그만둔다
+            orders.set_now(self.root, None, {})
         if not job.order_now(self.root):
             self._reassign()
         return self.get_orders({})
@@ -1909,7 +2024,7 @@ class App:
         if body.get("fixed") and not job.order_now(self.root):  # 고정 주문: 「시작」을 누를 때마다 같은 주문을 새로 적는다
             work = job.load(self.root)
             pairs = [(s["name"], n) for s, n in zip(work["spots"], self._fixed(work)["names"]) if n]
-            made = self._orders(lambda: orders.add(self.root, "고정 주문", [n for _, n in pairs], [s for s, _ in pairs], [i["name"] for i in work["items"] if i["on"]]))
+            made = self._orders(lambda: orders.add(self.root, FIXED_WHO, [n for _, n in pairs], [s for s, _ in pairs], [i["name"] for i in work["items"] if i["on"]]))
             body = {"id": made["id"]}
         rows = self._orders(lambda: orders.listing(self.root))
         number = body.get("id") or next((o["id"] for o in rows if o["state"] == orders.DOING), None) or next((o["id"] for o in rows if o["state"] == orders.WAIT), None)
@@ -1931,6 +2046,7 @@ class App:
             return []
         left = [s["name"] for s in self._view().get("spots", []) if s["id"] in now["want"] and s["full"]]
         if not left:
+            repeat.keep_first(self.root, self._view(), now["want"])
             path.write_text(json.dumps({**now, "fresh": False}, ensure_ascii=False), encoding="utf-8")
         return left
 
@@ -1948,7 +2064,15 @@ class App:
         short = [names.get(item, "물건") for spot, item in want.items() if not held.get(spot)]
         if short:
             return {**self.get_orders({}), "done": False, "short": short}
+        if now.get("back"):
+            self._orders(lambda: orders.set_now(self.root, None, work))
+            self._reassign()
+            return {**self.get_orders({}), "done": True, "finished": now["id"]}
         seconds = body.get("seconds")
+        if self._is_fixed(now["id"]):
+            off, whole = repeat.off_by(self.root, self._view(), want), float(seconds) if isinstance(seconds, (int, float)) else None
+            check = time.monotonic() - self.placed_at if self.placed_at else 0.0
+            repeat.finished(self.root, now["id"], **{**self._trial_info(), "맞게 담은 수": len(want), "담은 시간(초)": f"{max(0.0, whole - check):.0f}" if whole else "", "확인까지(초)": f"{whole:.0f}" if whole else "", "가장 큰 차이(mm)": max(off, default=""), "평균 차이(mm)": f"{sum(off) / len(off):.1f}" if off else ""})
         self._orders(lambda: orders.mark(self.root, now["id"], orders.DONE, float(seconds) if isinstance(seconds, (int, float)) else None))
         self._orders(lambda: orders.set_now(self.root, None, work))
         pick_engine.discard()  # 화면은 다 담은 모습 그대로 둔다. 다시 판단하면 칸 배정이 지워져 담은 물건이 「칸을 안 정함」으로 바뀐다
@@ -2474,10 +2598,10 @@ class App:
 
 GET_ROUTES = {
     "/api/state": App.state, "/api/readiness": App.check, "/api/places": App.places,
-    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/carry": App.get_carry, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state, "/api/learn": App.learn_state, "/api/auto": App.auto_state, "/api/hold": App.hold_state, "/api/grip/table": App.grip_table, "/api/around": App.around, "/api/photos": App.photos, "/api/errors": App.errors,
+    "/api/twin": App.twin, "/api/twin/robot": App.twin_robot, "/api/target": App.get_target, "/api/timing": App.timing, "/api/camera": App.camera, "/api/lights": App.lights, "/api/carry": App.get_carry, "/api/trials": App.trials, "/api/runs": App.get_runs, "/api/job": App.get_job, "/api/orders": App.get_orders, "/api/orders/file": App.orders_file, "/api/calib": App.calib_state, "/api/learn": App.learn_state, "/api/auto": App.auto_state, "/api/hold": App.hold_state, "/api/grip/table": App.grip_table, "/api/around": App.around, "/api/photos": App.photos, "/api/errors": App.errors,
 }
 POST_ROUTES = {
-    "/api/errors/fix": App.fix_error, "/api/orders/fixed": App.set_fixed,
+    "/api/errors/fix": App.fix_error, "/api/orders/fixed": App.set_fixed, "/api/orders/back": App.start_back, "/api/orders/back/save": App.save_back, "/api/trials/stop": App.trial_stop,
     "/api/prepare": App.prepare, "/api/execute": App.execute, "/api/home/go": App.go_home, "/api/job/restart": App.start_over,
     "/api/restart": App.restart, "/api/slots/reset": App.reset_slots, "/api/test/robot": App.test_robot, "/api/test/camera": App.test_camera,
     "/api/test/gripper": App.test_gripper, "/api/target/set": App.set_target, "/api/pick/set": App.set_pick, "/api/timing/reset": App.timing_reset, "/api/camera/set": App.camera_set,

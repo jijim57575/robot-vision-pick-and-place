@@ -469,9 +469,11 @@ def spot_radius(item: dict | None) -> float:
 
 def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, root: Path = ROOT) -> tuple[dict, dict | None]:
     """잰 물체(rows)를 지금 설정과 맞춰 할 일과 자리를 정한다. 설정만 바꿨을 때는 사진을 다시 찍지 않고 이것만 다시 한다."""
-    job, eye = load(root), Eye(root)
+    job, eye, now = load(root), Eye(root), order_now(root)
+    if now.get("spots"):  # 담은 물건을 되돌려 놓는 중이면 되돌릴 자리를 칸으로 쓴다(repeat.py). 저장한 칸은 바꾸지 않는다
+        job["spots"] = now["spots"]
     items = {i["id"]: i for i in job["items"]}
-    want = order_now(root).get("want") or fixed_want(job, root)
+    want = now.get("want") or fixed_want(job, root)
     if want:  # 주문이 있으면 주문서의 칸 배정을 쓰고, 주문에 없는 물건은 건드리지 않는다
         items = {k: {**i, "on": True, "spots": [s for s, x in want.items() if x == k]} for k, i in items.items()}
     owner = {s: i for i in items.values() for s in i["spots"]}
@@ -493,9 +495,9 @@ def assign(rows: list[dict], depth: np.ndarray, floor: np.ndarray, how: str, roo
             continue
         row.update(u=round(at[0], 1), v=round(at[1], 1), z_mm=round(at[2], 1))
         here = [o for o in rows if math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"])) < AT_SPOT_MM]
-        if s["id"] in put and here:  # 이 사진으로 옮기기를 시작한 뒤 로봇이 놓은 물건. 사진에는 옮겨 그린 것이라 끝이 잘려 못 알아볼 수 있다
+        if s["id"] in put and here:  # 이 사진으로 옮기기를 시작한 뒤 로봇이 놓은 물건. 사진에는 옮겨 그린 것이라 끝이 잘려 못 알아보거나 다른 물건으로 볼 수 있다. 새로 찍기 전까지는 로봇이 놓은 물건이라고 본다
             o, item = min(here, key=lambda o: math.dist((o["x_mm"], o["y_mm"]), eye.seen(s["x_mm"], s["y_mm"]))), items.get(put[s["id"]])
-            if item and o["item"] is None:
+            if item and o["item"] != item["id"]:
                 o.update(item=item["id"], name=item["name"], size=item.get("size") or o["size"])
         for o in here:  # 제자리에 있는 물체만 「놓음」이다. 다른 물체는 자리를 막고 있을 뿐이라 아래에서 따로 판단한다
             if row["item"] and o["item"] == row["item"]:

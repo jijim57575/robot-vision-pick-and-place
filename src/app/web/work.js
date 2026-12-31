@@ -31,7 +31,7 @@ function showSub(name) {
 // ---------- 사진 위에 물체와 자리 그리기 ----------
 
 const itemOf = (id) => work.job && work.job.items.find((i) => i.id === id);
-const spotOf = (id) => work.job && work.job.spots.find((s) => s.id === id);
+const spotOf = (id) => (work.job && work.job.spots.find((s) => s.id === id)) || (work.view && (work.view.spots || []).find((s) => s.id === id));  // 되돌려 놓을 자리는 사진 판단에만 있다
 const spotName = (id) => (id === "aside" ? "빈 곳" : (spotOf(id) || {}).name || "");
 
 function svgAdd(parent, tag, attrs, text) {
@@ -66,7 +66,7 @@ function drawMap(svg, edit) {
     const g = svgAdd(svg, "g", { class: "danger" });
     work.close.forEach(([x, y]) => svgAdd(g, "rect", { x: x - work.cell / 2 - 1, y: y - work.cell / 2 - 1, width: work.cell + 3, height: work.cell + 3 }));
   }
-  for (const s of work.job.spots) {
+  for (const s of !edit && ordersNow() && ordersNow().back ? work.view.spots || [] : work.job.spots) {
     const at = work.marks[s.id], view = (work.view.spots || []).find((x) => x.id === s.id) || {}, owner = !edit && ordersNow() ? itemOf(view.item) : work.job.items.find((i) => i.spots.includes(s.id));
     if (!at || (!edit && !(owner && owner.on))) continue;
     const g = svgAdd(svg, "g", { class: `spot${owner ? "" : " free"}${edit && owner && owner.id === work.chosen ? " mine" : ""}` });
@@ -156,6 +156,7 @@ async function loadJob(data) {
   const reply = data || await api("/api/job");
   if (!reply.ok) return reply;
   Object.assign(work, { job: reply.job, marks: reply.marks, r: reply.r, gap: reply.gap, close: reply.close || [], cell: reply.cell, table: reply.table, tableOld: reply.table_old || "", view: reply.view || {}, size: reply.size, photo: work.photo + 1 });
+  (work.view.spots || []).forEach((s) => { if (!work.marks[s.id] && s.u !== null) work.marks[s.id] = [s.u, s.v]; });
   if (!itemOf(work.chosen)) work.chosen = work.job.items[0].id;
   paint();
   return reply;
@@ -361,7 +362,7 @@ function opPrepared(data) {
   }
   if (data.done && ordersNow()) {
     setStep(work.done ? 6 : -1);
-    return closeOrder();
+    return (work.closing = closeOrder());
   }
   if (data.ok) return state.cont ? undefined : opResult("ok", "물체를 찾았습니다", ["「설정」 화면에서 한 단계씩 실행하는 중입니다"]);
   const left = (work.view.objects || []).filter((o) => ["unknown", "tall", "size", "shape", "blocked", "full", "nospot", "edge", "close"].includes(o.state));
