@@ -834,13 +834,15 @@ def _dark_points(root: Path | None, real: bool, raw: dict, z_mm: float) -> np.nd
     import cv2
     import job
     eye, out = job.Eye(_dirs(root)[0]), []
+    blind = _load_grasp_check(root).blind_area(_dirs(root)[0])  # 원래 높이를 못 재는 가장자리에 걸친 옆 물건도 피한다
     far = float(eye.t[2, 3]) - (raw.get("table_z_mm") or 7.6)
     for o in _view_rows(root, real):
-        if not (o.get("flat") or o.get("filled")) or math.hypot(o["x_mm"] - raw["x_mm"], o["y_mm"] - raw["y_mm"]) < 15:
+        if math.hypot(o["x_mm"] - raw["x_mm"], o["y_mm"] - raw["y_mm"]) < 15:
             continue
-        line = np.array(o["outline"], np.int32)
+        line, whole = np.array(o["outline"], np.int32), bool(o.get("flat") or o.get("filled"))
+        hidden = lambda u, v: blind is not None and (not (0 <= v < blind.shape[0] and 0 <= u < blind.shape[1]) or blind[v, u])  # noqa: E731
         (u0, v0), (u1, v1) = line.min(0), line.max(0)
-        out += [[*eye.to_base(float(u), float(v), far)[:2], z_mm + 5] for u in range(u0, u1, 6) for v in range(v0, v1, 6) if cv2.pointPolygonTest(line, (float(u), float(v)), False) >= 0]
+        out += [[*eye.to_base(float(u), float(v), far)[:2], z_mm + 5] for u in range(u0, u1, 6) for v in range(v0, v1, 6) if (whole or hidden(u, v)) and cv2.pointPolygonTest(line, (float(u), float(v)), False) >= 0]
     return np.array(out, dtype=float).T if out else np.empty((3, 0))
 
 
@@ -873,7 +875,9 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
             raise
         why = e
     open_d, thick, width, closed = sizes
-    points, mine = checks.scene_points(_dirs(root)[0])
+    measured = checks.scene_points(_dirs(root)[0])
+    seen_points = measured[0]
+    points, mine = (np.concatenate(pair, axis=-1) for pair in zip(measured, checks.flat_points(_dirs(root)[0])))
     dark = _dark_points(root, real, raw, path[GRIP_AT - 1][1].z_mm)
     points, mine = np.hstack([points, dark]), np.concatenate([mine, np.zeros(dark.shape[1], bool)])
     close = np.hypot(points[0] - raw["x_mm"], points[1] - raw["y_mm"]) < open_d / 2 + thick + ROOM_SEEN_MM + 5  # 손가락이 닿을 수 있는 곳만 본다
@@ -883,7 +887,7 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
     def unseen(turn: float, wide: float) -> int:
         """내려갈 자리에 잰 점이 하나도 없는 손가락 수. 사진 밖이거나 그림자다."""
         first = grip.rotation_deg[2] + turn + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
-        return sum(not ((along >= wide / 2) & (along <= wide / 2 + thick) & (np.abs(across) <= width / 2)).any() for _, along, across in checks._jaw_views(points, raw["x_mm"], raw["y_mm"], first))
+        return sum(not ((along >= wide / 2) & (along <= wide / 2 + thick) & (np.abs(across) <= width / 2)).any() for _, along, across in checks._jaw_views(seen_points, raw["x_mm"], raw["y_mm"], first))
 
     def look(turn: float, spare: float, wide: float = open_d) -> list[str]:
         first = grip.rotation_deg[2] + turn + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
@@ -904,6 +908,9 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
         return min([ROOM_SEEN_MM, *(float(np.partition(g, 4)[4]) for g in gaps if g.size > 4)])  # 튄 점 몇 개는 물건이 아니다
 
     rooms = {t: room(t) for t in ((0, *TURNS_DEG) if is_round else (0,))}
+    if is_round and max(rooms.values()) < ROOM_GOOD_MM:  # 넉넉한 방향이 없으면 가장 나은 두 방향 둘레를 2°씩 더 본다. 10°씩만 보면 빈틈을 지나친다(12/31 11:51 30°에서 4.5 mm)
+        for t in sorted(rooms, key=lambda t: -rooms[t])[:2]:
+            rooms.update({n: room(n) for n in range(t - 8, t + 9, 2) if n not in rooms})
     # 여유가 ROOM_GOOD_MM 넘는 방향 가운데 세 손가락 자리가 다 보이고 적게 돌리는 것부터. 그런 방향이 없으면 여유가 큰 것부터 본다
     order = sorted(rooms, key=lambda t: (0, unseen(t, open_d), abs(t)) if rooms[t] >= ROOM_GOOD_MM else (1, -rooms[t], abs(t)))
     for turn in order:
@@ -924,6 +931,8 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
     if why is None:
         why = SystemExit(f"집기 전 검사: 손가락이 옆 물건에 너무 가깝습니다(가장 넓은 방향도 {max(rooms.values()):.0f} mm). 물건 사이를 더 띄우세요.")
     best = min((0, *TURNS_DEG), key=lambda t: len(look(t, 0.0))) if is_round else 0  # 가장 덜 걸리는 방향을 그려 준다
+    if any(checks.OUTSIDE in line for line in look(best, 0.0)):  # 다른 물건에 닿는 것이 아니라 사진 밖이라 모르는 것이다
+        raise SystemExit("사진 밖 검사: 손가락이 내려갈 자리가 사진 밖입니다. 둘레가 평지면 「작업자 설정 → 방식」에서 「사진 밖은 평지」를 켜세요. 로봇은 움직이지 않았습니다.")
     first = grip.rotation_deg[2] + best + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
     high, rows = points[2] > grip.z_mm, []
     for n, (deg, (_, along, across)) in enumerate(zip(checks.jaw_directions(first), checks._jaw_views(points, raw["x_mm"], raw["y_mm"], first)), 1):
@@ -1104,7 +1113,7 @@ def _plan_inner(real: bool, cls_name: str | None, root: Path | None, nooffset: b
             raise SystemExit("촬영 대기 자세가 없어 충돌 거리를 계산하지 못합니다.")
         if real:
             _check_around(root, limits, check_raw, depth)  # 바로 앞 _check_clearance가 지나 본 길을 쓴다
-            path, turn = _avoid(root, real, move_path, limits, check_raw, path, target.get("yaw_base_deg") is None, depth, bool((dest or {}).get("standing")))
+            path, turn = _avoid(root, real, move_path, limits, check_raw, path, target.get("yaw_base_deg") is None, depth, bool((dest or {}).get("standing") or (dest or {}).get("known")))  # known: 로봇이 놓은 자리를 알고 집는다. 사진 끝이라 물건 일부가 안 보여도 된다. 손가락이 내려갈 자리는 똑같이 본다
             if turn:
                 used["TURN_DEG"] = turn
             _lap("집기 전 검사(턱 자리)")
@@ -1167,6 +1176,7 @@ class _Run:
         self.wait_ok = True
         self.done = False
         self.legs: list[float] = []
+        self.home_s = 0.0  # 다 놓은 뒤 촬영 자세로 돌아오는 데 걸린 시간. 물건을 옮긴 시간과 따로 센다
         self.error: str | None = None
 
 
@@ -1245,11 +1255,12 @@ def _drive(mods: tuple[ModuleType, ModuleType], p: dict, real: bool, run: _Run, 
         if stay:  # 같은 사진에 옮길 물건이 더 있다. 홈으로 가지 않고 놓은 자리 위에서 기다린다
             _AWAY["pose"] = path[-1][1]
         else:
-            run.where = "홈 포즈로 돌아오는 중"
+            run.where, began = "홈 포즈로 돌아오는 중", time.monotonic()
             if real:
                 _tuck(gripper, p["root"])
             robot_io.move_home(robot, limits, xy_free=True)  # 6번(놓을 곳 위)은 작업 범위 X, Y 밖일 수 있다
             _lap("홈 복귀")
+            run.home_s = time.monotonic() - began
         run.done = True
         if real:
             _ROBOT["r"], robot = robot, None  # 잘 끝나면 연결을 닫지 않고 다음 회에 쓴다
@@ -1387,7 +1398,7 @@ def execute(token: str, real: bool, root: Path | None = None, stay: bool = False
     if run.started:
         _write_log(p, real, run)
     obj = {"name": p["cls"], "x_mm": p["target"]["x_mm"], "y_mm": p["target"]["y_mm"]}  # 로봇이 가려던 물체 자리(오프셋을 더한 값)
-    return {"ok": run.done, "reason": run.error or "", "completed": run.done, "slot": p["slot"], "legs_s": [round(s, 2) for s in run.legs], "object": obj}
+    return {"ok": run.done, "reason": run.error or "", "completed": run.done, "slot": p["slot"], "legs_s": [round(s, 2) for s in run.legs], "home_s": round(run.home_s, 1), "object": obj}
 
 
 def erase_object(color: np.ndarray, depth: np.ndarray, floor_depth, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

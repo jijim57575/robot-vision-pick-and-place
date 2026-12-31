@@ -39,6 +39,7 @@ STATUS_SEP = b"\x0c"  # 메시지 사이 구분 문자
 STATUS_STALE_S = 1.0  # 이 시간 동안 새 상태가 없으면 연결이 끊긴 것으로 본다 (정상일 때 초당 약 11번 온다)
 STATUS_WAIT_S = 1.0  # 새 상태가 늦으면 이만큼 더 기다린 뒤 멈춘다 (실제 장비에서 1 s 넘게 비는 일이 가끔 있었다)
 HOME_SPEED_DEG_S = 5.0  # 홈 포즈로 가는 관절 속도(°/s). 관절이 60° 돌면 약 13 s
+HOME_TOP_DEG_S, HOME_ARM_MM = 10.0, 450.0  # 이동 속도를 올리면 홈으로 가는 속도도 같이 올리되 여기까지만. 팔을 뻗은 거리(mm)로 관절 속도를 바꿔, 끝단이 이동 속도보다 빨라지지 않게 한다
 HOME_ACCEL_DEG_S2 = 10.0  # 홈 포즈로 가는 관절 가속도(°/s²)
 HOME_TOL_DEG = 3.0  # 관절 6개가 모두 저장한 홈 관절값과 이 안이면 홈 포즈로 본다
 JOINT_NAMES = ("base", "shoulder", "elbow", "wrist1", "wrist2", "wrist3")
@@ -250,6 +251,11 @@ def at_home(robot: Robot, limits: Limits) -> bool:
     return all(abs(a - b) <= HOME_TOL_DEG for a, b in zip(robot.joints_deg(), limits.home_joints_deg))
 
 
+def home_speed(speed_mm_s: float) -> float:
+    """이동 속도(mm/s)에 맞춘 홈 복귀 관절 속도(°/s). 5~10."""
+    return min(HOME_TOP_DEG_S, max(HOME_SPEED_DEG_S, math.degrees(speed_mm_s / HOME_ARM_MM)))
+
+
 def move_home(robot: Robot, limits: Limits, xy_free: bool = False) -> None:
     """작업 범위 맨 위까지 곧게 올린 뒤 저장한 홈 관절값으로 관절 이동한다. 이미 홈 포즈면 움직이지 않는다.
 
@@ -274,7 +280,7 @@ def move_home(robot: Robot, limits: Limits, xy_free: bool = False) -> None:
             move_to(robot, limits, lift, limits.speed_max_mm_s, xy_free=xy_free)
     except SafetyError as e:
         raise SafetyError(f"홈으로 가기 전에 끝단을 곧게 올리지 못했습니다: {e} 담당자가 펜던트로 끝단을 작업 범위 안에서 위로 올리세요.") from e
-    robot.start_joint_move(limits.home_joints_deg, HOME_SPEED_DEG_S)
+    robot.start_joint_move(limits.home_joints_deg, home_speed(limits.speed_max_mm_s))
     _wait_arrived(robot, limits)
     if not at_home(robot, limits):
         diff = max(abs(a - b) for a, b in zip(robot.joints_deg(), limits.home_joints_deg))
