@@ -834,13 +834,15 @@ def _dark_points(root: Path | None, real: bool, raw: dict, z_mm: float) -> np.nd
     import cv2
     import job
     eye, out = job.Eye(_dirs(root)[0]), []
+    blind = _load_grasp_check(root).blind_area(_dirs(root)[0])  # 원래 높이를 못 재는 가장자리에 걸친 옆 물건도 피한다
     far = float(eye.t[2, 3]) - (raw.get("table_z_mm") or 7.6)
     for o in _view_rows(root, real):
-        if not (o.get("flat") or o.get("filled")) or math.hypot(o["x_mm"] - raw["x_mm"], o["y_mm"] - raw["y_mm"]) < 15:
+        if math.hypot(o["x_mm"] - raw["x_mm"], o["y_mm"] - raw["y_mm"]) < 15:
             continue
-        line = np.array(o["outline"], np.int32)
+        line, whole = np.array(o["outline"], np.int32), bool(o.get("flat") or o.get("filled"))
+        hidden = lambda u, v: blind is not None and (not (0 <= v < blind.shape[0] and 0 <= u < blind.shape[1]) or blind[v, u])  # noqa: E731
         (u0, v0), (u1, v1) = line.min(0), line.max(0)
-        out += [[*eye.to_base(float(u), float(v), far)[:2], z_mm + 5] for u in range(u0, u1, 6) for v in range(v0, v1, 6) if cv2.pointPolygonTest(line, (float(u), float(v)), False) >= 0]
+        out += [[*eye.to_base(float(u), float(v), far)[:2], z_mm + 5] for u in range(u0, u1, 6) for v in range(v0, v1, 6) if (whole or hidden(u, v)) and cv2.pointPolygonTest(line, (float(u), float(v)), False) >= 0]
     return np.array(out, dtype=float).T if out else np.empty((3, 0))
 
 
@@ -873,7 +875,9 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
             raise
         why = e
     open_d, thick, width, closed = sizes
-    points, mine = checks.scene_points(_dirs(root)[0])
+    measured = checks.scene_points(_dirs(root)[0])
+    seen_points = measured[0]
+    points, mine = (np.concatenate(pair, axis=-1) for pair in zip(measured, checks.flat_points(_dirs(root)[0])))
     dark = _dark_points(root, real, raw, path[GRIP_AT - 1][1].z_mm)
     points, mine = np.hstack([points, dark]), np.concatenate([mine, np.zeros(dark.shape[1], bool)])
     close = np.hypot(points[0] - raw["x_mm"], points[1] - raw["y_mm"]) < open_d / 2 + thick + ROOM_SEEN_MM + 5  # 손가락이 닿을 수 있는 곳만 본다
@@ -883,7 +887,7 @@ def _avoid(root: Path | None, real: bool, move_path: ModuleType, limits, raw: di
     def unseen(turn: float, wide: float) -> int:
         """내려갈 자리에 잰 점이 하나도 없는 손가락 수. 사진 밖이거나 그림자다."""
         first = grip.rotation_deg[2] + turn + move_path.JAW_OFFSET_FROM_TOOL_X_DEG
-        return sum(not ((along >= wide / 2) & (along <= wide / 2 + thick) & (np.abs(across) <= width / 2)).any() for _, along, across in checks._jaw_views(points, raw["x_mm"], raw["y_mm"], first))
+        return sum(not ((along >= wide / 2) & (along <= wide / 2 + thick) & (np.abs(across) <= width / 2)).any() for _, along, across in checks._jaw_views(seen_points, raw["x_mm"], raw["y_mm"], first))
 
     def look(turn: float, spare: float, wide: float = open_d) -> list[str]:
         first = grip.rotation_deg[2] + turn + move_path.JAW_OFFSET_FROM_TOOL_X_DEG

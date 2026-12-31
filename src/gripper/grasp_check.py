@@ -123,6 +123,50 @@ def scene_points(code_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     return (t @ cam)[:3], mask[v, u]
 
 
+BLIND_OPEN_PX, BLIND_PAD_PX, BLIND_STEP_PX = 41, 260, 4  # 타공판 구멍(약 25 px)보다 넓게 비어 있어야 못 재는 구역으로 본다. 사진 밖은 이만큼(약 50 mm)까지 채운다
+
+
+def blind_area(code_dir: Path) -> np.ndarray | None:
+    """카메라가 원래 높이를 못 재는 곳(빈 작업대를 찍어도 비는 사진 가장자리). 물체 그림자는 들어가지 않는다. 빈 작업대 사진이 없으면 None."""
+    path = code_dir / "vision" / "captures" / "floor_depth.tiff"
+    if not path.exists():
+        return None
+    floor = _read_image(path)
+    blank = (~(np.isfinite(floor) & (floor > 0))).astype(np.uint8)
+    pad = BLIND_OPEN_PX
+    blank = cv2.copyMakeBorder(blank, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=1)
+    return cv2.morphologyEx(blank, cv2.MORPH_OPEN, np.ones((pad, pad), np.uint8))[pad:-pad, pad:-pad] > 0
+
+
+def flat_points(code_dir: Path) -> tuple[np.ndarray, np.ndarray]:
+    """원래 높이를 못 재는 가장자리와 사진 밖을 채우는 점(3×N)과, 목표 물체인가(N개). 작업대는 평지이므로 작업대 높이로, 목표 물체가 보이는 곳은 물체 높이로 채운다.
+
+    12/31 11:22: 사진 위쪽 가장자리의 테이프를 「물체 그림자」로 잘못 보고 집지 않았다."""
+    blind = blind_area(code_dir)
+    if blind is None:
+        return np.empty((3, 0)), np.zeros(0, bool)
+    floor = _read_image(code_dir / "vision" / "captures" / "floor_depth.tiff")
+    target = _read_json(code_dir / "vision" / "target.json", "src/vision에서 python pick_target.py를 다시 실행하세요.")
+    k = _read_json(code_dir / "calibration" / "intrinsics.json", "")
+    t = np.array(_read_json(code_dir / "calibration" / "T_base_cam.json", "")["T_base_cam"], dtype=float)
+    mask = _read_image(code_dir / "vision" / target["mask"]) > 0
+    p = BLIND_PAD_PX
+    wide = cv2.copyMakeBorder(blind.astype(np.uint8), p, p, p, p, cv2.BORDER_CONSTANT, value=1)[::BLIND_STEP_PX, ::BLIND_STEP_PX] > 0
+    mine = cv2.copyMakeBorder(mask.astype(np.uint8), p, p, p, p, cv2.BORDER_CONSTANT, value=0)[::BLIND_STEP_PX, ::BLIND_STEP_PX] > 0
+    v, u = np.nonzero(wide)
+    own = mine[v, u]
+    lift = lambda u, v, z: (t @ np.stack([(u - k["cx"]) * z / k["fx"], (v - k["cy"]) * z / k["fy"], z, np.ones_like(z)]))[:3]  # noqa: E731
+    fv, fu = np.nonzero(np.isfinite(floor[::16, ::16]) & (floor[::16, ::16] > 0))
+    x, y, z = lift(fu * 16, fv * 16, floor[::16, ::16][fv, fu].astype(float))
+    plane = np.linalg.lstsq(np.column_stack([x, y, np.ones_like(x)]), z, rcond=None)[0]  # 잰 작업대에 맞춘 평면. 카메라가 기울어 있어 거리 하나로는 채울 수 없다
+    u, v = u * BLIND_STEP_PX - p, v * BLIND_STEP_PX - p
+    ray, eye = lift(u, v, np.ones(len(u))) - t[:3, 3:4], t[:3, 3]
+    down = lambda up: (plane[0] * eye[0] + plane[1] * eye[1] + plane[2] + up - eye[2]) / (ray[2] - plane[0] * ray[0] - plane[1] * ray[1])  # noqa: E731
+    top = lift(np.array([target["u"]]), np.array([target["v"]]), np.array([float(target["z_top_mm"])]))[:, 0]
+    tall = max(0.0, float(top[2] - plane @ [top[0], top[1], 1.0]))
+    return eye[:, None] + ray * np.where(own, down(tall), down(0.0)), own
+
+
 def _jaw_views(points: np.ndarray, x_mm: float, y_mm: float, jaw0_deg: float):
     """턱마다 (이름, 점마다 물체 가운데에서 턱 방향으로 잰 거리, 턱 방향에 직각으로 잰 거리)."""
     dx, dy = points[0] - x_mm, points[1] - y_mm
@@ -235,7 +279,7 @@ def check(code_dir: Path, x_mm: float, y_mm: float, grip_z_mm: float, jaw0_deg: 
     어느 쪽이든 위에서 본 그림을 code_dir/gripper/captures/grasp_check.png에 남긴다."""
     if open_d is None or thick is None or width is None or closed_d is None:
         raise SystemExit("집기 전 검사: gripper_io.py의 JAW_OPEN_DIAMETER_MM, JAW_THICK_MM, JAW_WIDTH_MM, JAW_CLOSED_DIAMETER_MM 중 빈 값이 있습니다. 그리퍼 턱을 재서 넣으세요.")
-    points, in_target = scene_points(code_dir)
+    points, in_target = (np.concatenate(pair, axis=-1) for pair in zip(scene_points(code_dir), flat_points(code_dir)))
     found = blocked_jaws(points, in_target, x_mm, y_mm, grip_z_mm, jaw0_deg, open_d, thick, width)
     paths = blocked_paths(points, in_target, x_mm, y_mm, grip_z_mm, jaw0_deg, open_d, width, closed_d)
     if standing:
