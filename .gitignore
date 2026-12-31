@@ -22,7 +22,6 @@ src/calibration/offset_*.json
 src/calibration/robot_2*.json
 src/calibration/T_base_cam_*.json
 src/vision/captures/floor_depth_*.tiff
-src/vision/captures/table.png
 src/vision/captures/job_view.json
 src/vision/captures/scene_*
 src/vision/captures/target*
