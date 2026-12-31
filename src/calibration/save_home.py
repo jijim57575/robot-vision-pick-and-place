@@ -43,7 +43,7 @@ TOOL_CAM_MIN_MM = 10.0  # 카메라는 끝단에서 이보다 멀리 달려 있�
 
 
 def pose_matrix(pose: robot_io.Pose) -> np.ndarray:
-    """끝단 위치·자세 → 4×4 T_base_tool. 자세는 베이스 X, Y, Z축 차례로 rx, ry, rz만큼 돈다(R = Rz @ Ry @ Rx). app calib.py가 보정 계산에 쓴다."""
+    """끝단 위치·자세 → 4×4 T_base_tool. 자세는 베이스 X, Y, Z축 차례로 rx, ry, rz만큼 돈다(R = Rz @ Ry @ Rx). calib.py가 보정 계산에 쓴다."""
     rx, ry, rz = (math.radians(a) for a in pose.rotation_deg)
     cx, sx, cy, sy, cz, sz = math.cos(rx), math.sin(rx), math.cos(ry), math.sin(ry), math.cos(rz), math.sin(rz)
     r_x = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])

@@ -4,7 +4,7 @@
 보정 보드(ChArUco나 체스보드)를 작업대에 놓고 움직이지 않게 한 뒤, 펜던트로 로봇 자세를 바꿔 가며 보드를 찍는다.
 한 장마다 「그때의 플랜지 자세와 관절 각도」와 「카메라가 본 보드 자세」를 한 쌍으로 handeye/에 저장한다.
 카메라는 6번 축 앞 링크에 달려 있다. 6번 축을 돌리면 플랜지와 그리퍼만 돌고 카메라는 그대로다.
-그래서 계산할 때 쌍마다 6번 축이 돈 만큼을 플랜지 자세에서 되돌린다(../app/calib.py의 solve_wrist).
+그래서 계산할 때 쌍마다 6번 축이 돈 만큼을 플랜지 자세에서 되돌린다(calib.py의 solve_wrist).
 6번 축 각도가 늘 때 플랜지가 어느 쪽으로 도는지는 두 방향을 모두 계산해 오차가 작은 쪽을 고른다.
 찍은 쌍의 6번 축 각도가 서로 다를수록 이 방향이 확실해진다. 홈 포즈의 6번 축 각도는 찍은 범위 안이어야 한다.
 
@@ -18,7 +18,6 @@
 다음: 조에서 모든 쌍의 보드 정합을 확인하고 합격한 뒤에만 python save_home.py real로 T_base_cam.json을 만든다
 """
 
-import importlib
 import json
 import sys
 from pathlib import Path
@@ -26,8 +25,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))  # 보드 찾기와 계산은 app calib.py를 그대로 쓴다
-calib = importlib.import_module("calib")
+import calib
 
 PAIR_DIR = Path("handeye")
 BOARD_PATH = Path("../app/calib_board.json")
