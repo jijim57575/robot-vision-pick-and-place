@@ -424,7 +424,7 @@ def keep_placed(root: Path, item: str | None, taken: list[float] | None, at: tup
     (root / "app" / "placed.json").write_text(json.dumps(rows), encoding="utf-8")
 
 
-TOLD_IN, TOLD_RAISED = 0.7, 0.3  # 로봇이 놓은 물건으로 볼 조건: 잡힌 영역의 이 비율이 놓은 자리 원 안에 있다. 아무것도 못 찾았으면 원의 이 비율이 솟아 있다
+TOLD_IN, TOLD_RAISED = 0.7, 0.06  # 로봇이 놓은 물건으로 볼 조건: 잡힌 영역의 이 비율이 놓은 자리 원 안에 있다. 아무것도 못 찾았으면 원의 이 비율이 솟아 있다. 빈 칸은 0, 칸에 담긴 타이어는 0.11~0.16이다(고무가 검고 휠 사이가 비어 높이가 조금만 잡힌다)
 
 
 def tell_placed(objects: list[dict], depth: np.ndarray, floor: np.ndarray, items: list[dict], eye: Eye, placed: list[dict], matched) -> None:
@@ -436,7 +436,7 @@ def tell_placed(objects: list[dict], depth: np.ndarray, floor: np.ndarray, items
     for p in placed:
         item = known.get(p["item"])
         at = eye.spot_pixel(p, floor)
-        if not item or not item.get("size") or at is None:
+        if not item or not item.get("size") or at is None or any(o.get("told") and math.dist((o["u"], o["v"]), at[:2]) < AT_SPOT_MM * eye.px_per_mm() for o in objects):
             continue
         high = float(item.get("tall") or item["size"][2])
         u, v = eye.to_pixel(*eye.seen(p["x_mm"], p["y_mm"]), at[2] + high / 2)
@@ -456,11 +456,33 @@ def tell_placed(objects: list[dict], depth: np.ndarray, floor: np.ndarray, items
             with np.errstate(invalid="ignore"):
                 if float(((floor - depth) > RAISED_MM)[disk > 0].mean()) < TOLD_RAISED:
                     continue
-        o = near[0] if near else {"score": 0.0, "label": item["class"], "angle": 0.0}
+        o = near[0] if near else {"score": 0.0, "label": item["class"], "angle": 0.0, "z": z_top + high / 2, "nan_pct": 0.0}
         o.update(contour=contour, region=disk, u=u, v=v, z_top=z_top, rect=((u, v), (2 * r, 2 * r), 0.0), area=float(disk.sum()), grown=True, told=item["id"])
         if not near:
             objects.append(o)
         print(f"「{item['name']}」: 로봇이 놓은 자리에 있고 크기가 맞아 그 물건으로 봅니다.", flush=True)
+
+
+def keep_still(objects: list[dict], shape: tuple[int, int], root: Path, fx: float) -> None:
+    """한 번 찍고 연달아 옮길 때, 아직 안 옮긴 물건은 앞 판단을 그대로 쓴다. 같은 사진인데 다시 알아보다가 끝에 걸린 타이어가 빠지면 홈으로 돌아가 다시 찍게 된다(12/31 11:06)."""
+    folder = root / "vision" / "captures"
+    try:
+        gone = json.loads((folder / "left_uv.json").read_text(encoding="utf-8"))  # 이 사진에서 옮긴 물건이 있던 곳. 새로 찍으면 없어진다
+        before = json.loads((folder / "job_view.json").read_text(encoding="utf-8"))["objects"]
+    except (OSError, ValueError, KeyError):
+        return
+    if not gone:
+        return
+    for b in before:
+        if not b.get("item") or not b.get("z_top") or any(math.hypot(b["u"] - u, b["v"] - v) < 30 for u, v in gone):
+            continue
+        contour = np.array(b["outline"], np.int32).reshape(-1, 1, 2)
+        region = cv2.fillPoly(np.zeros(shape, np.uint8), [contour], 1)
+        same = [o for o in objects if (region[o["region"] > 0] > 0).mean() > 0.5]
+        objects[:] = [o for o in objects if not any(o is s for s in same)]
+        sides = [side * fx / b["z_top"] for side in b["size"][:2]]
+        base = max(same, key=lambda o: o["area"]) if same else {"label": b["class"], "score": b["score"], "z": b["z_top"] + b["size"][2] / 2, "nan_pct": 0.0}
+        objects.append({**base, "contour": contour, "region": region, "u": b["u"], "v": b["v"], "z_top": b["z_top"], "rect": ((b["u"], b["v"]), tuple(sides), b["angle"]), "angle": b["angle"], "area": float(region.sum()), "grown": b.get("grown", False), "told": b["item"], "whole": b["inside"]})
 
 
 def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.ndarray, names: dict, in_roi, how: str, root: Path = ROOT) -> tuple[dict, dict | None, dict | None]:
@@ -477,6 +499,7 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
         colors = [band_color(lab, o["region"], min(o["rect"][1]))[0], band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], top_color(lab, o, depth)]
         return next((i for c in colors if c and (i := match(job, true_class(o["label"], size), c, size, dark))), None)
 
+    keep_still(objects, depth.shape[:2], root, eye.k["fx"])
     tell_placed(objects, depth, floor, job["items"], eye, placed_list(root), matched)
     for n, o in enumerate(objects):
         if o["label"] not in MODEL_CLASSES or o.get("no_height"):  # 높이를 손으로 적어 둔 물건이면 그 높이로 채운다
@@ -493,7 +516,7 @@ def judge(objects: list[dict], color: np.ndarray, depth: np.ndarray, floor: np.n
         outline = cv2.approxPolyDP(o["contour"], 0.5 if o.get("grown") else 3, True).reshape(-1, 2)
         rows.append({
             "n": n, "class": kind, "class_name": "물건" if kind == NEW_CLASS else names.get(o["label"], str(o["label"])), "score": round(o["score"], 2), "u": round(o["u"], 1), "v": round(o["v"], 1),
-            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "top": top_color(lab, o, depth), "shown": shown, "size": size, "flat": bool(o.get("no_height")), "round": is_round(o), "near": bool(o["z_top"] < NEAR_MM), "told": o.get("told"), "filled": bool(o.get("filled")), "angle": round(float(o["angle"]), 1), "outline": outline.tolist(), "inside": bool(o.get("told")) or bool(in_roi(o["contour"])) or bool(o.get("grown")) and near_whole(o, color.shape),
+            "x_mm": round(float(p[0]), 1), "y_mm": round(float(p[1]), 1), "sample": sample, "wide": band_color(lab, o["region"], min(o["rect"][1]), (0.03, 0.12))[0], "top": top_color(lab, o, depth), "shown": shown, "size": size, "flat": bool(o.get("no_height")), "round": is_round(o), "near": bool(o["z_top"] < NEAR_MM), "told": o.get("told"), "z_top": round(float(o["z_top"]), 2), "grown": bool(o.get("grown")), "filled": bool(o.get("filled")), "angle": round(float(o["angle"]), 1), "outline": outline.tolist(), "inside": o["whole"] if "whole" in o else bool(o.get("told")) or bool(in_roi(o["contour"])) or bool(o.get("grown")) and near_whole(o, color.shape),
         })
     view, dest = assign(rows, depth, floor, how, root)
     return view, objects[view["chosen"]] if dest else None, dest

@@ -64,6 +64,7 @@ PACK_MAX = 400 * 1024 * 1024  # 「가져오기」로 받는 파일의 크기 �
 EDGE_MM = 7.0  # 물건 테두리 안쪽으로 이만큼의 띠가 매끈하면 물건이 타공판 밖으로 걸친다. 구멍 간격(6 mm)보다 넓어야 한다
 SMOOTH = 8.0  # 구멍 무늬의 세기(밝기 0~255의 표준편차)가 이보다 작으면 타공판이 아니다
 ERROR_KEY = re.compile(r"\d{8}/\d{6}_\d{1,2}")
+SHOT_KEEP_S = 6.0  # 반복 시험에서 확인 사진을 다음 일에 이어 쓰는 시간
 ODD_STATES = ("unknown", "edge", "tall", "size", "shape")  # 못 알아봤거나 이대로는 못 집는 물건
 PACK_NAME = re.compile(r"(lessons|photos/\d{8})/[0-9_a-z]{1,40}\.(jpg|png|json)")
 BODY_MAX = 64 * 1024
@@ -183,6 +184,7 @@ class App:
         self.root, self.real, self.nooffset = Path(root), real, nooffset
         self.lock = threading.Lock()
         self.placed_at = 0.0
+        self.shot_at = 0.0  # 옮길 것이 없다고 확인한 사진을 찍은 때
         self.ahead: dict | None = None  # 로봇이 나르는 동안 미리 계산한 다음 물건
         self.moved = 0
         self.reuse_scene = False  # 연습: 옮긴 물체를 지운 장면을 다시 검출한다(새로 만들면 물체가 되살아난다)
@@ -268,7 +270,7 @@ class App:
         speed = float(cfg.get("TRAVEL_MM_S") or 20)
         return {
             "ok": True, "items": sorted(rows, key=lambda r: not r["here"]), "auto": bool(cfg.get("CARRY_AUTO")), "spare_mm": cfg.get("CARRY_SPARE_MM") or pick_engine.CARRY_SPARE_MM, "height_mm": cfg.get("CARRY_MM") or normal,
-            "open_go": bool(cfg.get("OPEN_GO")), "ahead": self.ahead_on(), "top_mm": top, "now_mm": round(now), "normal_mm": normal, "saved_s": round(4 * (normal - now) / speed, 1), "speed": speed,
+            "flat": cfg.get("OUTSIDE_FLAT") is True, "open_go": bool(cfg.get("OPEN_GO")), "ahead": self.ahead_on(), "top_mm": top, "now_mm": round(now), "normal_mm": normal, "saved_s": round(4 * (normal - now) / speed, 1), "speed": speed,
         }
 
     def ahead_on(self) -> bool:
@@ -285,7 +287,7 @@ class App:
                 if not job._num(body[key]) or not low <= body[key] <= high:
                     raise Reply(f"{what}은(는) {low:g}~{high:g} mm로 정하세요.".replace("여유은(는)", "여유는").replace("높이은(는)", "높이는"))
                 cfg[name] = float(body[key])
-        for key, name in (("auto", "CARRY_AUTO"), ("open_go", "OPEN_GO"), ("ahead", "AHEAD")):
+        for key, name in (("auto", "CARRY_AUTO"), ("open_go", "OPEN_GO"), ("ahead", "AHEAD"), ("flat", "OUTSIDE_FLAT")):
             if key in body:
                 cfg[name] = body[key] is True
         path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -552,9 +554,13 @@ class App:
         if problem:
             return {"ok": False, "stage": "촬영 대기 자세", "reason": problem, "need_home": True, "stages": []}
         print(f"[시간] 촬영 대기 자세 확인: {time.monotonic() - t0:.2f} s", flush=True)
+        shot = bool(body.get("follow")) and self.real and time.monotonic() - self.shot_at < SHOT_KEEP_S  # 반복 시험에서 방금 확인하려고 찍은 사진 그대로 다음 일을 시작한다. 그 사이 로봇은 움직이지 않았다
         if not same:
             self._new_scene()
-        stages, stopped = self._run_stages(skip_capture=same)
+        if shot:
+            pick_engine.timing_log("방금 찍은 사진 다시 씀", 0.0)
+        stages, stopped = self._run_stages(skip_capture=same or shot)
+        self.shot_at = 0.0
         self.stage_s = {s["name"]: s["seconds"] for s in stages}
         if not same or not self.real:
             if self._learn_placed():  # 방금 놓은 물건의 색을 새로 기억했으면 같은 사진으로 다시 판단한다
@@ -582,6 +588,8 @@ class App:
         if stopped:
             finished = stopped["name"] == "검출" and "목표 물체(" in stopped["reason"] and "없습니다" in stopped["reason"]
             moved = self.moved
+            if finished and not same:
+                self.shot_at = time.monotonic()
             if finished and not self.real:  # 다음 「촬영」은 다음 연습 장면으로 처음부터 센다
                 self.scene, self.reuse_scene, self.moved = self.scene + 1, False, 0
                 pick_engine.reset_slots(self.root)
@@ -655,6 +663,9 @@ class App:
         found = _read_json(self.target_path) if self.target_path else None
         if not p["ok"] and not p["reason"].startswith("@@PLACED"):  # 이 물건은 못 집는다. 같은 사진에서 다른 물건을 찾아본다
             first, seen = self._explain(dict(p)), (base, found)
+            view = self._view()
+            who = next((o["name"] for o in view.get("objects", []) if o["n"] == view.get("chosen")), "?")
+            pick_engine.timing_log(f"건너뜀 {who}: {(first.get('raw') or p['reason'])[:240]}".replace("\n", " "), 0.0)  # 다른 물건부터 옮기고 넘어가면 오류 모음에 안 남아 까닭을 알 수 없었다(12/31 11:44)
             for _ in range(6):
                 self._skip()
                 more, stopped = self._run_stages(skip_capture=True)
@@ -1956,8 +1967,12 @@ class App:
     def start_back(self, body: dict) -> dict:
         """칸에 담긴 물건을 되돌려 놓는 일을 건다. 로봇은 「시작」할 때 움직인다."""
         now, work = job.order_now(self.root), job.load(self.root)
+        if body.get("stop") and now.get("back"):  # 하다 만 되돌리기를 그만둔다
+            orders.set_now(self.root, None, {})
+            self._reassign()
+            return self.get_orders({})
         if now.get("id"):
-            raise Reply("하던 일이 남아 있습니다. 먼저 「계속하기」를 누르세요.")
+            raise Reply("하던 일이 남아 있습니다. 「이어서」나 「새로 시작」을 누르세요.")
         plan, ids = self._fixed(work), {i["name"]: i["id"] for i in work["items"]}
         want = [(s["id"], ids[n]) for s, n in zip(work["spots"], plan["names"]) if n]
         mode = body.get("mode") or plan["back"]

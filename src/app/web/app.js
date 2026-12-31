@@ -202,7 +202,7 @@ async function continuous(ask, quiet = false) {  // 시작했으면 true
     for (let i = 0; i < 10; i++) {
       if (state.stopAsked) { opStopped(); break; }  // 「정지」를 누르면 다음 촬영으로도 가지 않는다
       state.plan = null;
-      await prepare(state.stay);
+      await prepare(state.stay, quiet && i === 0);  // 되풀이할 때는 방금 확인한 사진으로 바로 시작한다
       if (state.stay && !(state.plan && state.plan.ok) && !state.stopAsked) await prepare();  // 앞 사진으로 더 옮길 것이 없으면 돌아가 다시 찍는다
       if (!state.plan || !state.plan.ok) break;  // 목표 물체 없음이나 경로 실패면 멈춘다(이유는 알림 상자)
       const twice = lostRuns().find((x) => x.times >= 2);
@@ -210,7 +210,7 @@ async function continuous(ask, quiet = false) {  // 시작했으면 true
         opResult("fail", `${twice.item}: 두 번 해도 못 담았어요`, [twice.why], twice.all);
         break;
       }
-      if (!(await lookFirst())) { opResult("warn", "집지 않고 멈췄어요", ["물건을 옮기고 「계속하기」를 누르세요"]); break; }
+      if (!(await lookFirst())) { opResult("warn", "집지 않고 멈췄어요", ["물건을 옮기고 「이어서」를 누르세요"]); break; }
       $("#estop").checked = true;
       state.lastOk = false;
       await go(true);  // 연속 모드는 회마다 묻지 않는다
@@ -222,6 +222,7 @@ async function continuous(ask, quiet = false) {  // 시작했으면 true
     runEnd();
     refreshButtons();
     opIdle();
+    drawList();  // 멈췄으면 반복 줄과 「그만두고 새로」를 다시 보인다
   }
   return true;
 }
@@ -377,7 +378,7 @@ function twinChanged() {
   window.dispatchEvent(new Event("twin-changed"));
 }
 
-async function prepare(same = false) {
+async function prepare(same = false, follow = false) {
   if (!state.cont) state.stopAsked = false;
   state.plan = null;
   showPath([]);
@@ -385,7 +386,7 @@ async function prepare(same = false) {
   resetStages();
   opShow("run", "물체를 찾는 중", [same ? "앞 사진으로 다음 물건을 봅니다" : "사진을 찍고 있습니다."]);
   setStage("촬영", "run", state.real ? "찍는 중" : "도는 중");
-  const data = await busy(state.real ? (state.cont ? "연속 모드: 바로 찍습니다. 이어서 검출 → 좌표 → 경로" : "사진을 찍습니다. 이어서 검출 → 좌표 → 경로") : "촬영 → 검출 → 좌표 → 경로를 차례로 하는 중", () => api("/api/prepare", { auto: Boolean(state.cont), same }));
+  const data = await busy(state.real ? (state.cont ? "연속 모드: 바로 찍습니다. 이어서 검출 → 좌표 → 경로" : "사진을 찍습니다. 이어서 검출 → 좌표 → 경로") : "촬영 → 검출 → 좌표 → 경로를 차례로 하는 중", () => api("/api/prepare", { auto: Boolean(state.cont), same, follow }));
   await loadJob();
   await loadRuns();
   prepared(data);
@@ -510,7 +511,7 @@ function wire() {
   $("#recheck").addEventListener("click", loadReadiness);
   $("#prepare").addEventListener("click", async () => { if (await gripChecked()) prepare(); });
   loadPick();
-  try { $("#one-photo").checked = localStorage.getItem("one-photo-2") === "1"; } catch { /* 저장소를 못 쓰면 꺼진 채로 시작한다 */ }
+  try { $("#one-photo").checked = localStorage.getItem("one-photo-2") !== "0"; } catch { $("#one-photo").checked = true; }
   $("#one-photo").addEventListener("change", (e) => { try { localStorage.setItem("one-photo-2", e.target.checked ? "1" : "0"); } catch { /* 이번에만 쓴다 */ } });
   $("#continuous").addEventListener("click", continuous);  // 연속 모드
   loadTiming();

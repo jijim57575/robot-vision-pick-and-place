@@ -36,8 +36,8 @@ function fixedRows() {
   });
 }
 
-/** 반복 횟수와 되돌려 놓는 방법. */
-function repeatRow() {
+/** 반복 횟수와 되돌려 놓는 방법. 하다 만 주문(now)이 있으면 횟수와 방법만 보인다. */
+function repeatRow(now) {
   const plan = fixedPlan(), times = el("input", { type: "number", min: 1, max: 50, step: 1, value: plan.times }), how = el("select", {}, ...Object.entries(work.orders.modes).map(([k, v]) => el("option", { value: k, textContent: v })));
   times.setAttribute("aria-label", "반복 횟수");
   how.setAttribute("aria-label", "되돌려 놓을 자리");
@@ -48,7 +48,7 @@ function repeatRow() {
   const keep = async (way, said) => { const d = await api("/api/orders/back/save", { how: way }); if (d.ok) { await gotOrders(d); opShow("ok", "되돌릴 자리를 저장했습니다", [said]); } };
   const more = plan.back === "saved" ? el("div", { className: "rep-more" }, el("span", { textContent: work.orders.saved ? "저장한 자리 있음" : "저장한 자리 없음" }), button("자동으로 정하기", () => keep("auto", "겹치지 않게 나눈 자리입니다")), button("지금 자리 저장", () => keep("now", "마지막 사진에서 물건이 있던 자리입니다"))) : null;
   return el("li", { className: "rep" }, el("div", {}, el("b", { textContent: "반복" }), times, el("span", { textContent: "번" }), how), ...(more ? [more] : []),
-    el("div", { className: "rep-more" }, el("span", { textContent: "칸에 담긴 물건" }), button("되돌려 놓기", backOnly)));
+    ...(now ? [] : [el("div", { className: "rep-more" }, el("span", { textContent: "칸에 담긴 물건" }), button("되돌려 놓기", backOnly))]));
 }
 
 /** 테이프 그림. 위에서 본 모양을 물건 색으로 그린다. */
@@ -154,9 +154,9 @@ function startLabel(text = "") {
   if (work.orders && work.orders.back) { $("#op-start").textContent = work.startText || "되돌려 놓기"; $("#op-list-title").textContent = repeatTitle("되돌려 놓는 중"); return; }
   const now = ordersNow(), wait = ordersWait(), plan = fixedPlan();
   document.querySelectorAll("[data-fixed]").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.fixed === "1") === Boolean(plan))));
-  if (plan && !now) { $("#op-start").textContent = work.startText || (work.repeat ? "반복 계속하기" : plan.times > 1 ? `고정 주문 ${plan.times}번 시작` : "고정 주문 시작"); if (!(work.finished && state.opResult)) $("#op-list-title").textContent = "고정 주문"; return; }
+  if (plan && !now) { $("#op-start").textContent = work.startText || (work.repeat ? "이어서" : plan.times > 1 ? `고정 주문 ${plan.times}번 시작` : "고정 주문 시작"); if (!(work.finished && state.opResult)) $("#op-list-title").textContent = "고정 주문"; return; }
   if (!now && work.finished && state.opResult) { $("#op-start").textContent = work.startText || "시작"; return; }
-  $("#op-start").textContent = work.startText && (now || text) ? work.startText : now ? "계속하기" : wait.length ? "주문 시작" : "시작";
+  $("#op-start").textContent = work.startText && (now || text) ? work.startText : now ? "이어서" : wait.length ? "주문 시작" : "시작";
   $("#op-list-title").textContent = now && work.repeat ? repeatTitle(`주문 ${now.id}`) : now ? `주문 ${now.id}  ${now.who}` : wait.length ? `기다리는 주문 ${wait.length}건` : "작업 목록";
 }
 
@@ -191,9 +191,10 @@ function drawOrderList() {
     dot.style.background = colorBy(l.item);
     if (put) done += 1;
     return el("li", { className: moving ? "now" : put ? "placed" : "todo" }, dot, el("strong", { textContent: l.item }), el("span", { className: "where", textContent: `→ ${l.spot} 칸` }),
-      el("span", { className: "st", textContent: moving ? "옮기는 중" : put ? "담음" : now && work.view.objects && !here ? "안 보임" : "대기" }));
+      el("span", { className: "st", textContent: moving ? "옮기는 중" : put ? "담음" : state.cont && objects.some((o) => o.state === "blocked" && o.name === l.item) ? "나중에" : now && work.view.objects && !here ? "안 보임" : "대기" }));
   });
   if (wait.length - (now ? 0 : 1) > 0) rows.push(el("li", { className: "none", textContent: `다음 주문 ${wait.length - (now ? 0 : 1)}건` }));
+  if (now && fixedPlan() && !state.cont && !state.busy) rows.push(repeatRow(now));
   $("#op-items").replaceChildren(...rows);
   work.done = now ? done : 0;
   work.all = order.lines.length;
@@ -218,7 +219,7 @@ async function closeOrder() {
   }
   const count = {};
   data.short.forEach((n) => { count[n] = (count[n] || 0) + 1; });
-  startLabel("계속하기");
+  startLabel("이어서");
   const stuck = (work.view.objects || []).find((o) => ["full", "edge", "close", "size", "tall", "blocked"].includes(o.state) && data.short.includes(o.name));  // 물건은 보이는데 못 옮기는 까닭이 있으면 「없어요」라고 하지 않는다
   if (stuck) {
     const why = stuck.state === "full" ? (stuck.block ? `${stuck.block[0]} 칸 옆에 ${stuck.block[1]}가 있어 놓을 수 없습니다. ${stuck.block[1]}를 칸에서 멀리 옮기세요` : "놓을 칸이 차 있습니다. 칸을 비우세요") : `${STATE_TEXT[stuck.state]}. ${STATE_HELP[stuck.state]}`;
@@ -226,28 +227,29 @@ async function closeOrder() {
   }
   const lost = lostRuns()[0];
   if (lost) return opResult("warn", `${lost.item}: 칸에 담지 못했어요`, [lost.why], lost.all);
-  return opResult("warn", `${Object.entries(count).map(([n, c]) => `${n} ${c}개`).join(", ")}가 없어요`, ["작업대 왼쪽에 놓고 「계속하기」를 누르세요"]);
+  return opResult("warn", `${Object.entries(count).map(([n, c]) => `${n} ${c}개`).join(", ")}가 없어요`, ["작업대 왼쪽에 놓고 「이어서」를 누르세요"]);
 }
 
 /** 작업자 「시작」: 주문이 있으면 주문서대로, 없으면 물건마다 정한 자리로 나눈다. */
-/** 하던 일을 버리고 촬영 대기 자세에서 다시 시작할 수 있게 한다. 주문은 남는다. */
+/** 「새로 시작」: 하던 일을 버리고 홈으로 보낸다. 고정 주문은 그만두고 새 주문으로, 받은 주문은 남겨 두고 첫 물건부터 다시 한다. */
 async function restartWork() {
   if (state.busy || state.cont) return;
   const now = ordersNow();
-  if (!(await confirmDialog("처음부터 다시 합니다", now ? `주문 ${now.id}을 첫 물건부터 다시 담습니다. 로봇은 촬영 대기 자세로 갑니다.` : "로봇이 촬영 대기 자세로 갑니다.", ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "그리퍼가 물건을 물고 있지 않습니다"], "촬영 대기 자세로 보내기"))) return;
-  const d = await busy("촬영 대기 자세로 가는 중", () => api("/api/job/restart", { confirm: true, estop_ok: true }));
+  if (!(await confirmDialog("새로 시작합니다", `로봇이 홈으로 갑니다.${now && !fixedPlan() ? ` 주문 ${now.id}은 첫 물건부터 다시 담습니다.` : ""}`, ["비상정지에 손을 올린 사람이 있습니다", "로봇 주변에 아무도 없습니다", "그리퍼가 물건을 물고 있지 않습니다"], "홈으로 보내기"))) return;
+  let d = await busy("홈으로 가는 중", () => api("/api/job/restart", { confirm: true, estop_ok: true }));
+  if (d.ok && now && !now.back && fixedPlan()) d = await api("/api/orders/cancel", { id: now.id });
   if (!d.ok) return opResult("fail", "처음으로 돌아가지 못했습니다", [d.reason || ""], d.detail || "");
   Object.assign(work, { repeat: null, startText: "", began: 0, ended: 0, done: 0, all: 0, finished: null, firstRun: Math.max(0, ...(work.runs || []).map((r) => r.n)) });
   state.opResult = false;
   await gotOrders(d);
   resetStages();
   drawList();
-  opShow("ok", "처음부터 할 수 있습니다", ["칸에 놓인 물건을 왼쪽으로 옮기세요", "「처음부터 시작」을 누르세요"]);
-  startLabel("처음부터 시작");
+  startLabel();
+  opShow("ok", "새로 시작할 수 있습니다", ["칸에 놓인 물건을 왼쪽으로 옮기고 시작 버튼을 누르세요"]);
 }
 const orderText = (o) => (o.back ? `칸에 담긴 물건을 되돌려 놓습니다: ${o.lines.map((l) => l.item).join(", ")}` : `주문 ${o.id} (${o.who}): ${o.lines.map((l) => `${l.spot} ${l.item}`).join(", ")}`);
 
-/** 고정 주문을 정한 횟수만큼 한다. 한 번 담을 때마다 로봇이 물건을 되돌려 놓고 다시 담는다. 한 번이라도 멈추면 거기서 그만두고, 「계속하기」를 누르면 이어서 한다. */
+/** 고정 주문을 정한 횟수만큼 한다. 한 번 담을 때마다 로봇이 물건을 되돌려 놓고 다시 담는다. 한 번이라도 멈추면 거기서 그만두고, 「이어서」를 누르면 이어서 한다. */
 async function repeatWork() {
   const plan = fixedPlan(), r = work.repeat ||= { done: 0, times: plan.times, back: false };
   let asked = false;
