@@ -154,6 +154,7 @@ def true_class(label: int, size: list[float] | None) -> int:
 
 def load(root: Path = ROOT) -> dict:
     path = root / "app" / "job.json"
+    path = path if path.exists() else path.with_name("items_start.json")  # 처음 받은 노트북: 저장소에 올려 둔 물건 목록(12/31)으로 시작한다. 바꾸면 job.json에 따로 저장된다
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         for i in data.get("items", []):  # 전에 테이프로 등록한 큰 물건(바퀴)도 새 물건으로 읽는다. AI가 놓쳐도 크기와 색으로 알아보고, 가르칠 수도 있다
