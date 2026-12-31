@@ -2,11 +2,14 @@
   "practice": false,
   "GRIP_DEPTH_MM": 18.0,
   "DOWN_MM": 50.0,
-  "TRAVEL_MM_S": 50.0,
-  "NEAR_MM_S": 50.0,
+  "TRAVEL_MM_S": 80.0,
+  "NEAR_MM_S": 80.0,
   "WRIST_RZ_RANGE_DEG": [
     -170.0,
     170.0
   ],
-  "jaw_symmetry_deg": 120
+  "jaw_symmetry_deg": 120,
+  "CARRY_AUTO": true,
+  "OPEN_GO": true,
+  "CARRY_SPARE_MM": 20.0
 }
