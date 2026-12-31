@@ -191,7 +191,7 @@ function drawOrderList() {
     dot.style.background = colorBy(l.item);
     if (put) done += 1;
     return el("li", { className: moving ? "now" : put ? "placed" : "todo" }, dot, el("strong", { textContent: l.item }), el("span", { className: "where", textContent: `→ ${l.spot} 칸` }),
-      el("span", { className: "st", textContent: moving ? "옮기는 중" : put ? "담음" : now && work.view.objects && !here ? "안 보임" : "대기" }));
+      el("span", { className: "st", textContent: moving ? "옮기는 중" : put ? "담음" : state.cont && objects.some((o) => o.state === "blocked" && o.name === l.item) ? "나중에" : now && work.view.objects && !here ? "안 보임" : "대기" }));
   });
   if (wait.length - (now ? 0 : 1) > 0) rows.push(el("li", { className: "none", textContent: `다음 주문 ${wait.length - (now ? 0 : 1)}건` }));
   if (now && fixedPlan() && !state.cont && !state.busy) rows.push(repeatRow(now));

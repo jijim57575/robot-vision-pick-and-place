@@ -100,7 +100,7 @@ function drawMap(svg, edit) {
       if (o.state !== "placed") tag(g, o.u, o.v + 14, item ? item.name : "새 물건", item ? item.color : "#b45309");
       g.addEventListener("click", (e) => { e.stopPropagation(); clickObject(o); });
     } else if (o.state === "placed") tag(g, o.u, o.v + 14, "✓", "#1d6b3a");
-    else if (o.state !== "todo") tag(g, o.u, o.v + 14, STATE_TEXT[o.state], "#8a5a00");
+    else if (o.state !== "todo") tag(g, o.u, o.v + 14, stateText(o), "#8a5a00");
   }
   if (!edit && work.jaws) drawJaws(svg);
   else if (!edit && work.fingers && $("#see-jaws").checked) drawFingers(svg);
@@ -172,6 +172,8 @@ function paint() {
 // ---------- 작업자: 상태, 목록, 단계, 시간 ----------
 
 const STATE_TEXT = { tall: "높이 모름", todo: "대기", placed: "놓음", unknown: "모르는 물건", extra: "주문에 없음", shape: "둥글지 않음", blocked: "못 집음", aside: "비켜 놓기", size: "크기 안 맞음", off: "안 옮김", full: "빈자리 없음", nospot: "칸을 안 정함", edge: "사진 끝에 걸림", close: "로봇에 가까움" };
+/** 옮기는 중에 건너뛴 물건은 다른 것을 옮긴 뒤 다시 찍어 또 해 본다. 그래서 「못 집음」이 아니라 「나중에」다. */
+const stateText = (o) => (o.state === "blocked" && state.cont ? "나중에" : STATE_TEXT[o.state]);
 const STATE_HELP = { shape: "둥근 물건만 잡습니다. 빼 주세요", blocked: "옆 물건과 떨어뜨려 놓으세요", tall: "「물건 등록」에서 높이를 적어 주세요", close: "로봇에서 먼 쪽으로 옮기세요", aside: "→ 빈 곳에 잠깐", size: "지금 그리퍼로 잡을 수 없어요", unknown: "「물건 등록」에서 추가하거나 빼 주세요", full: "자리를 비우거나 더 주세요", nospot: "주문하면 칸이 정해져요. 주문 없이 옮기려면 「설정」에서 고르세요", edge: "가운데로 옮기세요", off: "설정에서 꺼 둠" };
 
 function drawList() {
@@ -182,7 +184,7 @@ function drawList() {
     dot.style.background = item ? item.color : "#9aa7af";
     const where = o.spot ? `${now || o.state === "todo" ? "→ " : ""}${spotName(o.spot)} 자리` : STATE_HELP[o.state] || "";
     return el("li", { className: now ? "now" : o.state }, dot, el("strong", { textContent: o.name }), el("span", { className: "where", textContent: where }),
-      el("span", { className: "st", textContent: now ? "옮기는 중" : STATE_TEXT[o.state] }));
+      el("span", { className: "st", textContent: now ? "옮기는 중" : stateText(o) }));
   }) : [el("li", { className: "none", textContent: work.tableOld ? `빈 작업대 사진이 ${work.tableOld} 것입니다. 작업대를 비우고 「설정」에서 다시 찍으세요.` : "사진을 찍으면 옮길 물체가 여기에 나옵니다." })]));
   const todo = rows.filter((o) => o.state === "todo").length;
   if (!drawOrderList()) work.all = work.began ? Math.max(work.all, work.done + todo) : todo;

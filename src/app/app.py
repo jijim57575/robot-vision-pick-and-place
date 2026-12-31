@@ -663,6 +663,9 @@ class App:
         found = _read_json(self.target_path) if self.target_path else None
         if not p["ok"] and not p["reason"].startswith("@@PLACED"):  # 이 물건은 못 집는다. 같은 사진에서 다른 물건을 찾아본다
             first, seen = self._explain(dict(p)), (base, found)
+            view = self._view()
+            who = next((o["name"] for o in view.get("objects", []) if o["n"] == view.get("chosen")), "?")
+            pick_engine.timing_log(f"건너뜀 {who}: {(first.get('raw') or p['reason'])[:240]}".replace("\n", " "), 0.0)  # 다른 물건부터 옮기고 넘어가면 오류 모음에 안 남아 까닭을 알 수 없었다(12/31 11:44)
             for _ in range(6):
                 self._skip()
                 more, stopped = self._run_stages(skip_capture=True)
