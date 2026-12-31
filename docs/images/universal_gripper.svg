@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 590" font-family="NanumGothic, 'Malgun Gothic', sans-serif">
+<rect width="1200" height="590" fill="#fff"/>
+<text x="40" y="48" font-size="26" font-weight="700" fill="#1a1a18">만능 그리퍼 구상도: 세 손가락 + 가운데 흡착</text>
+<text x="40" y="76" font-size="16" fill="#555">생각을 정리한 그림입니다. 치수를 정하거나 만들어 보지 않았습니다. 앞에서 본 모습이라 손가락은 두 개만 그렸습니다.</text>
+<defs>
+<g id="body"><rect x="-75" y="0" width="150" height="26" fill="#8a8a84"/><rect x="-90" y="84" width="180" height="16" fill="#8a8a84"/><rect x="-60" y="26" width="120" height="80" rx="6" fill="#d9d8d2" stroke="#1a1a18" stroke-width="2"/></g>
+<g id="fl"><path d="M-10 0 h20 v88 l12 26 v52 h-14 v-46 l-18 -28 z" fill="#4a5a6a"/><rect x="22" y="112" width="9" height="54" rx="4" fill="#e0862e"/></g>
+<g id="cup"><path d="M-14 0 h28 l5 9 h-38 z M-19 9 h38 l-5 9 h-28 z M-14 18 h28 l5 9 h-38 z" fill="#2f8f83"/><path d="M-19 27 h38 l13 15 h-64 z" fill="#2f8f83"/></g>
+</defs>
+<g stroke="#ddd" stroke-width="2"><path d="M400 110 V500 M800 110 V500"/></g>
+<g font-size="20" font-weight="700" fill="#1a1a18" text-anchor="middle"><text x="200" y="130">1. 둥근 물건: 손가락</text><text x="600" y="130">2. 비닐·납작한 것: 흡착</text><text x="1000" y="130">3. 처지는 것: 흡착 + 손가락</text></g>
+<!-- 1 -->
+<g transform="translate(200,160)"><use href="#body"/><use href="#fl" transform="translate(-58,106) translate(-10,0)"/><use href="#fl" transform="translate(68,106) scale(-1,1)"/><rect x="-7" y="106" width="14" height="14" fill="#999"/><use href="#cup" transform="translate(0,120)"/><rect x="-37" y="212" width="74" height="68" rx="4" fill="#c9b8e0" stroke="#6d4aa0" stroke-width="2"/></g>
+<!-- 2 -->
+<g transform="translate(600,160)"><use href="#body"/><use href="#fl" transform="translate(-58,96) rotate(28)"/><use href="#fl" transform="translate(58,96) scale(-1,1) rotate(28)"/><rect x="-7" y="106" width="14" height="112" fill="#999"/><use href="#cup" transform="translate(0,218)"/><path d="M-120 280 q30 -22 120 -20 q95 -4 122 20 q-20 16 -122 14 q-100 2 -120 -14z" fill="#dfe8ee" stroke="#5a7a90" stroke-width="2"/></g>
+<!-- 3 -->
+<g transform="translate(1000,160)"><use href="#body"/><use href="#fl" transform="translate(-86,96)"/><use href="#fl" transform="translate(86,96) scale(-1,1)"/><rect x="-7" y="106" width="14" height="52" fill="#999"/><use href="#cup" transform="translate(0,158)"/><path d="M-50 202 q50 -8 100 0 q12 40 -6 66 q-44 14 -88 0 q-18 -26 -6 -66z" fill="#dfe8ee" stroke="#5a7a90" stroke-width="2"/></g>
+<g stroke="#8a8a84" stroke-width="2"><path d="M40 455 H360 M440 455 H760 M840 455 H1160"/></g>
+<g font-size="16" fill="#333" text-anchor="middle"><text x="200" y="485">흡착컵은 위로 접어 둠</text><text x="600" y="485">손가락을 벌리고 흡착컵만 내려감</text><text x="1000" y="485">흡착으로 들고 손가락이 옆을 받침</text></g>
+<g font-size="16" fill="#1a1a18"><rect x="60" y="535" width="22" height="16" fill="#e0862e"/><text x="92" y="549">부드러운 고무 패드</text><rect x="300" y="535" width="22" height="16" fill="#2f8f83"/><text x="332" y="549">주름진 말랑한 흡착컵 (문어 빨판처럼 면에 맞춰 눌림)</text><rect x="760" y="535" width="22" height="16" fill="#999"/><text x="792" y="549">오르내리는 축 + 진공 센서 (붙었는지 숫자로 앎)</text></g>
+</svg>

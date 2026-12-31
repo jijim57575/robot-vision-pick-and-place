@@ -30,7 +30,7 @@ GROUPS = (  # (묶음 이름, ((파일 자리, 화면에 보일 이름), ...)). 
         ("src/calibration/robot.json", "로봇 범위와 촬영 자세"), ("src/calibration/offset.json", "위치 보정"),
         ("src/calibration/T_base_cam.json", "카메라 위치"), ("src/calibration/obstacles.json", "벽과 상자"),
     )),
-    ("설명서", (("CHANGES.md", "바꾼 기록"), ("docs/errors.md", "오류와 고친 방법"), ("docs/limits.md", "한계와 개선"), ("docs/today.md", "켜는 순서"), ("docs/when_things_change.md", "장비가 바뀌면"), ("presentation/cases.md", "비슷한 사례"), ("docs/understand.md", "코드 이해하기"))),
+    ("설명서", (("CHANGES.md", "바꾼 기록"), ("docs/errors.md", "오류와 고친 방법"), ("docs/limits.md", "한계와 개선"), ("docs/today.md", "켜는 순서"), ("docs/when_things_change.md", "장비가 바뀌면"), ("docs/next_ideas.md", "다음에 해 볼 것"), ("presentation/cases.md", "비슷한 사례"), ("docs/understand.md", "코드 이해하기"))),
 )
 
 
