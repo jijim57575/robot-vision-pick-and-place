@@ -21,8 +21,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-APP_ROOT = Path(__file__).resolve().parent
-CALIBRATION_DIR = APP_ROOT.parent / "calibration"
+CALIBRATION_DIR = Path(__file__).resolve().parent
+APP_ROOT = CALIBRATION_DIR.parent / "app"  # 보드 치수와 찍은 쌍은 전부터 쓰던 app 폴더에 그대로 둔다
 BOARD_PATH = APP_ROOT / "calib_board.json"
 CALIB_DIR = APP_ROOT / "calib"
 MIN_PAIRS = 3

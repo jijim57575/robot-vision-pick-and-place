@@ -1,13 +1,14 @@
 [project]
-name = "vision-ai-robot-lab"
+name = "robot-vision-pick-and-place"
 version = "0.1.0"
-description = "비전AI 로봇실습 (D1~D9)"
+description = "주문한 물건을 3D 카메라로 찾아 칸에 담는 협동로봇 앱"
 # MechEyeAPI 2.x는 Python 3.11까지만 지원
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "MechEyeAPI>=2,<3",
-    "opencv-python",
-    "numpy",
+    # 5.0.0에는 손-눈 보정에 쓰는 calibrateHandEye가 없다. 5.1.0에서 되는 것을 확인했다
+    "opencv-python>=5.1,<6",
+    "numpy>=2,<3",
     "open3d",
 ]
 

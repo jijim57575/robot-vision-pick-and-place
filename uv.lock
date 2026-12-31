@@ -1129,7 +1129,7 @@ wheels = [
 ]
 
 [[package]]
-name = "vision-ai-robot-lab"
+name = "robot-vision-pick-and-place"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
@@ -1148,9 +1148,9 @@ gpu = [
 [package.metadata]
 requires-dist = [
     { name = "mecheyeapi", specifier = ">=2,<3" },
-    { name = "numpy" },
+    { name = "numpy", specifier = ">=2,<3" },
     { name = "open3d" },
-    { name = "opencv-python" },
+    { name = "opencv-python", specifier = ">=5.1,<6" },
     { name = "torch", marker = "extra == 'gpu'", index = "https://download.pytorch.org/whl/cu128" },
     { name = "torchvision", marker = "extra == 'gpu'", index = "https://download.pytorch.org/whl/cu128" },
 ]
