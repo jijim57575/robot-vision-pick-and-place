@@ -149,12 +149,12 @@ lap("torch import")
 _dev = detector.device()
 _model, _classes = detector.load_model(_dev)
 lap(f"모델 읽기 ({_dev})")
-# 속도: 후보 수 줄이기, 입력 크기, cuDNN 자동 선택, 반정밀도(GPU)
+# 속도: 후보 수 줄이기, 입력 크기, 반정밀도(GPU)
 _model.roi_heads.detections_per_img = int(VISION["DETECTIONS_PER_IMG"])
 _model.rpn._pre_nms_top_n = {"training": 2000, "testing": int(VISION["RPN_PRE_NMS_TEST"])}
 _model.rpn._post_nms_top_n = {"training": 2000, "testing": int(VISION["RPN_POST_NMS_TEST"])}
 _model.transform.min_size = (int(VISION["MIN_SIZE"]),)
-torch.backends.cudnn.benchmark = True
+torch.backends.cudnn.benchmark = False  # 켜면 켤 때마다 예열이 23.5초, 끄면 1.9초. 사진 한 장 시간은 0.12초와 0.11초로 같다(12/31 노트북에서 잼)
 _fp16 = bool(VISION["FP16"]) and _dev.type == "cuda"
 _detect = detector.detect
 

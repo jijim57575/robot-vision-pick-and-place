@@ -2829,8 +2829,11 @@ def main() -> None:
     threading.Thread(target=app._get_worker, daemon=True).start()  # 앱을 켜는 동안 검출 모델을 미리 읽어 둔다
     threading.Thread(target=app.keep_linked, daemon=True).start()
     if not real and not app.image_path("table").exists():  # 연습: 빈 작업대 그림과 첫 장면을 만들어 둔다
-        name, folder, args, outs = app._stages()[0]
-        app.run_all.run_stage(folder, args, outs)
+        print("연습 사진을 만드는 중입니다. 처음 한 번만 합니다.", flush=True)
+        _, folder, stage, outs = app._stages()[0]
+        why = app.run_all.run_stage(folder, stage, outs)
+        if why:
+            print(f"연습 사진을 만들지 못했습니다: {why}", flush=True)
     App.server = server = make_server(app, port)
     url = f"http://{HOST}:{server.server_address[1]}/"
     print(f"픽앤플레이스 앱 — {'실제 장비' if real else '연습'} 모드{', calibration 보정 없음(nooffset)' if nooffset else ''}: {url}  (끝내려면 이 창에서 Ctrl+C)")
@@ -2850,9 +2853,19 @@ def main() -> None:
 AGAIN = 75  # 이 코드로 끝나면 다시 켜라는 뜻이다
 
 
-def _watch_parent() -> None:
+def _keep_stdin() -> int:
+    """부모와 이어진 통로를 따로 옮기고 표준 입력은 빈 것으로 바꾼다.
+
+    Windows에서는 우리가 기다리며 읽는 통로를 물려받은 프로그램이 켜지다가 멈춘다(연습 사진 만들기에서 앱이 안 켜졌음)."""
+    line, empty = os.dup(0), os.open(os.devnull, os.O_RDONLY)
+    os.dup2(empty, 0)
+    os.close(empty)
+    return line
+
+
+def _watch_parent(line: int) -> None:
     """앱을 켠 프로그램이 사라지면 같이 끝난다. 남으면 카메라와 포트를 계속 잡고 있다."""
-    while os.read(0, 1024):  # sys.stdin으로 기다리면 앱을 끌 때 잠금이 걸려 오류가 난다
+    while os.read(line, 1024):  # sys.stdin으로 기다리면 앱을 끌 때 잠금이 걸려 오류가 난다
         pass
     os._exit(0)
 
@@ -2862,12 +2875,17 @@ def run_again() -> int:
     args = sys.argv[1:]
     while True:
         child = subprocess.Popen([sys.executable, str(HERE / "app.py"), *args], env={**os.environ, "ROBOT_APP_CHILD": "1"}, stdin=subprocess.PIPE)
-        while True:
+        code, stop_at = None, None
+        while code is None:
             try:
-                code = child.wait()
-                break
-            except KeyboardInterrupt:  # Ctrl+C는 자식도 함께 받는다. 끝나기를 기다린다
-                continue
+                code = child.wait(0.5)  # 끝까지 기다리면 Windows에서는 Ctrl+C가 안 먹는다
+            except subprocess.TimeoutExpired:
+                if stop_at and time.monotonic() > stop_at:
+                    child.kill()
+            except KeyboardInterrupt:  # 자식도 함께 받는다. 5초 안에 안 끝나거나 한 번 더 누르면 끈다
+                if stop_at:
+                    child.kill()
+                stop_at = stop_at or time.monotonic() + 5
         if code != AGAIN:
             return code
         print("새 버전으로 다시 켭니다.", flush=True)
@@ -2876,7 +2894,7 @@ def run_again() -> int:
 
 if __name__ == "__main__":
     if "ROBOT_APP_CHILD" in os.environ:
-        threading.Thread(target=_watch_parent, daemon=True).start()
+        threading.Thread(target=_watch_parent, args=(_keep_stdin(),), daemon=True).start()
         main()
     else:
         sys.exit(run_again())
