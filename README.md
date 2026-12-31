@@ -148,7 +148,7 @@ flowchart LR
 
 ## 장비 없이 실행해 보기
 
-Windows에서는 저장소를 받아 **`start.bat`을 더블클릭**하면 필요한 것을 설치하고 켜집니다. 직접 하려면 아래 순서대로 합니다. [uv](https://docs.astral.sh/uv/)와 Git이 필요합니다. 연습 모드는 실제 사진으로 만든 장면을 쓰며 로봇에 연결하지 않습니다.
+Windows에서는 저장소를 받아 **`start_worker.bat`을 더블클릭**하면 필요한 것을 설치하고 켜집니다. 직접 하려면 아래 순서대로 합니다. [uv](https://docs.astral.sh/uv/)와 Git이 필요합니다. 연습 모드는 실제 사진으로 만든 장면을 쓰며 로봇에 연결하지 않습니다.
 
 ```powershell
 git clone https://github.com/jijim57575/robot-vision-pick-and-place.git
