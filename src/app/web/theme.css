@@ -178,3 +178,10 @@ th { background: none; color: var(--ink-2); font-weight: 400; } th, td { border-
   .customer .od-items { max-height: 42vh; }
   .customer .top { flex-wrap: wrap; }
 }
+
+/* 「주문 담기 로봇 · 작업자」처럼 긴 이름이 왼쪽 칸에서 잘리지 않게 두 줄로 */
+.top h1 { white-space: normal; word-break: keep-all; line-height: 1.35; }
+.customer .top { align-items: flex-start; text-align: left; }
+.customer #od-list > li:only-child:not([class]) { list-style: none; }
+.customer #connection { margin: 0; padding: 0 1.1rem; }
+.customer #od-list { padding-inline: 1rem; }
